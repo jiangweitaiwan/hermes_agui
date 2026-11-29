@@ -180,3 +180,33 @@ test("a second clean generation cannot reuse legacy-only credential isolation",a
     expect((await pool.query("SELECT 1 FROM hermes_agui_runtime.bot_registry WHERE id='new-bot'")).rowCount).toBe(1);
   }finally{host.release();runtime.release();}
 });
+
+test("managed generation SQL rotates logins repeatedly without widening preparation privileges",async()=>{
+  const {installCredentialFunctions,generationRole}=await import("../../server/storage/deployment-credentials");
+  const client=await pool.connect();
+  const generation=BigInt(Date.now())*10000n+BigInt(parseInt(randomUUID().slice(0,4),16));
+  const firstOperation=String(generation),secondOperation=String(generation+1n),thirdOperation=String(generation+2n);
+  const prep=`prep_${randomUUID().replaceAll("-","").slice(0,12)}`;
+  try {
+    await client.query(`CREATE ROLE ${prep} LOGIN`);
+    await installCredentialFunctions(client,prep);
+    const first:string[]=[],second:string[]=[];
+    const old=LEGACY_ROLES.map(r=>r+"_clean");
+    await client.query("SELECT hermes_deployment.isolate_generation($1::text[],$2)",[old,firstOperation]);
+    for(const logical of LEGACY_ROLES) {
+      const login=(await client.query("SELECT hermes_deployment.prepare_login($1,$2,$3) AS login",[logical,firstOperation,"a".repeat(64)])).rows[0].login;
+      expect(login).toBe(generationRole(logical,firstOperation));first.push(login);
+    }
+    await verifyIsolated(client,old,first);
+    const capability=(await client.query("SELECT pg_has_role($1,$2,'MEMBER') AS allowed",[first[0],LEGACY_ROLES[0]])).rows[0];
+    expect(capability.allowed).toBe(true);
+    await client.query("SELECT hermes_deployment.isolate_generation($1::text[],$2)",[first,secondOperation]);
+    for(const logical of LEGACY_ROLES) second.push((await client.query("SELECT hermes_deployment.prepare_login($1,$2,$3) AS login",[logical,secondOperation,"b".repeat(64)])).rows[0].login);
+    await verifyIsolated(client,first,second);
+    expect((await client.query("SELECT rolcanlogin FROM pg_roles WHERE rolname=ANY($1)",[first])).rows.every(r=>!r.rolcanlogin)).toBe(true);
+    expect((await client.query("SELECT has_function_privilege($1,'hermes_deployment.prepare_login(text,text,text)','EXECUTE') AS allowed",[second[0]])).rows[0].allowed).toBe(false);
+    expect((await client.query("SELECT rolcreaterole FROM pg_roles WHERE rolname=$1",[prep])).rows[0].rolcreaterole).toBe(false);
+    await expect(client.query("SELECT hermes_deployment.prepare_login($1,$2,$3)",["postgres",secondOperation,"b".repeat(64)])).rejects.toThrow("Invalid credential generation");
+    await client.query("SELECT hermes_deployment.isolate_generation($1::text[],$2)",[second,thirdOperation]);
+  }finally{client.release();}
+});

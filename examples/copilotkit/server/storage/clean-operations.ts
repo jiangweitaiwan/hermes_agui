@@ -2,6 +2,7 @@
 import { Pool, type PoolClient } from "pg";
 import { ResetIntent, resetPreflight, verifyIsolated, resetOwner, assertCleanGeneration, credentialURL } from "./clean-reset";
 export interface CleanConfig {
+  generationPolicy?:"managed-generation";operation?:string;
   oldRoles:string[];newRoles:string[];bindingsHash:string;oldCredentials:{env:string;role:string}[];credentials:{env:string;role:string}[];
 }
 interface Context {clients:PoolClient[];config:{cleanBootstrap?:CleanConfig}}
@@ -29,14 +30,19 @@ async function prepare(context:Context):Promise<Prepared> {
   if(!Array.isArray(credentials) || credentials.length!==config.newRoles.length ||
     new Set(credentials.map(c=>c.role)).size!==credentials.length || credentials.some(c=>!config.newRoles.includes(c.role))) throw new Error("New DSN credential inventory incomplete");
   const targets=await resetPreflight(context.clients,intent,urls);
-  await assertCleanGeneration(context.clients,intent);
+  if(config.generationPolicy==="managed-generation") {
+    if(config.operation!==intent.operation || config.newRoles.some(r=>!r.endsWith("_"+intent.operation))) throw new Error("Generation intent mismatch");
+    const registered=(await context.clients[0].query("SELECT login FROM hermes_deployment.logins WHERE operation=$1",[intent.operation])).rows.map(r=>r.login).sort();
+    if(JSON.stringify(registered)!==JSON.stringify([...config.newRoles].sort())) throw new Error("Unregistered credential generation");
+  } else await assertCleanGeneration(context.clients,intent);
   return {intent,config,targets};
 }
 async function preflight(context:Context,{intent,config,targets}:Prepared) {
   await verifyIsolated(context.clients[0],config.oldRoles,config.newRoles,false);
   const client=context.clients[0];
-  const fn=(await client.query("SELECT to_regprocedure('hermes_deployment.isolate_old_writers(text[])') AS name")).rows[0].name;
-  if(!fn || !(await client.query("SELECT has_function_privilege(current_user,'hermes_deployment.isolate_old_writers(text[])','EXECUTE') AS allowed")).rows[0].allowed) throw new Error("One-time isolation provisioning required");
+  const isolation=config.generationPolicy==="managed-generation"?"hermes_deployment.isolate_generation(text[],text)":"hermes_deployment.isolate_old_writers(text[])";
+  const fn=(await client.query("SELECT to_regprocedure($1) AS name",[isolation])).rows[0].name;
+  if(!fn || !(await client.query("SELECT has_function_privilege(current_user,$1,'EXECUTE') AS allowed",[isolation])).rows[0].allowed) throw new Error("One-time isolation provisioning required");
   for(const binding of config.credentials) {
     const pool=new Pool({connectionString:process.env[binding.env],max:1,connectionTimeoutMillis:5000});
     try {
@@ -88,7 +94,10 @@ const handlers:Record<string,(context:Context,prepared:Prepared)=>Promise<{statu
 export async function cleanOperation(context:Context,command:string) {
   const prepared=await prepare(context);
   if(command==="reset-preflight") return preflight(context,prepared);
-  if(command==="isolate") await context.clients[0].query("SELECT hermes_deployment.isolate_old_writers($1::text[])",[prepared.config.oldRoles]);
+  if(command==="isolate") {
+    if(prepared.config.generationPolicy==="managed-generation") await context.clients[0].query("SELECT hermes_deployment.isolate_generation($1::text[],$2)",[prepared.config.oldRoles,prepared.intent.operation]);
+    else await context.clients[0].query("SELECT hermes_deployment.isolate_old_writers($1::text[])",[prepared.config.oldRoles]);
+  }
   await verifyIsolated(context.clients[0],prepared.config.oldRoles,prepared.config.newRoles);
   if(!Object.hasOwn(handlers,command)) throw new Error("Unknown clean operation");
   return handlers[command](context,prepared);
