@@ -29,6 +29,9 @@ class QueueControl:
     def transition(self, action):
         desired = 'PAUSED' if action == 'pause' else 'RUNNING'
         for name in self.names:
+            if action == 'resume' and getattr(self, 'original_states', {}).get(name) == 'PAUSED':
+                require(self.call('describe', name).get('state') == 'PAUSED', 'Originally paused queue drift')
+                continue
             self.evidence.append({'queue': name, 'operation': action, 'state': 'REQUESTED'})
             if self.call('describe', name).get('state') != desired:
                 self.call(action, name)

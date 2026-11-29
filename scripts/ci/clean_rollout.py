@@ -87,7 +87,7 @@ class CleanRollout(DatabaseRollout):
         require(set(config) == set(SERVICES) | set(JOBS), 'Full new application binding inventory required')
         from scripts.ci.clean_bootstrap import manifest_digest
         self.bindings_hash = manifest_digest(config)
-        old_accounts = set(self.recovery_record['old_application_accounts']) if self.recovering else {task(self.old[n], n in JOBS)['serviceAccountName'] for n in config}
+        old_accounts = set(self.result.get('old_application_accounts', [])) | (set(self.recovery_record['old_application_accounts']) if self.recovering else {task(self.old[n], n in JOBS)['serviceAccountName'] for n in config})
         self.result['old_application_accounts'] = sorted(old_accounts)
         application_accounts = old_accounts | {change['service_account'] for change in config.values()}
         ci_account = os.environ.get('GCP_DEPLOY_SERVICE_ACCOUNT')
@@ -98,7 +98,7 @@ class CleanRollout(DatabaseRollout):
             for entry in prep['containers'][0].get('env', []):
                 if entry['name'] in {'AGUI_HOST_DATABASE_URL', 'AGUI_RUNTIME_DATABASE_URL'}:
                     ref = entry['valueFrom']['secretKeyRef']
-                    for account in old_accounts | {ci_account}:
+                    for account in application_accounts | {ci_account}:
                         self.secret_denied(account, {'name': ref['name'], 'version': ref['key']})
         self.clean_expected, self.service_options = {}, {}
         old_credentials = set()
@@ -134,7 +134,8 @@ class CleanRollout(DatabaseRollout):
             for name, resource in self.old.items():
                 require(config_hash(resource, name not in SERVICES) in self.recovery_record['approved_template_hashes'][name], 'Recovery template drift: ' + name)
         else:
-            self.result['approved_template_hashes'] = {name: [config_hash(resource, name not in SERVICES), config_hash(self.clean_expected.get(name, resource), name not in SERVICES)] for name, resource in self.old.items()}
+            for name, resource in self.old.items():
+                self.result.setdefault('approved_template_hashes', {}).setdefault(name, [config_hash(resource, name not in SERVICES)]).append(config_hash(self.clean_expected.get(name, resource), name not in SERVICES))
         prep_env = task(self.old[self.database_job], True)['containers'][0].get('env', [])
         self.credential_envs = {prefix: sorted(e['name'] for e in prep_env if e['name'].startswith(prefix)) for prefix in ('AGUI_CLEAN_', 'AGUI_OLD_')}
         old_required = {tuple(item) for item in self.recovery_record['old_credential_bindings']} if self.recovering else old_credentials
@@ -151,20 +152,8 @@ class CleanRollout(DatabaseRollout):
         self.result['credential_binding_inventory'] = config
 
     def verify_journal_boundary(self, accounts):
-        from urllib.request import Request, urlopen
-        token = access_token()
-        with urlopen(Request('https://storage.googleapis.com/storage/v1/b/' + self.journal.bucket,
-                             headers={'Authorization': 'Bearer ' + token}), timeout=30) as response:
-            metadata = json.load(response)
-        require(metadata.get('iamConfiguration', {}).get('uniformBucketLevelAccess', {}).get('enabled'), 'Journal bucket requires uniform IAM; object ACLs are not accepted')
-        resource = '//storage.googleapis.com/projects/_/buckets/' + self.journal.bucket + '/objects/' + self.journal.name
-        for account in sorted(accounts):
-            for permission in ('storage.objects.create', 'storage.objects.delete'):
-                request = Request('https://policytroubleshooter.googleapis.com/v1/iam:troubleshoot',
-                    data=json.dumps({'accessTuple': {'principal': account, 'fullResourceName': resource, 'permission': permission}}).encode(),
-                    headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
-                with urlopen(request, timeout=30) as response:
-                    require(json.load(response).get('access') == 'DENIED', 'Application identity must not mutate deployment journal; unknown IAM results fail closed')
+        from scripts.ci.deployment_security import journal_boundary
+        journal_boundary(self.journal.bucket, accounts, self.intent['operation'])
 
     def require_iam_denied(self, account, resource, permission):
         from urllib.request import Request, urlopen
@@ -175,7 +164,17 @@ class CleanRollout(DatabaseRollout):
             require(json.load(response).get('access') == 'DENIED', 'Application identity can acquire deployment authority, or IAM result is unknown')
 
     def verify_authority_boundary(self, accounts, config):
+        task_accounts = {g['resource'] for g in getattr(self, 'deployment_config', {}).get('identity', {}).get('grants', []) if g['kind'] == 'iam.serviceAccounts'}
         targets = {change['service_account'] for change in config.values()}
+        targets.add(os.environ['GCP_DEPLOY_SERVICE_ACCOUNT'])
+        unified = getattr(self, 'deployment_config', {})
+        reserved = targets | set(accounts) | {unified.get('preparation', {}).get('account'), unified.get('identity', {}).get('brokerAccount')}
+        require(not task_accounts & reserved, 'Task identity must be separate from deployment/application authority')
+        if task_accounts:
+            self.verify_journal_boundary(task_accounts)
+        accounts = set(accounts) | task_accounts
+        broker_account = getattr(self, 'deployment_config', {}).get('identity', {}).get('brokerAccount')
+        targets.update({broker_account} - {None})
         for job in (self.database_job, self.host_job):
             targets.add(task(self.old[job], True)['serviceAccountName'])
         secrets = {binding['name'] for change in config.values() for binding in change['secrets'].values()}
@@ -189,8 +188,14 @@ class CleanRollout(DatabaseRollout):
                 for permission in ('iam.serviceAccounts.actAs', 'iam.serviceAccounts.getAccessToken', 'iam.serviceAccounts.setIamPolicy'):
                     self.require_iam_denied(account, resource, permission)
             for secret in sorted(secrets):
+                if account in task_accounts:
+                    self.require_iam_denied(account, '//secretmanager.googleapis.com/projects/' + self.cloud.project + '/secrets/' + secret, 'secretmanager.versions.access')
                 self.require_iam_denied(account, '//secretmanager.googleapis.com/projects/' + self.cloud.project + '/secrets/' + secret, 'secretmanager.secrets.setIamPolicy')
-            for job in (self.database_job, self.host_job):
+            for service in SERVICES:
+                resource = '//run.googleapis.com/projects/' + self.cloud.project + '/locations/' + self.cloud.region + '/services/' + service
+                for permission in ('run.services.update', 'run.services.setIamPolicy'):
+                    self.require_iam_denied(account, resource, permission)
+            for job in (*JOBS, self.database_job, self.host_job):
                 resource = '//run.googleapis.com/projects/' + self.cloud.project + '/locations/' + self.cloud.region + '/jobs/' + job
                 for permission in ('run.jobs.run', 'run.jobs.runWithOverrides', 'run.jobs.update'):
                     self.require_iam_denied(account, resource, permission)
@@ -286,12 +291,23 @@ class CleanRollout(DatabaseRollout):
             require(len(self.schedulers) == 3, 'Exactly three Schedulers required')
             self.inventory()
             self.clean_inventory()
-            self.bindings()
+            self.unified_preflight()
+            unified = bool(getattr(self, 'deployment_config', None))
+            if unified:
+                from scripts.ci.generation_credentials import Generation
+                self.generation = Generation(self)
+                prior_accounts = set(self.deployment_state.active.get('retired_accounts', [])) if self.deployment_state.active else set()
+                prior_accounts.update(task(self.old[n], n in JOBS)['serviceAccountName'] for n in [*SERVICES, *JOBS])
+                self.result.setdefault('old_application_accounts', sorted(prior_accounts))
+                self.phase('GENERATION_INTENT')
+            else:
+                self.bindings()
             # First write is create-only: a rerun/crash cannot overwrite intent.
             self.phase('RECOVERY_INTENT' if self.recovering else 'INTENT')
             for name, key in ((self.database_job, 'runtime_image'), (self.host_job, 'host_image')):
                 self.update_job(name, key)
-            self.database('reset-preflight')
+            if not unified:
+                self.database('reset-preflight')
             self.phase('MAINTENANCE_INTENT')
             self.maintenance = True
             # Ingress is blocked before producers are paused; no old DB fence assumed.
@@ -301,6 +317,10 @@ class CleanRollout(DatabaseRollout):
             self.queues.transition('pause')
             self.cancel_executions()
             self.idle_jobs([*JOBS, self.database_job, self.host_job])
+            if unified:
+                self.generation.prepare()
+                self.bindings()
+                self.database('reset-preflight')
             self.database('isolate')
             self.eligible()
             self.verify_templates()
@@ -322,6 +342,8 @@ class CleanRollout(DatabaseRollout):
             self.deploy_candidates()
             self.result['result'] = 'DEPLOYED'
             self.phase('DEPLOYED')
+            if getattr(self, 'deployment_state', None):
+                self.deployment_state.finish()
         except (Exception, KeyboardInterrupt) as error:  # health: allow BLE001 -- persist sanitized outcome and contain every failed deployment phase
             self.result['reason'] = str(error) if isinstance(error, Blocked) else type(error).__name__
             self.result['result'] = 'RECOVERY_REQUIRED' if self.maintenance else 'FAILED_SAFE'

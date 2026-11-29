@@ -179,6 +179,8 @@ def main():
     from scripts.ci.clean_bootstrap import authorize, verify_approval
     verify_approval(os.environ)
     mode = authorize(os.environ)
+    from scripts.ci.deployment_config import load
+    deployment_config = load(os.environ)
     manifest = json.loads(args.manifest.read_text(encoding='utf-8-sig'))
     from scripts.ci.llm_release_manifest import OFFLINE_GATES
     from scripts.ci.rollout_policy import check
@@ -199,11 +201,13 @@ def main():
     from scripts.ci.database_rollout import DatabaseRollout
     from scripts.ci.clean_rollout import CleanRollout
     rollout = CleanRollout if mode == 'clean-bootstrap' else DatabaseRollout
-    rollout(cloud, manifest, args.report, eligible,
+    state = rollout(cloud, manifest, args.report, eligible,
                     database_job=os.environ['GCP_DATABASE_JOB'], host_job=os.environ['GCP_HOST_MIGRATION_JOB'],
                     schedulers=json.loads(os.environ['GCP_SCHEDULER_JOBS']),
                     queues=json.loads(os.environ['GCP_CLOUD_TASK_QUEUES']),
-                    drain_seconds=int(os.environ.get('GCP_DRAIN_SECONDS', '300'))).run()
+                    drain_seconds=int(os.environ.get('GCP_DRAIN_SECONDS', '300')))
+    state.deployment_config = deployment_config
+    state.run()
 
 
 if __name__ == '__main__':

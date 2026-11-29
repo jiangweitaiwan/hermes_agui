@@ -1,0 +1,56 @@
+import {beforeEach,expect,test,vi} from "vitest";
+const state=vi.hoisted(()=>({objects:new Map<string,{body:string;generation:number}>(),secrets:new Map<string,{name:string;payload:{data:string}}>(),events:[] as string[],failWrite:false}));
+vi.mock("google-auth-library",()=>({GoogleAuth:class {async getClient(){return {request:async (r:{url:string;method?:string;params?:Record<string,unknown>;data?:unknown})=>{
+  if(r.url.includes("storage.googleapis.com")) {
+    const name=String(r.params?.name??decodeURIComponent(r.url.split("/o/")[1]??"")),prior=state.objects.get(name);
+    if(r.method==="POST") {
+      if(Number(r.params?.ifGenerationMatch)!==(prior?.generation??0))throw new Error("CAS collision");
+      state.objects.set(name,{body:String(r.data),generation:(prior?.generation??0)+1});state.events.push("receipt");
+      return {data:{generation:String((prior?.generation??0)+1)}};
+    }
+    if(!prior)throw {response:{status:404}};
+    return {data:JSON.parse(prior.body),headers:new Headers({"x-goog-generation":String(prior.generation)})};
+  }
+  const base=r.url.split("/versions/")[0].replace(/:addVersion$/,"");
+  if(r.method==="POST") {
+    state.events.push("secret-write");if(state.failWrite){state.failWrite=false;throw new Error("injected version write failure");}
+    const value={name:base.replace("https://secretmanager.googleapis.com/v1/","")+"/versions/1",...(r.data as {payload:{data:string}})};
+    state.secrets.set(base,value);return {data:{name:value.name}};
+  }
+  const value=state.secrets.get(base);if(!value)throw {response:{status:404}};return {data:value};
+}};}}}));
+vi.mock("pg",()=>({Pool:class {
+  async connect(){return {query:async (sql:string,args?:string[])=>{
+    if(sql.includes("pg_try_advisory_lock"))return {rows:[{locked:true}]};
+    if(sql.includes("isolate_generation")){state.events.push("isolate");return {rows:[]};}
+    if(sql.includes("prepare_login")){state.events.push("rotate");return {rows:[{login:`hg_${args![0].slice(7)}_${args![1]}`} ]};}
+    throw new Error("Unexpected SQL");
+  },release:()=>{}};}
+  async query(){state.events.push("new-login-verified");return {rows:[]};}
+  async end(){}
+}}));
+import {prepareCredentials} from "../server/storage/deployment-credentials";
+import {LEGACY_ROLES} from "../server/storage/provision-clean";
+function request(){return {operation:"123",project:"copilotkit-agui",instance:"copilotkit-agui:asia-east1:fixture",bucket:"fixture-bucket",object:"deployment-journal/credentials/123.json",configHash:"a".repeat(64),secrets:Object.fromEntries(LEGACY_ROLES.map(r=>[r,`${r}-g123`])),old:[{env:"AGUI_OLD_A_URL",role:"hermes_host",name:"old",version:"1"}]};}
+beforeEach(()=>{
+  state.objects.clear();state.secrets.clear();state.events.length=0;state.failWrite=false;
+  process.env.AGUI_HOST_DATABASE_URL="postgresql://owner:owner-password@localhost/hermes?host=/cloudsql/copilotkit-agui:asia-east1:fixture";
+  process.env.AGUI_OLD_A_URL="postgresql://hermes_host:old-password@localhost/hermes?host=/cloudsql/copilotkit-agui:asia-east1:fixture";
+});
+test("isolation and durable intent precede credential rotation; recovery reuses receipts",async()=>{
+  expect(await prepareCredentials(request())).toEqual({status:"CREDENTIALS_PREPARED",operation:"123"});
+  expect(state.events.indexOf("isolate")).toBeLessThan(state.events.indexOf("rotate"));expect(state.events[0]).toBe("receipt");
+  const first=state.events.filter(e=>e==="rotate").length;await prepareCredentials(request());
+  expect(state.events.filter(e=>e==="rotate")).toHaveLength(first);
+  for(const {body} of state.objects.values()){expect(body).not.toContain("password");expect(body).not.toContain("postgresql:");expect(Object.keys(JSON.parse(body).versions)).toHaveLength(6);}
+});
+test("DB success followed by Secret failure retains intent and safely resumes",async()=>{
+  state.failWrite=true;await expect(prepareCredentials(request())).rejects.toThrow("injected");
+  const interrupted=JSON.parse(state.objects.get(request().object)!.body);
+  expect(interrupted.intents).toEqual(["hermes_host"]);expect(interrupted.versions).toEqual({});
+  await expect(prepareCredentials(request())).resolves.toEqual({status:"CREDENTIALS_PREPARED",operation:"123"});
+});
+test("owner alias cannot rotate any login",async()=>{
+  process.env.AGUI_OLD_A_URL=process.env.AGUI_HOST_DATABASE_URL;
+  await expect(prepareCredentials(request())).rejects.toThrow("inventory mismatch");expect(state.events).not.toContain("rotate");
+});

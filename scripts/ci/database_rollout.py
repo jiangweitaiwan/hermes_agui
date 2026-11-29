@@ -25,6 +25,18 @@ class DatabaseRollout(RolloutState):
         self.result['database_operations'] = self.preparation
         self.result['rollback_policy'] = 'No automatic old-Image rollback after maintenance starts'
 
+    def capture_resource_states(self):
+        from scripts.ci.unified_rollout import capture_resource_states
+        capture_resource_states(self)
+
+    def unified_preflight(self):
+        from scripts.ci.unified_rollout import preflight
+        preflight(self)
+
+    def commit_active(self):
+        from scripts.ci.unified_rollout import commit
+        commit(self)
+
     def scheduler(self, action, name=None):
         entry = {'scheduler': name, 'operation': action, 'status': 'STARTED'}
         if action != 'list':
@@ -55,7 +67,10 @@ class DatabaseRollout(RolloutState):
     def inventory(self):
         if not getattr(self, 'clean', False):
             require(os.environ.get('LLM_PAUSED_SCHEDULER_RUN_VERIFIED') == 'true', 'Operator verification of paused Scheduler RunJob is required before maintenance')
-        self.queues.verify('PAUSED' if getattr(self, 'recovering', False) else 'RUNNING')
+        if getattr(self, 'deployment_config', None):
+            self.capture_resource_states()
+        else:
+            self.queues.verify('PAUSED' if getattr(self, 'recovering', False) else 'RUNNING')
         for name in ('hermes-host', 'hermes-worker'):
             policy = self.cloud.call('services', 'get-iam-policy', name)
             require(not any(b.get('role') == 'roles/run.invoker' and any(m in {'allUsers','allAuthenticatedUsers'} for m in b.get('members', [])) for b in policy.get('bindings', [])), 'Private Cloud Run invoker policy required: ' + name)
@@ -77,7 +92,7 @@ class DatabaseRollout(RolloutState):
                 value['status']['url'].split('://')[-1] in uri for key, value in self.old.items() if key in SERVICES)
             require(not consumes or name in self.schedulers, 'Unknown application Scheduler: ' + name)
         for name in self.schedulers:
-            require(found[name]['state'] in ({'PAUSED', 'ENABLED'} if getattr(self, 'recovering', False) else {'ENABLED'}), 'Scheduler must start ENABLED: ' + name)
+            require(found[name]['state'] in ({'PAUSED', 'ENABLED'} if getattr(self, 'recovering', False) or getattr(self, 'deployment_config', None) else {'ENABLED'}), 'Scheduler must start ENABLED: ' + name)
         for name in (self.database_job, self.host_job):
             resource = self.cloud.call('jobs', 'describe', name)
             spec = task(resource, True)
@@ -97,6 +112,8 @@ class DatabaseRollout(RolloutState):
         target = found[worker[0]]['httpTarget']
         require(target.get('oidcToken') and any(k.lower() == 'x-worker-token' for k in target.get('headers', {})),
                 'Worker Scheduler needs OIDC and business token')
+        if getattr(self, 'deployment_config', None):
+            self.result.setdefault('original_schedulers', {n: found[n]['state'] for n in self.schedulers})
         self.worker_scheduler = worker[0]
         for job in JOBS:
             matching = [item['httpTarget'] for name,item in found.items() if name in self.schedulers and item.get('httpTarget', {}).get('uri', '').endswith('/jobs/' + job + ':run')]
@@ -269,6 +286,7 @@ class DatabaseRollout(RolloutState):
             require(all(self.old[name].get('metadata', {}).get('annotations', {}).get('run.googleapis.com/scalingMode') != 'manual'
                         for name in SERVICES), 'Existing manual scaling requires operator recovery first')
             self.inventory()
+            self.unified_preflight()
             for name, key in ((self.database_job, 'runtime_image'), (self.host_job, 'host_image')):
                 self.update_job(name, key)
             self.database('check')  # Read-only; schema drift/unknown versions fail before maintenance.
@@ -295,6 +313,8 @@ class DatabaseRollout(RolloutState):
             self.database('release')  # Atomic bootstrap/upgrade and activation, all old consumers stopped.
             self.deploy_candidates()
             self.result['result'] = 'DEPLOYED'
+            if getattr(self, 'deployment_state', None):
+                self.deployment_state.finish()
         except (Exception, KeyboardInterrupt) as error:  # health: allow BLE001 -- sanitize cloud errors while containing maintenance failures
             self.deadline = self.cloud.deadline = None
             self.result['reason'] = str(error) if isinstance(error, Blocked) else type(error).__name__
@@ -359,7 +379,9 @@ class DatabaseRollout(RolloutState):
             self.database('verify-isolation')
         self.eligible()
         self.verify_templates()
+        self.commit_active()
         self.database('resume')
         self.queues.transition('resume')
         for name in self.schedulers:
-            self.scheduler('resume', name)
+            if self.result.get('original_schedulers', {}).get(name, 'ENABLED') == 'ENABLED':
+                self.scheduler('resume', name)
