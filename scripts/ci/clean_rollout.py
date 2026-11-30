@@ -6,7 +6,7 @@ import subprocess
 from scripts.ci.clean_bootstrap import Journal, access_token, intent, manifest_digest, cloudsql_bindings
 from scripts.ci.database_rollout import DatabaseRollout
 from scripts.ci.llm_rollout import Blocked, JOBS, SERVICES, require, tags, task, config_hash
-
+from scripts.ci.llm_rollout import error_details
 
 class CleanRollout(DatabaseRollout):
     clean = True
@@ -284,14 +284,24 @@ class CleanRollout(DatabaseRollout):
 
     def run(self):
         try:
+            self.result['stage'] = 'ELIGIBILITY'
             self.eligible()
+
+            self.result['stage'] = 'PREFLIGHT'
             self.preflight()
             require(self.recovering or all(not tags(self.old[n]) for n in SERVICES), 'Historical revision tags require recovery')
             require(self.recovering or all(self.old[n].get('metadata', {}).get('annotations', {}).get('run.googleapis.com/scalingMode') != 'manual' for n in SERVICES), 'Existing manual scaling requires recovery')
             require(len(self.schedulers) == 3, 'Exactly three Schedulers required')
+            self.result['stage'] = 'INVENTORY'
             self.inventory()
+
+            self.result['stage'] = 'CLEAN_INVENTORY'
             self.clean_inventory()
+
+            self.result['stage'] = 'UNIFIED_PREFLIGHT'
             self.unified_preflight()
+
+            self.result['stage'] = 'GENERATION_PREPARATION'
             unified = bool(getattr(self, 'deployment_config', None))
             if unified:
                 from scripts.ci.generation_credentials import Generation
@@ -308,6 +318,7 @@ class CleanRollout(DatabaseRollout):
                 self.update_job(name, key)
             if not unified:
                 self.database('reset-preflight')
+            self.result['stage'] = 'MAINTENANCE'
             self.phase('MAINTENANCE_INTENT')
             self.maintenance = True
             # Ingress is blocked before producers are paused; no old DB fence assumed.
@@ -327,6 +338,7 @@ class CleanRollout(DatabaseRollout):
             self.database('verify-isolation')
             if self.recovering:
                 self.database('recovery-check')
+            self.result['stage'] = 'DATABASE_RESET'
             self.phase('DESTRUCTIVE_BOUNDARY')
             self.database('reset-host')
             self.database('reset-runtime')
@@ -338,14 +350,16 @@ class CleanRollout(DatabaseRollout):
             self.database('epoch')
             self.database('release')
             # Never automatically recover a run after admission may have opened.
+            self.result['stage'] = 'CANDIDATE_ROLLOUT'
             self.phase('CANDIDATES_AND_ADMISSION_INTENT')
             self.deploy_candidates()
+            self.result['stage'] = 'COMMITTING'
             self.result['result'] = 'DEPLOYED'
             self.phase('DEPLOYED')
             if getattr(self, 'deployment_state', None):
                 self.deployment_state.finish()
         except (Exception, KeyboardInterrupt) as error:  # health: allow BLE001 -- persist sanitized outcome and contain every failed deployment phase
-            self.result['reason'] = str(error) if isinstance(error, Blocked) else type(error).__name__
+            self.result.update(error_details(error))
             self.result['result'] = 'RECOVERY_REQUIRED' if self.maintenance else 'FAILED_SAFE'
             if self.maintenance:
                 self.contain()

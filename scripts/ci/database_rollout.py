@@ -6,7 +6,7 @@ import subprocess
 import time
 
 from scripts.ci.llm_rollout import RolloutState, SERVICES, JOBS, TAG, task, traffic, tags, config_hash, require, Blocked
-
+from scripts.ci.llm_rollout import error_details
 
 class DatabaseRollout(RolloutState):
     def __init__(self, *args, database_job, host_job, schedulers, queues=None, drain_seconds=300, **kwargs):
@@ -285,11 +285,15 @@ class DatabaseRollout(RolloutState):
             require(all(not tags(self.old[name]) for name in SERVICES), 'Remove historical revision tags before maintenance rollout')
             require(all(self.old[name].get('metadata', {}).get('annotations', {}).get('run.googleapis.com/scalingMode') != 'manual'
                         for name in SERVICES), 'Existing manual scaling requires operator recovery first')
+            self.result['stage'] = 'INVENTORY'            
             self.inventory()
+            self.result['stage'] = 'UNIFIED_PREFLIGHT'
             self.unified_preflight()
+            self.result['stage'] = 'DATABASE_CHECK'
             for name, key in ((self.database_job, 'runtime_image'), (self.host_job, 'host_image')):
                 self.update_job(name, key)
             self.database('check')  # Read-only; schema drift/unknown versions fail before maintenance.
+            self.result['stage'] = 'MAINTENANCE'
             self.maintenance = True  # Record intent before any ambiguous cloud/database mutation.
             self.result['result'] = 'MAINTENANCE'
             self.save()
@@ -311,13 +315,14 @@ class DatabaseRollout(RolloutState):
             self.database('seal')  # Also installs the closed state on brand-new schemas.
             self.verify_templates()
             self.database('release')  # Atomic bootstrap/upgrade and activation, all old consumers stopped.
+            self.result['stage'] = 'CANDIDATE_ROLLOUT'
             self.deploy_candidates()
             self.result['result'] = 'DEPLOYED'
             if getattr(self, 'deployment_state', None):
                 self.deployment_state.finish()
         except (Exception, KeyboardInterrupt) as error:  # health: allow BLE001 -- sanitize cloud errors while containing maintenance failures
             self.deadline = self.cloud.deadline = None
-            self.result['reason'] = str(error) if isinstance(error, Blocked) else type(error).__name__
+            self.result.update(error_details(error))
             self.result['result'] = 'RECOVERY_REQUIRED' if self.maintenance else 'FAILED_SAFE'
             if self.maintenance:
                 # SQL and/or pointer may already have committed. Never advertise image-only rollback.

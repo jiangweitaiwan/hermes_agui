@@ -10,6 +10,9 @@ import signal
 import subprocess
 import time
 from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+import traceback
 
 SERVICES = ('hermes-runtime', 'hermes-host', 'hermes-worker')
 JOBS = {'hermes-completion': 'hermes_agui.storage.completion_delivery',
@@ -19,6 +22,39 @@ TAG = 'ci-candidate'
 
 class Blocked(RuntimeError):
     pass
+
+
+def error_details(error):
+    """Return sanitized deployment diagnostics without credentials."""
+    details = {
+        'reason': (
+            str(error)
+            if isinstance(error, Blocked)
+            else type(error).__name__
+        )
+    }
+
+    frames = traceback.extract_tb(error.__traceback__)
+    project_frames = [
+        frame for frame in frames
+        if '/scripts/ci/' in frame.filename.replace('\\', '/')
+    ]
+
+    if project_frames:
+        frame = project_frames[-1]
+        details['error_location'] = {
+            'file': Path(frame.filename).name,
+            'line': frame.lineno,
+            'function': frame.name
+        }
+
+    if isinstance(error, HTTPError):
+        details['http_status'] = error.code
+
+        if error.url:
+            details['api_host'] = urlsplit(error.url).hostname
+
+    return details
 
 
 def require(value, message):
