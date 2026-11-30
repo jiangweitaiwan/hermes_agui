@@ -81,3 +81,41 @@ def test_journal_rejects_existing_or_concurrently_changed_generation(monkeypatch
     with pytest.raises(Blocked, match='recovery required'):
         journal.write({'phase': 'INTENT'})
     assert journal.generation == 0
+
+
+def test_single_operator_clean_bootstrap():
+    from scripts.ci.clean_bootstrap import authorize, verify_approval
+
+    env = {
+        'GITHUB_EVENT_NAME': 'workflow_dispatch',
+        'DEPLOYMENT_MODE': 'clean-bootstrap',
+        'GITHUB_REF': 'refs/heads/main',
+        'DEPLOY_REQUESTED': 'true',
+        'AUTO_DEPLOY_ENABLED': 'true',
+        'CONFIRM_RESET': 'RESET copilotkit-agui/hermes',
+        'GCP_PROJECT_ID': 'copilotkit-agui',
+        'GCP_BUILD_REGION': 'asia-east1',
+        'GITHUB_RUN_ATTEMPT': '1',
+        'LLM_REQUIRE_INDEPENDENT_APPROVAL': 'false'
+    }
+
+    verify_approval(env)
+
+    assert 'CLEAN_APPROVAL_VERIFIED' not in env
+    assert authorize(env) == 'clean-bootstrap'
+
+
+def test_invalid_approval_policy():
+    import pytest
+    from scripts.ci.clean_bootstrap import requires_independent_approval
+
+    with pytest.raises(RuntimeError):
+        requires_independent_approval({
+            'LLM_REQUIRE_INDEPENDENT_APPROVAL': 'invalid'
+        })
+
+
+def test_default_approval_policy():
+    from scripts.ci.clean_bootstrap import requires_independent_approval
+
+    assert requires_independent_approval({}) is True

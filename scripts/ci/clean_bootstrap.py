@@ -15,6 +15,18 @@ import uuid
 
 from scripts.ci.llm_rollout import require
 
+def requires_independent_approval(env):
+    policy = env.get(
+        'LLM_REQUIRE_INDEPENDENT_APPROVAL', 'true'
+    ).strip().lower()
+
+    require(
+        policy in {'true', 'false'},
+        'Invalid independent approval policy'
+    )
+
+    return policy == 'true'
+
 
 def authorize(env):
     mode = 'rolling-upgrade' if env.get('GITHUB_EVENT_NAME') == 'push' else env.get('DEPLOYMENT_MODE', 'rolling-upgrade')
@@ -28,7 +40,11 @@ def authorize(env):
         confirmation = f'RECOVER {recovery} copilotkit-agui/hermes' if recovery else 'RESET copilotkit-agui/hermes'
         require(env.get('CONFIRM_RESET') == confirmation, 'Reset/recovery confirmation mismatch')
         require(env.get('GCP_PROJECT_ID') == 'copilotkit-agui' and env.get('GCP_BUILD_REGION') == 'asia-east1', 'Reset target mismatch')
-        require(env.get('CLEAN_APPROVAL_VERIFIED') == 'true', 'Independent reset approval evidence missing')
+        if requires_independent_approval(env):
+            require(
+                env.get('CLEAN_APPROVAL_VERIFIED') == 'true',
+                'Independent reset approval evidence missing'
+            )        
         require(env.get('GITHUB_RUN_ATTEMPT') == '1', 'Clean workflow reruns require dedicated forward recovery')
     return mode
 
@@ -70,16 +86,63 @@ def access_token():
     return subprocess.check_output(['gcloud', 'auth', 'print-access-token'], text=True, encoding='utf-8', timeout=30).strip()
 
 
+
 def verify_approval(env):
-    """A variable is not an approval. Require GitHub's completed, independent review."""
-    if env.get('GITHUB_EVENT_NAME') != 'workflow_dispatch' or env.get('DEPLOYMENT_MODE') != 'clean-bootstrap':
+    """Apply the configured clean deployment approval policy."""
+
+    if (
+        env.get('GITHUB_EVENT_NAME') != 'workflow_dispatch'
+        or env.get('DEPLOYMENT_MODE') != 'clean-bootstrap'
+    ):
         return
-    result = subprocess.check_output(['gh', 'api', f"repos/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}/approvals"], text=True, encoding='utf-8', timeout=30)
+
+    env.pop('CLEAN_APPROVAL_VERIFIED', None)
+
+    if not requires_independent_approval(env):
+        print(
+            'Clean bootstrap authorization policy: '
+            'single-operator, independent review not required',
+            flush=True
+        )
+        return
+
+    result = subprocess.check_output(
+        [
+            'gh',
+            'api',
+            f"repos/{env['GITHUB_REPOSITORY']}/actions/runs/"
+            f"{env['GITHUB_RUN_ID']}/approvals"
+        ],
+        text=True,
+        encoding='utf-8',
+        timeout=30
+    )
+
     records = json.loads(result)
-    require(any(r.get('state') == 'approved' and r.get('user', {}).get('login') != env.get('GITHUB_ACTOR') and
-                any(e.get('name') == 'llm-deploy' for e in r.get('environments', [])) for r in records),
-            'llm-deploy requires an independent environment reviewer; configure required reviewers and prevent self-review')
+
+    require(
+        any(
+            r.get('state') == 'approved'
+            and r.get('user', {}).get('login')
+                != env.get('GITHUB_ACTOR')
+            and any(
+                e.get('name') == 'llm-deploy'
+                for e in r.get('environments', [])
+            )
+            for r in records
+        ),
+        'llm-deploy requires an independent environment reviewer; '
+        'configure required reviewers and prevent self-review'
+    )
+
     env['CLEAN_APPROVAL_VERIFIED'] = 'true'
+
+    print(
+        'Clean bootstrap authorization policy: '
+        'independent review verified',
+        flush=True
+    )
+
 
 
 def manifest_digest(manifest):

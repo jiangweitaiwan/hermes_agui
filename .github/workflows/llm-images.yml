@@ -1,8 +1,6 @@
 name: LLM console CI/CD
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       deployment_mode:
@@ -71,6 +69,7 @@ jobs:
           path: ${{ runner.temp }}/llm-ci-evidence
       - name: Validate clean bootstrap inputs before any cloud mutation
         env:
+          LLM_REQUIRE_INDEPENDENT_APPROVAL: ${{ vars.LLM_REQUIRE_INDEPENDENT_APPROVAL || 'true' }}
           CLEAN_RECOVERY_OPERATION: ${{ inputs.recovery_operation }}
           DEPLOYMENT_MODE: ${{ inputs.deployment_mode || 'rolling-upgrade' }}
           DEPLOY_REQUESTED: ${{ inputs.deploy && 'true' || 'false' }}
@@ -173,6 +172,7 @@ jobs:
           run-id: ${{ inputs.recovery_operation || github.run_id }}
       - name: Database preparation, maintenance rollout and candidate smoke
         env:
+          LLM_REQUIRE_INDEPENDENT_APPROVAL: ${{ vars.LLM_REQUIRE_INDEPENDENT_APPROVAL || 'true' }}
           CLEAN_RECOVERY_OPERATION: ${{ inputs.recovery_operation }}
           DEPLOYMENT_MODE: ${{ github.event_name == 'push' && 'rolling-upgrade' || inputs.deployment_mode }}
           DEPLOY_REQUESTED: ${{ inputs.deploy && 'true' || 'false' }}
