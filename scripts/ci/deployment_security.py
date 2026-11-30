@@ -27,9 +27,16 @@ def denied(account, resource, permission):
     )
 
     with urlopen(request, timeout=30) as response:
+        result = json.load(response)
+        access = result.get('access', 'UNKNOWN')
+
         require(
-            json.load(response).get('access') == 'DENIED',
-            'Deployment authority is accessible, or IAM result is unknown'
+            access == 'DENIED',
+            f'IAM boundary check failed: '
+            f'principal={account}, '
+            f'resource={resource}, '
+            f'permission={permission}, '
+            f'access={access}'
         )
 
 
