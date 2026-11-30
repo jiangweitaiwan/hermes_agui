@@ -207,6 +207,13 @@ class RolloutState:
         self.save()
 
 
+def verify_main_tip(expected):
+    tip = subprocess.check_output(
+        ['gh', 'api', 'repos/' + os.environ['GITHUB_REPOSITORY'] + '/commits/main',
+         '--jq', '.sha'], text=True, encoding='utf-8', timeout=30).strip()
+    require(tip == expected, 'Stale main candidate')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--manifest', type=Path, required=True)
@@ -221,7 +228,12 @@ def main():
     from scripts.ci.llm_release_manifest import OFFLINE_GATES
     from scripts.ci.rollout_policy import check
     require(manifest.get('image_integrity') == 'PASS', 'Image integrity evidence missing')
-    require(manifest['commit'] == os.environ['GITHUB_SHA'], 'Manifest commit mismatch')
+    reuse = {}
+    if os.environ.get('SOURCE_RUN_ID'):
+        from scripts.ci.reuse_build import validate_reuse
+        reuse = validate_reuse(os.environ, manifest, Path.cwd())
+    else:
+        require(manifest['commit'] == os.environ['GITHUB_SHA'], 'Manifest commit mismatch')
     require(set(manifest['offline_ci']) == OFFLINE_GATES and
             all(v == 'PASS' for v in manifest['offline_ci'].values()), 'Required gates did not pass')
     require(check(Path.cwd(), manifest['policy']['baseline']) == manifest['policy'], 'Policy evidence mismatch')
@@ -229,9 +241,7 @@ def main():
         prefix = f"{os.environ['GCP_IMAGE_REGION']}-docker.pkg.dev/{os.environ['GCP_PROJECT_ID']}/{os.environ['GCP_ARTIFACT_REPOSITORY']}"
         require(re.fullmatch(re.escape(prefix + '/' + name) + r'@sha256:[a-f0-9]{64}', manifest['images'][key]), 'Unexpected image repository/digest')
     def eligible():
-        tip = subprocess.check_output(['gh', 'api', 'repos/' + os.environ['GITHUB_REPOSITORY'] + '/commits/main',
-                                       '--jq', '.sha'], text=True, encoding='utf-8', timeout=30).strip()
-        require(tip == manifest['commit'], 'Stale main candidate')
+        verify_main_tip(os.environ['GITHUB_SHA'] if reuse else manifest['commit'])
     cloud = Cloud(os.environ['GCP_PROJECT_ID'], os.environ['GCP_BUILD_REGION'], os.environ['GCP_SMOKE_SERVICE_ACCOUNT'])
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     from scripts.ci.database_rollout import DatabaseRollout
@@ -242,6 +252,7 @@ def main():
                     schedulers=json.loads(os.environ['GCP_SCHEDULER_JOBS']),
                     queues=json.loads(os.environ['GCP_CLOUD_TASK_QUEUES']),
                     drain_seconds=int(os.environ.get('GCP_DRAIN_SECONDS', '300')))
+    state.result.update(reuse)
     state.deployment_config = deployment_config
     state.run()
 
