@@ -50,19 +50,14 @@ def journal_boundary(bucket, accounts, operation):
         'Journal requires uniform IAM'
     )
 
-    for name in (
-        'deployment-journal/active.json',
-        'deployment-journal/clean/' + operation + '.json',
-        'deployment-journal/credentials/' + operation + '.json'
-    ):
-        resource = (
-            '//storage.googleapis.com/projects/_/buckets/'
-            + bucket + '/objects/' + name
-        )
+    resource = (
+        '//storage.googleapis.com/projects/_/buckets/'
+        + bucket
+    )
 
-        for account in sorted(accounts):
-            for permission in (
-                'storage.objects.create',
-                'storage.objects.delete'
-            ):
-                denied(account, resource, permission)
+    for account in sorted(accounts):
+        for permission in (
+            'storage.objects.create',
+            'storage.objects.delete'
+        ):
+            denied(account, resource, permission)
