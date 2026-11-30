@@ -100,3 +100,28 @@ Clean：Run workflow → branch `main` → `deployment_mode=clean-bootstrap` →
 使用正式維護窗口及核准，不建立 staging。先完成 IAM broker 阻礙，備份並記錄原 queue/scheduler 狀態。依序 clean → 建立驗證資料 → rolling → 確認資料及版本保留 → 第二次 clean → 確認新 epoch 與同 database OID。保存 journal 與 numeric-version read-back。
 
 必須額外執行負向測試：帶 tag 的舊 revision、直接舊 Job execution、舊 SA 對新 Secret numeric/latest API access、舊 SA mint 新身分 token、舊密碼/既有 DB socket、舊 epoch task、未知 consumer/DB alias、缺 IAM、Secret write 中斷、reset 後中斷及重複 recovery、並行與 stale main。確認非目標 schema、extensions、GCS 物件不變，paused 資源不被啟用。未知或無法驗證一律停止，不能降低 gate。
+
+## Deploy-only：重用已完成的 Image build
+
+在 `LLM console CI/CD` 手動選擇 `main`，設定 `source_run_id` 為同 repository
+`llm-images.yml` 的來源 Run ID，並設定 `deploy=true`。來源 `ci / verify` 與
+`build` 必須成功；來源 Deploy 可以失敗。Artifact 必須尚未過期。
+`AUTO_DEPLOY_ENABLED`、environment reviewer、WIF、main tip 與既有部署安全限制仍適用。
+未提供 `source_run_id` 時維持原流程；`deploy=false` 不部署。
+
+Clean Bootstrap 範例：`deployment_mode=clean-bootstrap`、`source_run_id=123456789`、
+`recovery_operation` 留空、`confirm_reset=RESET copilotkit-agui/hermes`、`deploy=true`。
+Rolling Upgrade 使用 `deployment_mode=rolling-upgrade`。不能同時提供
+`source_run_id` 與 `recovery_operation`；Forward Recovery 請沿用原操作方式。
+
+Deploy-only 直接使用原始 Manifest 的 immutable digest、commit 與 CI 證據，
+以本次 main checkout 的腳本部署。來源 commit 必須為部署 commit 的祖先。
+允許變更限於 `reuse_build.py` 的明確部署腳本清單、此 workflow、
+`tests/scripts/*.py` 與 `docs/**/*.md`。CI gate、生產證據工具、應用程式、migration、
+Dockerfile、lockfile、Cloud Build 與其餘檔案變更都必須重新跑 Full Pipeline。
+來源與目前 checkout 的 rollout policy 都須符合原 Manifest，且會執行部署單元測試。
+此模式不執行 PostgreSQL integration、Node build 或 Image build。
+
+部署 JSON 的 `commit` 仍代表 Image 來源，另外提供 `pipeline_mode=deploy-only`、
+`source_run_id`、`image_source_commit`、`deployment_commit`。Clean Bootstrap 的
+operation/journal 仍使用本次 Run，並非來源 Run。
