@@ -7,12 +7,43 @@ import subprocess
 from scripts.ci.clean_bootstrap import Journal, access_token, manifest_digest
 from scripts.ci.deployment_config import ROLES, effective, broker_policy
 from scripts.ci.llm_rollout import require, task, JOBS, config_hash
-
+from scripts.ci.llm_rollout import Blocked
 
 def gcloud(*args):
-    result = subprocess.run(['gcloud', *args, '--project=copilotkit-agui', '--quiet', '--format=json'],
-                            capture_output=True, text=True, timeout=120, check=False)
-    require(result.returncode == 0, 'Generation resource operation failed: ' + ' '.join(args[:3]))
+    result = subprocess.run(
+        [
+            'gcloud', *args,
+            '--project=copilotkit-agui',
+            '--quiet',
+            '--format=json'
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False
+    )
+
+    if result.returncode != 0:
+        stderr = result.stderr or ''
+
+        if 'PERMISSION_DENIED' in stderr or '403' in stderr:
+            category = 'IAM_PERMISSION_DENIED'
+        elif 'NOT_FOUND' in stderr or '404' in stderr:
+            category = 'RESOURCE_NOT_FOUND'
+        elif 'INVALID_ARGUMENT' in stderr or '400' in stderr:
+            category = 'INVALID_ARGUMENT'
+        elif 'FAILED_PRECONDITION' in stderr:
+            category = 'FAILED_PRECONDITION'
+        else:
+            category = 'GCLOUD_COMMAND_FAILED'
+
+        raise Blocked(
+            f"Generation resource operation failed: "
+            f"{' '.join(args[:3])}; "
+            f"category={category}; "
+            f"exit_code={result.returncode}"
+        )
+
     return json.loads(result.stdout or '{}')
 
 
@@ -63,11 +94,35 @@ class Generation:
         non_db = {b['name'] for app in config['applications'].values() for b in app['secrets'].values()}
         grants.extend({'kind': 'secrets', 'resource': name, 'role': 'roles/secretmanager.secretAccessor'} for name in sorted(non_db))
         for grant in grants:
-            commands = {'run.services': ('run', 'services'), 'storage.buckets': ('storage', 'buckets'), 'secrets': ('secrets',), 'iam.serviceAccounts': ('iam', 'service-accounts')}
-            resource = ('gs://' if grant['kind'] == 'storage.buckets' else '') + grant['resource']
-            extra = ['--region=' + config['target']['region']] if grant['kind'] == 'run.services' else []
-            gcloud(*commands[grant['kind']], 'add-iam-policy-binding', resource,
-                   '--member=serviceAccount:' + self.account, '--role=' + grant['role'], *extra)
+            commands = {
+                'run.services': ('run', 'services'),
+                'storage.buckets': ('storage', 'buckets'),
+                'secrets': ('secrets',),
+                'iam.serviceAccounts': ('iam', 'service-accounts')
+            }
+
+            resource = (
+                'gs://' if grant['kind'] == 'storage.buckets' else ''
+            ) + grant['resource']
+
+            extra = []
+
+            if grant['kind'] == 'run.services':
+                extra.append(
+                    '--region=' + config['target']['region']
+                )
+
+            if grant['kind'] == 'storage.buckets':
+                extra.append('--condition=None')
+
+            gcloud(
+                *commands[grant['kind']],
+                'add-iam-policy-binding',
+                resource,
+                '--member=serviceAccount:' + self.account,
+                '--role=' + grant['role'],
+                *extra
+            )
         self.broker_grant()
         r.phase('CREDENTIAL_RESOURCES_READY')
         self.mount_old()
