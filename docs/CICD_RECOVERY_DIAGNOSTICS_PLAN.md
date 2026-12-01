@@ -8,7 +8,7 @@ Repository：
 
 Base Commit：
 
-`d64852b8ff6a9370c5db42574b64af8b409247ff`
+`63761e4e9f5e4db3a41e91bd58a601d32ed9e01b`
 
 目前 Clean Bootstrap 已執行至：
 
