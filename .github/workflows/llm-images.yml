@@ -47,13 +47,13 @@ env:
 
 jobs:
   ci:
-    if: ${{ !inputs.source_run_id }}
+    if: ${{ !inputs.source_run_id && !inputs.recovery_operation }}
     uses: ./.github/workflows/llm-ci.yml
     permissions:
       contents: read
 
   build:
-    if: ${{ !inputs.source_run_id }}
+    if: ${{ !inputs.source_run_id && !inputs.recovery_operation }}
     needs: ci
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -154,8 +154,8 @@ jobs:
     needs: [ci, build]
     if: >-
       always() && !cancelled() &&
-      ((inputs.source_run_id && !inputs.recovery_operation && needs.ci.result == 'skipped' && needs.build.result == 'skipped') ||
-       (!inputs.source_run_id && needs.ci.result == 'success' && needs.build.result == 'success')) &&
+      (((inputs.source_run_id || inputs.recovery_operation) && needs.ci.result == 'skipped' && needs.build.result == 'skipped') ||
+       (!inputs.source_run_id && !inputs.recovery_operation && needs.ci.result == 'success' && needs.build.result == 'success')) &&
       vars.AUTO_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.deploy)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -170,7 +170,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Check current deployment scripts for image reuse
-        if: inputs.source_run_id
+        if: inputs.source_run_id || inputs.recovery_operation
         env:
           HERMES_HOME: ${{ runner.temp }}/hermes-deploy-home
           HERMES_RUNTIME_DIR: ${{ runner.temp }}/hermes-deploy-tools

@@ -22,6 +22,10 @@ class CleanRollout(DatabaseRollout):
             prior = self.recovery_record
             require(prior.get('result') != 'DEPLOYED', 'Successful reset cannot be recovered or repeated')
             require(prior['manifest_digest'] == manifest_digest(self.manifest), 'Recovery must use original verified manifest')
+            require(all(prior['intent'].get(key) == self.intent[key]
+                        for key in ('project', 'database', 'instance', 'source')),
+                    'Recovery target mismatch')
+            require(prior['intent']['operation'] == operation, 'Recovery operation mismatch')
             self.intent = prior['intent']
             require(self.intent['source'] == self.manifest['commit'], 'Recovery source mismatch')
             self.result.update(prior)
@@ -150,6 +154,7 @@ class CleanRollout(DatabaseRollout):
         self.verify_journal_boundary(application_accounts)
         self.verify_authority_boundary(application_accounts, config)
         self.result['credential_binding_inventory'] = config
+        self.database_credentials_ready = True
 
     def verify_journal_boundary(self, accounts):
         from scripts.ci.deployment_security import journal_boundary
@@ -240,15 +245,43 @@ class CleanRollout(DatabaseRollout):
     def stop_services(self):
         failures = []
         for name in SERVICES:
+            entry = {'service': name, 'update_attempted': False, 'update_success': None,
+                     'scaling_mode': None, 'manual_instance_count': None, 'verified': False,
+                     'errors': []}
+            self.result.setdefault('service_stops', []).append(entry)
             try:
-                self.cloud.call('services', 'update', name, '--scaling=0')
                 current = self.cloud.call('services', 'describe', name)
-                annotations = current.get('metadata', {}).get('annotations', {})
-                require(annotations.get('run.googleapis.com/scalingMode') == 'manual' and
-                        str(annotations.get('run.googleapis.com/manualInstanceCount')) == '0', 'Service stop read-back failed')
-            except Exception:  # health: allow BLE001 -- aggregate sanitized containment failures; cloud errors can include credentials
+                self.record_scaling(entry, current)
+                if not entry['verified']:
+                    entry['update_attempted'] = True
+                    try:
+                        self.cloud.call('services', 'update', name, '--scaling=0')
+                        entry['update_success'] = True
+                    except Exception as error:  # health: allow BLE001 -- verify resulting state even when an unhealthy revision fails update
+                        entry['update_success'] = False
+                        entry['errors'].append({'reason': 'Cloud Run Update failed', 'error_type': type(error).__name__})
+                    # An update error may still have applied the scaling setting.
+                    entry['verified'] = False
+                    entry['scaling_mode'] = entry['manual_instance_count'] = None
+                    current = self.cloud.call('services', 'describe', name)
+                    self.record_scaling(entry, current)
+                if not entry['verified']:
+                    entry['errors'].append({'reason': 'Scaling read-back mismatch'})
+            except Exception as error:  # health: allow BLE001 -- cloud error text may contain credentials
+                entry['errors'].append({'reason': 'Service Describe failed', 'error_type': type(error).__name__})
+            if not entry['verified']:
                 failures.append(name)
         require(not failures, 'Service stop not confirmed: ' + ', '.join(failures))
+
+    @staticmethod
+    def record_scaling(entry, current):
+        annotations = current.get('metadata', {}).get('annotations', {})
+        mode = annotations.get('run.googleapis.com/scalingMode')
+        count = annotations.get('run.googleapis.com/manualInstanceCount')
+        # Only expected enum/numeric values enter the report, never arbitrary API text.
+        entry['scaling_mode'] = mode if mode in {'manual', 'automatic'} else None
+        entry['manual_instance_count'] = str(count) if str(count).isdigit() else None
+        entry['verified'] = mode == 'manual' and str(count) == '0'
 
     def cancel_executions(self):
         failures = []
@@ -276,13 +309,27 @@ class CleanRollout(DatabaseRollout):
             self.save()
 
     def contain(self):
-        for operation in (self.stop_services, lambda: self.queues.transition('pause'), self.cancel_executions,
-                          *[lambda n=n: self.scheduler('pause', n) for n in self.schedulers],
-                          lambda: self.database('isolate'), lambda: self.database('seal')):
-            try:
-                operation()
-            except Exception:  # health: allow BLE001 -- aggregate sanitized containment failures; cloud errors can include credentials
+        operations = [('stop-services', self.stop_services),
+                      ('pause-queues', lambda: self.queues.transition('pause')),
+                      ('cancel-executions', self.cancel_executions),
+                      *[('pause-scheduler', lambda n=n: self.scheduler('pause', n)) for n in self.schedulers]]
+        for name, operation in operations:
+            self.contain_operation(name, operation)
+        for command in ('isolate', 'seal'):
+            if not getattr(self, 'database_credentials_ready', False):
                 self.result['containment_incomplete'] = True
+                self.result.setdefault('containment_diagnostics', []).append({
+                    'operation': command, 'reason': 'Credentials not initialized'})
+                continue
+            self.contain_operation('Database ' + command, lambda c=command: self.database(c))
+
+    def contain_operation(self, name, operation):
+        try:
+            operation()
+        except Exception as error:  # health: allow BLE001 -- preserve operation context without exposing credential-bearing error text
+            self.result['containment_incomplete'] = True
+            self.result.setdefault('containment_diagnostics', []).append({
+                'operation': name, 'reason': name + ' failed', 'error_type': type(error).__name__})
 
     def run(self):
         try:

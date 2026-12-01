@@ -54,9 +54,10 @@ def test_build_inputs_are_not_allowed(name):
     assert not reuse.allowed(name)
 
 
+@pytest.mark.parametrize('recovery', [False, True])
 @pytest.mark.parametrize('path,accepted', [('scripts/ci/llm_rollout.py', True),
                                           ('hermes_agui/host.py', False)])
-def test_tracked_commit_compatibility(tmp_path, monkeypatch, path, accepted):
+def test_tracked_commit_compatibility(tmp_path, monkeypatch, path, accepted, recovery):
     def git(*args):
         return subprocess.check_output(['git', '-C', str(tmp_path), *args], text=True).strip()
     git('init')
@@ -75,14 +76,17 @@ def test_tracked_commit_compatibility(tmp_path, monkeypatch, path, accepted):
     target = git('rev-parse', 'HEAD')
     env = {'SOURCE_RUN_ID': '123', 'GITHUB_EVENT_NAME': 'workflow_dispatch',
            'GITHUB_REF': 'refs/heads/main', 'GITHUB_REPOSITORY': 'owner/repo', 'GITHUB_SHA': target}
+    if recovery:
+        env.update(SOURCE_RUN_ID='', CLEAN_RECOVERY_OPERATION='123', DEPLOYMENT_MODE='clean-bootstrap')
     monkeypatch.setattr(reuse, 'validate_source', lambda *args: None)
     if accepted:
         report = reuse.validate_reuse(env, manifest, tmp_path)
         assert report['image_source_commit'] == source
         assert report['deployment_commit'] == target
         assert manifest['commit'] == source
+        env['SOURCE_RUN_ID'] = '123'
         env['CLEAN_RECOVERY_OPERATION'] = '456'
-        with pytest.raises(Blocked, match='conflicts'):
+        with pytest.raises(Blocked, match='must match'):
             reuse.validate_reuse(env, manifest, tmp_path)
     else:
         with pytest.raises(Blocked, match='Full Pipeline'):

@@ -63,8 +63,13 @@ def validate_source(run_id, manifest, repository, request=api):
 
 
 def validate_reuse(env, manifest, root=Path('.')):
-    run_id = env.get('SOURCE_RUN_ID', '')
-    require(not env.get('CLEAN_RECOVERY_OPERATION'), 'source_run_id conflicts with recovery_operation')
+    recovery = env.get('CLEAN_RECOVERY_OPERATION', '')
+    source_run = env.get('SOURCE_RUN_ID', '')
+    require(not recovery or not source_run or source_run == recovery,
+            'Recovery source_run_id must match original operation')
+    require(not recovery or env.get('DEPLOYMENT_MODE') == 'clean-bootstrap',
+            'Recovery requires clean-bootstrap')
+    run_id = recovery or source_run
     require(env.get('GITHUB_EVENT_NAME') == 'workflow_dispatch' and
             env.get('GITHUB_REF') == 'refs/heads/main', 'Image reuse requires manual main dispatch')
     validate_source(run_id, manifest, env['GITHUB_REPOSITORY'])

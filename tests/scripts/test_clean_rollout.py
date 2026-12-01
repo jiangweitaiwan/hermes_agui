@@ -143,3 +143,97 @@ def test_forward_recovery_uses_same_operation_and_original_manifest(tmp_path,mon
     assert 'recovery-check' in cloud.database_commands
     with pytest.raises(Blocked,match='Successful reset'):
         setup(tmp_path,monkeypatch,recovery='100',existing_cloud=cloud)
+
+
+@pytest.mark.parametrize('initial_zero,update_fails,final_zero,describe_fails', [
+    (True, False, True, False), (False, False, True, False),
+    (False, True, True, False), (False, True, False, False),
+    (False, False, False, True),
+])
+def test_service_stop_uses_scaling_readback(tmp_path, monkeypatch, initial_zero,
+                                           update_fails, final_zero, describe_fails):
+    cloud, rollout = setup(tmp_path, monkeypatch)
+    updates = []
+    def call(kind, action, name, *args):
+        if action == 'update':
+            updates.append(name)
+            if update_fails:
+                raise RuntimeError('postgres://secret:token@private/db')
+            return {}
+        if describe_fails:
+            raise RuntimeError('Bearer secret-token')
+        zero = initial_zero or (name in updates and final_zero)
+        return {'metadata': {'annotations': {
+            'run.googleapis.com/scalingMode': 'manual' if zero else 'automatic',
+            'run.googleapis.com/manualInstanceCount': 0 if zero else 1}},
+            'status': {'conditions': [{'type': 'Ready', 'status': 'False'}]}}
+    monkeypatch.setattr(cloud, 'call', call)
+    if final_zero and not describe_fails:
+        rollout.stop_services()
+    else:
+        with pytest.raises(Blocked, match='Service stop not confirmed'):
+            rollout.stop_services()
+    assert bool(updates) == (not initial_zero and not describe_fails)
+    report = rollout.result['service_stops']
+    assert all(e['verified'] == (final_zero and not describe_fails) for e in report)
+    assert 'secret' not in json.dumps(report)
+    if update_fails:
+        assert all(e['errors'][0]['reason'] == 'Cloud Run Update failed' for e in report)
+
+
+def test_early_unified_failure_contains_without_uninitialized_credentials(tmp_path, monkeypatch):
+    cloud, rollout = setup(tmp_path, monkeypatch)
+    rollout.deployment_config = {'enabled': True}
+    rollout.unified_preflight = Mock()
+    rollout.capture_resource_states = Mock()
+    monkeypatch.setattr('scripts.ci.generation_credentials.Generation', Mock())
+    rollout.deployment_state = Mock(active=None)
+    rollout.stop_services = Mock(side_effect=Blocked('cannot stop'))
+    with pytest.raises(Blocked, match='RECOVERY_REQUIRED'):
+        rollout.run()
+    assert not hasattr(rollout, 'credential_envs')
+    assert not cloud.database_commands
+    diagnostics = rollout.result['containment_diagnostics']
+    assert {e['operation'] for e in diagnostics if e['reason'] == 'Credentials not initialized'} == {'isolate', 'seal'}
+    assert rollout.result['containment_incomplete']
+    assert rollout.paused == set(rollout.schedulers)
+
+
+@pytest.mark.parametrize('command', ['isolate', 'verify-isolation'])
+def test_unconfirmed_isolation_never_resets(tmp_path, monkeypatch, command):
+    cloud, rollout = setup(tmp_path, monkeypatch, command)
+    with pytest.raises(Blocked):
+        rollout.run()
+    assert rollout.result['result'] == 'RECOVERY_REQUIRED'
+    assert 'reset-host' not in cloud.database_commands
+    assert 'reset-runtime' not in cloud.database_commands
+
+
+@pytest.mark.parametrize('mutation', ['manifest', 'instance', 'operation'])
+def test_recovery_preserves_original_manifest_and_target(tmp_path, monkeypatch, mutation):
+    cloud, rollout = setup(tmp_path, monkeypatch, 'migrate')
+    with pytest.raises(Blocked):
+        rollout.run()
+    prior = MemoryJournal.records['100']
+    if mutation == 'manifest':
+        prior['manifest_digest'] = 'wrong'
+    else:
+        prior['intent'][mutation] = 'wrong'
+    with pytest.raises(Blocked, match='Recovery must use original|Recovery target mismatch|Recovery operation mismatch'):
+        setup(tmp_path, monkeypatch, recovery='100', existing_cloud=cloud)
+
+
+@pytest.mark.parametrize('command', ['isolate', 'seal'])
+def test_database_containment_failures_are_sanitized(tmp_path, monkeypatch, command):
+    _, rollout = setup(tmp_path, monkeypatch)
+    rollout.database_credentials_ready = True
+    def database(operation):
+        if operation == command:
+            raise RuntimeError('postgres://private:secret@database/name')
+    rollout.database = Mock(side_effect=database)
+    rollout.contain()
+    assert rollout.result['containment_incomplete']
+    diagnostics = rollout.result['containment_diagnostics']
+    assert any(e['reason'] == 'Database ' + command + ' failed' for e in diagnostics)
+    assert 'secret' not in json.dumps(diagnostics)
+    assert [c.args[0] for c in rollout.database.call_args_list] == ['isolate', 'seal']

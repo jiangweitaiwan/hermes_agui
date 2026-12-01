@@ -229,7 +229,7 @@ def main():
     from scripts.ci.rollout_policy import check
     require(manifest.get('image_integrity') == 'PASS', 'Image integrity evidence missing')
     reuse = {}
-    if os.environ.get('SOURCE_RUN_ID'):
+    if os.environ.get('SOURCE_RUN_ID') or os.environ.get('CLEAN_RECOVERY_OPERATION'):
         from scripts.ci.reuse_build import validate_reuse
         reuse = validate_reuse(os.environ, manifest, Path.cwd())
     else:
