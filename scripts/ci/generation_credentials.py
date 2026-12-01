@@ -46,6 +46,45 @@ def gcloud(*args):
 
     return json.loads(result.stdout or '{}')
 
+import time
+
+def wait_for_generation_account(account, attempts=6, delay=3):
+    for attempt in range(attempts):
+        result = subprocess.run(
+            [
+                'gcloud', 'iam', 'service-accounts',
+                'describe', account,
+                '--project=copilotkit-agui',
+                '--format=json',
+                '--quiet'
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False
+        )
+
+        if result.returncode == 0:
+            resource = json.loads(result.stdout)
+            require(
+                resource.get('email') == account,
+                'Generation identity read-back mismatch'
+            )
+            return resource
+
+        stderr = result.stderr.lower()
+
+        if 'permission_denied' in stderr or 'permission denied' in stderr:
+            require(False, 'Generation identity read permission denied')
+
+        if 'not_found' not in stderr and 'not found' not in stderr:
+            require(False, 'Generation identity describe failed')
+
+        if attempt < attempts - 1:
+            time.sleep(delay)
+
+    require(False, 'Generation identity not visible after retries')
+
 
 class Generation:
     def __init__(self, rollout):
@@ -71,7 +110,7 @@ class Generation:
             gcloud('iam', 'service-accounts', 'create', self.account.split('@')[0], '--display-name=Hermes generation ' + self.operation)
         else:
             require(r.recovering and len(accounts) == 1 and accounts[0].get('displayName') == 'Hermes generation ' + self.operation, 'Generation identity collision')
-        gcloud('iam', 'service-accounts', 'describe', self.account)
+        wait_for_generation_account(self.account)
         for member, role in ((os.environ['GCP_DEPLOY_SERVICE_ACCOUNT'], 'roles/iam.serviceAccountUser'),
                              (os.environ['GCP_DEPLOY_SERVICE_ACCOUNT'], 'roles/iam.serviceAccountTokenCreator')):
             gcloud('iam', 'service-accounts', 'add-iam-policy-binding', self.account, '--member=serviceAccount:' + member, '--role=' + role)
