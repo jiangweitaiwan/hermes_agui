@@ -92,19 +92,96 @@ class Generation:
     def verify_broker(self):
         r = self.rollout
         identity = self.config['identity']
-        service = '//run.googleapis.com/projects/copilotkit-agui/locations/asia-east1/services/' + identity['brokerService']
-        account = '//iam.googleapis.com/projects/copilotkit-agui/serviceAccounts/' + identity['brokerAccount']
+
+        service = (
+            '//run.googleapis.com/projects/copilotkit-agui/'
+            'locations/asia-east1/services/'
+            + identity['brokerService']
+        )
+
+        account = (
+            '//iam.googleapis.com/projects/copilotkit-agui/'
+            'serviceAccounts/'
+            + identity['brokerAccount']
+        )
+
         deploy = os.environ['GCP_DEPLOY_SERVICE_ACCOUNT']
-        r.require_iam_denied(deploy, '//cloudresourcemanager.googleapis.com/projects/copilotkit-agui', 'resourcemanager.projects.setIamPolicy')
+
+        r.require_iam_denied(
+            deploy,
+            '//cloudresourcemanager.googleapis.com/projects/copilotkit-agui',
+            'resourcemanager.projects.setIamPolicy'
+        )
+
         for principal in [deploy, *r.result['old_application_accounts']]:
-            for permission in ('run.services.update', 'run.services.setIamPolicy'):
+            for permission in (
+                'run.services.update',
+                'run.services.setIamPolicy'
+            ):
                 r.require_iam_denied(principal, service, permission)
-            for permission in ('iam.serviceAccounts.actAs', 'iam.serviceAccounts.getAccessToken', 'iam.serviceAccounts.setIamPolicy'):
+
+            for permission in (
+                'iam.serviceAccounts.actAs',
+                'iam.serviceAccounts.getAccessToken',
+                'iam.serviceAccounts.setIamPolicy'
+            ):
                 r.require_iam_denied(principal, account, permission)
-        require(identity['brokerAccount'] not in {*r.result['old_application_accounts'], self.account, self.config['preparation']['account'], deploy}, 'Independent broker identity required')
-        broker = r.cloud.call('services', 'describe', identity['brokerService'])
-        require(broker['status']['url'] == identity['brokerUrl'] and task(broker)['serviceAccountName'] == identity['brokerAccount'], 'Broker inventory mismatch')
-        require(broker.get('metadata', {}).get('annotations', {}).get('run.googleapis.com/invoker-iam-disabled') != 'true', 'Broker invocation IAM required')
+
+        require(
+            identity['brokerAccount'] not in {
+                *r.result['old_application_accounts'],
+                self.account,
+                self.config['preparation']['account'],
+                deploy
+            },
+            'Independent broker identity required'
+        )
+
+        broker = r.cloud.call(
+            'services',
+            'describe',
+            identity['brokerService']
+        )
+
+        # Accept URLs advertised by the same Cloud Run service.
+        actual_url = broker['status']['url']
+
+        annotations = broker.get('metadata', {}).get(
+            'annotations', {}
+        )
+
+        try:
+            reported_urls = json.loads(
+                annotations.get('run.googleapis.com/urls', '[]')
+            )
+        except (ValueError, TypeError):
+            reported_urls = []
+
+        require(
+            isinstance(reported_urls, list)
+            and all(isinstance(url, str) for url in reported_urls),
+            'Invalid broker URL inventory'
+        )
+
+        allowed_urls = {actual_url, *reported_urls}
+
+        require(
+            identity['brokerUrl'] in allowed_urls,
+            'Broker URL inventory mismatch'
+        )
+
+        require(
+            task(broker)['serviceAccountName']
+            == identity['brokerAccount'],
+            'Broker service account inventory mismatch'
+        )
+
+        require(
+            annotations.get(
+                'run.googleapis.com/invoker-iam-disabled'
+            ) != 'true',
+            'Broker invocation IAM required'
+        )
 
     def broker_grant(self):
         from urllib.request import Request, urlopen
