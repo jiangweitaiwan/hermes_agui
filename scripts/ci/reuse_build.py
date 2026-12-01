@@ -10,9 +10,15 @@ from scripts.ci.rollout_policy import check
 # Build/gate producers (source_identity, migration_gate, rollout_policy, etc.)
 # deliberately stay outside this list, even though they live in scripts/ci.
 DEPLOY_FILES = {
-    'clean_bootstrap.py', 'clean_rollout.py', 'database_rollout.py',
-    'deployment_config.py', 'event_queues.py', 'llm_rollout.py',
-    'reuse_build.py', 'deploy_llm_cloud_run.sh',
+    'clean_bootstrap.py',
+    'clean_rollout.py',
+    'database_rollout.py',
+    'deployment_config.py',
+    'event_queues.py',
+    'llm_rollout.py',
+    'reuse_build.py',
+    'deploy_llm_cloud_run.sh',
+    'generation_credentials.py',
 }
 
 
