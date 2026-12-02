@@ -21,13 +21,10 @@ class CleanRollout(DatabaseRollout):
         if self.recovering:
             prior = self.recovery_record
             require(prior.get('result') != 'DEPLOYED', 'Successful reset cannot be recovered or repeated')
-            require(prior['manifest_digest'] == manifest_digest(self.manifest), 'Recovery must use original verified manifest')
-            require(all(prior['intent'].get(key) == self.intent[key]
-                        for key in ('project', 'database', 'instance', 'source')),
-                    'Recovery target mismatch')
+            from scripts.ci.clean_bootstrap import recovery_artifact
+            prior = recovery_artifact(prior, self.manifest, self.intent, os.environ)
             require(prior['intent']['operation'] == operation, 'Recovery operation mismatch')
             self.intent = prior['intent']
-            require(self.intent['source'] == self.manifest['commit'], 'Recovery source mismatch')
             self.result.update(prior)
             self.result['recovery_run'] = os.environ['GITHUB_RUN_ID']
             self.preparation = self.result['database_operations']

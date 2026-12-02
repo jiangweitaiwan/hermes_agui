@@ -4,6 +4,7 @@ import { Pool } from "pg";
 import { type SchemaContract } from "./schema-contract";
 import { databaseTarget } from "../llm/database-target";
 import { ControlSettings } from "../llm/control-contract";
+import { diagnostic } from "./deployment-diagnostics";
 import { operations } from "./deployment-operations";
 
 export async function deployment(command:string, configPath:string, contractPath:string) {
@@ -41,5 +42,5 @@ if(process.argv[1]?.endsWith("deployment-cli.ts")) {
   deployment(process.argv[2],process.env.RUNTIME_CONFIG??"/etc/hermes/runtime.json",
     process.env.SCHEMA_CONTRACT??"/app/server/storage/schema-contract.json")
     .then(result=>console.log(JSON.stringify(result)))
-    .catch(error=>{console.error(error instanceof Error?error.message:"Database preparation failed");process.exitCode=1;});
+    .catch(error=>{console.error(JSON.stringify(diagnostic(error,"database_preparation_failed",Object.hasOwn(operations,process.argv[2])?process.argv[2]:"validate_request")));process.exitCode=1;});
 }

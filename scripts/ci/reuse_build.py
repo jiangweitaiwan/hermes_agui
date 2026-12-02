@@ -71,11 +71,9 @@ def validate_source(run_id, manifest, repository, request=api):
 def validate_reuse(env, manifest, root=Path('.')):
     recovery = env.get('CLEAN_RECOVERY_OPERATION', '')
     source_run = env.get('SOURCE_RUN_ID', '')
-    require(not recovery or not source_run or source_run == recovery,
-            'Recovery source_run_id must match original operation')
     require(not recovery or env.get('DEPLOYMENT_MODE') == 'clean-bootstrap',
             'Recovery requires clean-bootstrap')
-    run_id = recovery or source_run
+    run_id = source_run or recovery_source(env)
     require(env.get('GITHUB_EVENT_NAME') == 'workflow_dispatch' and
             env.get('GITHUB_REF') == 'refs/heads/main', 'Image reuse requires manual main dispatch')
     validate_source(run_id, manifest, env['GITHUB_REPOSITORY'])
@@ -104,3 +102,20 @@ def validate_reuse(env, manifest, root=Path('.')):
             'Deployment policy evidence mismatch')
     return {'pipeline_mode': 'deploy-only', 'source_run_id': run_id,
             'image_source_commit': source, 'deployment_commit': target}
+
+
+def recovery_source(env):
+    """Resolve the CAS-journaled artifact; legacy journals use the original build."""
+    from scripts.ci.clean_bootstrap import Journal, access_token
+    operation = env.get('CLEAN_RECOVERY_OPERATION')
+    if not operation:
+        return env['GITHUB_RUN_ID']
+    record = Journal(env['CLEAN_JOURNAL_BUCKET'], operation, access_token).read()
+    return record.get('effective_source_run_id', operation)
+
+
+if __name__ == '__main__':
+    import os
+    from scripts.ci.deployment_config import load
+    load(os.environ)
+    print(os.environ.get('SOURCE_RUN_ID') or recovery_source(os.environ))

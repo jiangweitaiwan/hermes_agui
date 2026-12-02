@@ -237,3 +237,64 @@ def test_database_containment_failures_are_sanitized(tmp_path, monkeypatch, comm
     assert any(e['reason'] == 'Database ' + command + ' failed' for e in diagnostics)
     assert 'secret' not in json.dumps(diagnostics)
     assert [c.args[0] for c in rollout.database.call_args_list] == ['isolate', 'seal']
+
+
+def test_failed_job_report_has_safe_execution_diagnostics(tmp_path, monkeypatch):
+    cloud, rollout = setup(tmp_path, monkeypatch)
+    original = cloud.call
+    def call(kind, action, name, *args):
+        result = original(kind, action, name, *args)
+        if action == 'execute' and any(a.endswith(',migrate') for a in args):
+            result['status']['conditions'] = [{'type': 'Completed', 'status': 'False', 'message': 'private-password'}]
+        return result
+    monkeypatch.setattr(cloud, 'call', call)
+    with pytest.raises(Blocked): rollout.run()
+    failed = next(e for e in rollout.result['executions'] if e['status'] == 'FAILED')
+    assert failed['job'] == rollout.database_job
+    assert failed['stage'] == 'DATABASE_RESET'
+    assert failed['image'] == RUNTIME
+    assert failed['execution'] in failed['logging_command']
+    assert 'gcloud logging read' in failed['logging_command']
+    assert failed['error_code'] == 'JOB_EXECUTION_FAILED'
+    assert 'private-password' not in json.dumps(rollout.result)
+
+
+def test_new_artifact_is_journaled_and_jobs_use_it_before_retry(tmp_path, monkeypatch):
+    from scripts.ci.clean_bootstrap import manifest_digest
+    from tests.scripts.test_unified_deployment import config
+    cloud, failed = setup(tmp_path, monkeypatch, 'isolate')
+    with pytest.raises(Blocked): failed.run()
+    configuration = config()
+    configuration['target']['instance'] = failed.intent['instance']
+    prior = MemoryJournal.records['100']
+    prior['config_hash'] = manifest_digest(configuration)
+    prior['phase_history'].insert(0, {'phase': 'CREDENTIAL_RESOURCES_READY'})
+    for key, value in dict(SOURCE_RUN_ID='200', CLEAN_RECOVERY_OPERATION='100', GITHUB_RUN_ID='300',
+        DEPLOYMENT_CONFIG=json.dumps(configuration), DEPLOYMENT_MODE='clean-bootstrap',
+        GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REF='refs/heads/main', DEPLOY_REQUESTED='true',
+        AUTO_DEPLOY_ENABLED='true', CONFIRM_RESET='RECOVER 100 copilotkit-agui/hermes',
+        GCP_PROJECT_ID='copilotkit-agui', GCP_BUILD_REGION='asia-east1', CLEAN_APPROVAL_VERIFIED='true',
+        GITHUB_RUN_ATTEMPT='1').items(): monkeypatch.setenv(key, value)
+    manifest = deepcopy(failed.manifest)
+    manifest['commit'] = 'b'*40
+    manifest['images'] = {'host_image': NEW.split('@')[0] + '@sha256:' + 'd'*64, 'runtime_image': RUNTIME.split('@')[0] + '@sha256:' + 'e'*64}
+    def recovery():
+        result = FixtureClean(cloud, manifest, tmp_path/'recovery.json', Mock(), database_job=failed.database_job,
+                              host_job=failed.host_job, schedulers=failed.schedulers, queues=['completion', 'graph'])
+        result.paused = set(); result.queues = Mock()
+        return result
+    updated = recovery()
+    with pytest.raises(Blocked): updated.run()
+    assert updated.intent == failed.intent
+    record = MemoryJournal.records['100']
+    assert record['effective_source_run_id'] == '200'
+    assert record['artifact_updates'][0]['previous_images'] == failed.manifest['images']
+    assert task(cloud.resources[failed.database_job], True)['containers'][0]['image'] == manifest['images']['runtime_image']
+    assert task(cloud.resources[failed.database_job], True)['serviceAccountName'] == 'prep@copilotkit-agui.iam.gserviceaccount.com'
+    monkeypatch.setenv('SOURCE_RUN_ID', '')
+    cloud.failure = None
+    retry = recovery()
+    retry.run()
+    assert retry.result['result'] == 'DEPLOYED'
+    assert retry.intent == failed.intent
+    assert len(retry.result['artifact_updates']) == 1

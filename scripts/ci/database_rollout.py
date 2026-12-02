@@ -129,7 +129,13 @@ class DatabaseRollout(RolloutState):
     def execute(self, name, *args):
         execution = self.cloud.call('jobs', 'execute', name, '--async', *args)
         execution_name = execution['metadata']['name']
-        entry = {'job': name, 'execution': execution_name, 'status': 'RUNNING'}
+        import shlex
+        query = ('resource.type="cloud_run_job" AND resource.labels.job_name="' + name
+                 + '" AND labels."run.googleapis.com/execution_name"="' + execution_name + '"')
+        entry = {'job': name, 'execution': execution_name, 'status': 'RUNNING',
+                 'stage': self.result.get('stage'),
+                 'image': task(self.old[name], True)['containers'][0]['image'],
+                 'logging_command': 'gcloud logging read ' + shlex.quote(query) + ' --project=' + shlex.quote(self.cloud.project) + ' --limit=50 --format=json'}
         self.result.setdefault('executions', []).append(entry)
         self.save()
         running = True
@@ -141,6 +147,10 @@ class DatabaseRollout(RolloutState):
                 if completed.get('status') in ('True', 'False'):
                     running = False
                     entry['status'] = 'PASS' if completed['status'] == 'True' else 'FAILED'
+                    if completed['status'] == 'False':
+                        reason = completed.get('reason')
+                        entry['error_code'] = reason if reason in {'NonZeroExitCode', 'ContainerMissing', 'DeadlineExceeded', 'Cancelled', 'ExecutionFailed'} else 'JOB_EXECUTION_FAILED'
+                        entry['reason'] = 'Cloud Run Job execution failed; inspect structured application logs'
                     require(completed['status'] == 'True', 'Preparation Job failed; inspect execution ' + execution_name)
                     return execution
                 require(time.monotonic() < deadline, 'Preparation Job timed out: ' + execution_name)
@@ -268,6 +278,7 @@ class DatabaseRollout(RolloutState):
                 hashes.append(config_hash(expected, True))
                 self.save()
         self.cloud.call('jobs', 'update', name, '--image=' + image, *options)
+        task(expected, True)['containers'][0]['image'] = image
         self.old[name] = expected
         current = self.cloud.call('jobs', 'describe', name)
         require(task(current, True)['containers'][0]['image'] == image, 'Job image read-back failed: ' + name)

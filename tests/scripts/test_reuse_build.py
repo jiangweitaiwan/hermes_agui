@@ -79,6 +79,7 @@ def test_tracked_commit_compatibility(tmp_path, monkeypatch, path, accepted, rec
     if recovery:
         env.update(SOURCE_RUN_ID='', CLEAN_RECOVERY_OPERATION='123', DEPLOYMENT_MODE='clean-bootstrap')
     monkeypatch.setattr(reuse, 'validate_source', lambda *args: None)
+    monkeypatch.setattr(reuse, 'recovery_source', lambda env: env['CLEAN_RECOVERY_OPERATION'])
     if accepted:
         report = reuse.validate_reuse(env, manifest, tmp_path)
         assert report['image_source_commit'] == source
@@ -86,8 +87,8 @@ def test_tracked_commit_compatibility(tmp_path, monkeypatch, path, accepted, rec
         assert manifest['commit'] == source
         env['SOURCE_RUN_ID'] = '123'
         env['CLEAN_RECOVERY_OPERATION'] = '456'
-        with pytest.raises(Blocked, match='must match'):
-            reuse.validate_reuse(env, manifest, tmp_path)
+        env['DEPLOYMENT_MODE'] = 'clean-bootstrap'
+        assert reuse.validate_reuse(env, manifest, tmp_path)['source_run_id'] == '123'
     else:
         with pytest.raises(Blocked, match='Full Pipeline'):
             reuse.validate_reuse(env, manifest, tmp_path)

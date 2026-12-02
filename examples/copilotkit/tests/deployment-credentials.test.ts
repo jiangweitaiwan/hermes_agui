@@ -1,6 +1,7 @@
 import {beforeEach,expect,test,vi} from "vitest";
-const state=vi.hoisted(()=>({objects:new Map<string,{body:string;generation:number}>(),secrets:new Map<string,{name:string;payload:{data:string}}>(),events:[] as string[],failWrite:false}));
+const state=vi.hoisted(()=>({objects:new Map<string,{body:string;generation:number}>(),secrets:new Map<string,{name:string;payload:{data:string}}>(),events:[] as string[],failWrite:false,dbError:null as unknown,googleError:null as unknown}));
 vi.mock("google-auth-library",()=>({GoogleAuth:class {async getClient(){return {request:async (r:{url:string;method?:string;params?:Record<string,unknown>;data?:unknown})=>{
+  if(state.googleError)throw state.googleError;
   if(r.url.includes("storage.googleapis.com")) {
     const name=String(r.params?.name??decodeURIComponent(r.url.split("/o/")[1]??"")),prior=state.objects.get(name);
     if(r.method==="POST") {
@@ -23,7 +24,7 @@ vi.mock("pg",()=>({Pool:class {
   async connect(){return {query:async (sql:string,args?:string[])=>{
     if(sql.includes("pg_try_advisory_lock"))return {rows:[{locked:true}]};
     if(sql.includes("isolate_generation")){state.events.push("isolate");return {rows:[]};}
-    if(sql.includes("prepare_login")){state.events.push("rotate");return {rows:[{login:`hg_${args![0].slice(7)}_${args![1]}`} ]};}
+    if(sql.includes("prepare_login")){if(state.dbError)throw state.dbError;state.events.push("rotate");return {rows:[{login:`hg_${args![0].slice(7)}_${args![1]}`} ]};}
     throw new Error("Unexpected SQL");
   },release:()=>{}};}
   async query(){state.events.push("new-login-verified");return {rows:[]};}
@@ -33,7 +34,7 @@ import {prepareCredentials} from "../server/storage/deployment-credentials";
 import {LEGACY_ROLES} from "../server/storage/provision-clean";
 function request(){return {operation:"123",project:"copilotkit-agui",instance:"copilotkit-agui:asia-east1:fixture",bucket:"fixture-bucket",object:"deployment-journal/credentials/123.json",configHash:"a".repeat(64),secrets:Object.fromEntries(LEGACY_ROLES.map(r=>[r,`${r}-g123`])),old:[{env:"AGUI_OLD_A_URL",role:"hermes_host",name:"old",version:"1"}]};}
 beforeEach(()=>{
-  state.objects.clear();state.secrets.clear();state.events.length=0;state.failWrite=false;
+  state.objects.clear();state.secrets.clear();state.events.length=0;state.failWrite=false;state.dbError=null;state.googleError=null;
   process.env.AGUI_HOST_DATABASE_URL="postgresql://owner:owner-password@localhost/hermes?host=/cloudsql/copilotkit-agui:asia-east1:fixture";
   process.env.AGUI_OLD_A_URL="postgresql://hermes_host:old-password@localhost/hermes?host=/cloudsql/copilotkit-agui:asia-east1:fixture";
 });
@@ -53,4 +54,28 @@ test("DB success followed by Secret failure retains intent and safely resumes",a
 test("owner alias cannot rotate any login",async()=>{
   process.env.AGUI_OLD_A_URL=process.env.AGUI_HOST_DATABASE_URL;
   await expect(prepareCredentials(request())).rejects.toThrow("inventory mismatch");expect(state.events).not.toContain("rotate");
+});
+
+test("invalid JSON and schema validation reach sanitized failure diagnostics",async()=>{
+  const log=vi.spyOn(console,"error").mockImplementation(()=>{});
+  try {
+    await expect(prepareCredentials('{"password":"private-password"')).rejects.toThrow();
+    expect(JSON.parse(log.mock.calls.at(-1)![0])).toMatchObject({stage:"validate_request",reason:"Invalid JSON"});
+    await expect(prepareCredentials({secret:"private-password"})).rejects.toThrow();
+    expect(JSON.parse(log.mock.calls.at(-1)![0])).toMatchObject({stage:"validate_request",reason:"Request schema validation failed"});
+    expect(JSON.stringify(log.mock.calls)).not.toContain("private-password");
+  } finally {log.mockRestore();}
+});
+
+
+test.each(["postgres","google"])("%s error keeps the actual failing stage without payload",async(kind)=>{
+  const log=vi.spyOn(console,"error").mockImplementation(()=>{});
+  try {
+    if(kind==="postgres")state.dbError=Object.assign(new Error("postgresql://owner:private-password@db/hermes"),{name:"DatabaseError",code:"42501"});
+    else state.googleError={name:"GaxiosError",response:{status:403,data:"private-password"}};
+    await expect(prepareCredentials(request())).rejects.toBeDefined();
+    const result=JSON.parse(log.mock.calls.at(-1)![0]);
+    expect(result).toMatchObject(kind==="postgres"?{stage:"prepare_login",logicalRole:"hermes_host",errorCode:"42501"}:{stage:"receipt_read",httpStatus:403});
+    expect(JSON.stringify(log.mock.calls)).not.toContain("private-password");
+  } finally {log.mockRestore();}
 });

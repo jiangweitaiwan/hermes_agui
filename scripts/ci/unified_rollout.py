@@ -29,6 +29,8 @@ def preflight(rollout):
     elif getattr(rollout, 'clean', False):
         rollout.result['approved_template_hashes'] = {name: [config_hash(resource, name not in ('hermes-host', 'hermes-runtime', 'hermes-worker'))] for name, resource in rollout.old.items()}
     verify_templates(config, rollout.old, None if getattr(rollout, 'recovering', False) else active)
+    if getattr(rollout, 'recovering', False):
+        require(rollout.recovery_record.get('config_hash') == manifest_digest(config), 'Recovery configuration hash mismatch')
     rollout.result['config_hash'] = manifest_digest(config)
     if not getattr(rollout, 'clean', False):
         require(active, 'NEEDS_CLEAN_BOOTSTRAP: no committed active bindings; run read-only adoption check')
@@ -36,7 +38,8 @@ def preflight(rollout):
     from scripts.ci.deployment_security import journal_boundary
     accounts = {task(rollout.old[n], n in JOBS)['serviceAccountName'] for n in config['applications']}
     journal_boundary(config['journal']['bucket'], accounts, operation)
-    rollout.deployment_state.acquire(rollout.manifest['commit'])
+    # Lease identifies the operation's original release; execution artifacts may advance.
+    rollout.deployment_state.acquire(getattr(rollout, 'intent', {}).get('source', rollout.manifest['commit']))
     rollout.save()
 
 

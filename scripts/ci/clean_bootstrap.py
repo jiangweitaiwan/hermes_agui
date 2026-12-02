@@ -156,3 +156,52 @@ def cloudsql_bindings(resource):
                    template.get('spec', {}).get('template', {}).get('metadata', {}).get('annotations', {})]
     return {name for annotation in annotations for name in
             annotation.get('run.googleapis.com/cloudsql-instances', '').split(',') if name}
+
+
+def recovery_artifact(prior, manifest, requested_intent, env):
+    """Adopt only a verified pre-destructive artifact; identity remains immutable."""
+    from datetime import datetime, UTC
+    from scripts.ci.deployment_config import parse
+    from pathlib import Path
+    from copy import deepcopy
+    record = deepcopy(prior)
+    require(all(prior['intent'].get(k) == requested_intent[k]
+                for k in ('project', 'database', 'instance')), 'Recovery target mismatch')
+    digest = manifest_digest(manifest)
+    if prior['manifest_digest'] == digest:
+        require(prior.get('commit', prior['intent']['source']) == manifest['commit'], 'Recovery source mismatch')
+        return record
+    require(env.get('SOURCE_RUN_ID'), 'Recovery must use original verified manifest unless source_run_id is explicit')
+    authorize(env)
+    raw = env.get("DEPLOYMENT_CONFIG", "")
+    require(raw, "Recovery configuration required")
+    config = parse(json.loads(raw) if raw.lstrip().startswith("{") else json.loads(Path(raw).read_text(encoding="utf-8-sig")))
+    require(prior.get('config_hash') == manifest_digest(config), 'Recovery configuration hash mismatch')
+    # Fail closed for unknown/legacy history. Containment isolate/seal may have run,
+    # but neither resets schemas; any recorded reset attempt closes this window.
+    history = prior.get('phase_history', [])
+    require(any(p.get('phase') == 'CREDENTIAL_RESOURCES_READY' for p in history),
+            'Recovery artifact requires credential preparation history')
+    safe_phases = {'GENERATION_INTENT', 'INTENT', 'RECOVERY_INTENT', 'MAINTENANCE_INTENT',
+                   'CREDENTIAL_RESOURCES_INTENT', 'CREDENTIAL_RESOURCES_READY', 'CREDENTIALS_PREPARED',
+                   'RECOVERY_REQUIRED', 'FAILED_SAFE'}
+    safe_operations = {'reset-preflight', 'isolate', 'verify-isolation', 'recovery-check', 'seal'}
+    safe_phases.update(command + suffix for command in safe_operations for suffix in ('-intent', '-complete'))
+    require(all(p.get('phase') in safe_phases for p in history)
+            and not prior.get('reset_commits') and not prior.get('attempted_candidates')
+            and all(op.get('operation') in safe_operations for op in prior.get('database_operations', [])),
+            'Recovery artifact incompatible with destructive history')
+    receipt = prior.get('credential_receipt')
+    require(not receipt or (receipt.get('operation') == prior['intent']['operation']
+                           and receipt.get('configHash') == prior['config_hash']), 'Recovery credential receipt mismatch')
+    record.setdefault('original_manifest', {'digest': prior['manifest_digest'], 'commit': prior.get('commit', prior['intent']['source']),
+                                          'images': prior['images'], 'source_run_id': prior.get('effective_source_run_id', prior['intent']['operation'])})
+    record.setdefault('artifact_updates', []).append({
+        'previous_manifest_digest': prior['manifest_digest'], 'previous_images': prior['images'],
+        'new_manifest_digest': digest, 'new_images': manifest['images'], 'new_source_commit': manifest['commit'],
+        'original_source_run_id': record['original_manifest']['source_run_id'],
+        'new_source_run_id': env['SOURCE_RUN_ID'], 'recovery_run_id': env['GITHUB_RUN_ID'],
+        'updated_at': datetime.now(UTC).isoformat()})
+    record.update(manifest_digest=digest, effective_source_run_id=env['SOURCE_RUN_ID'],
+                  commit=manifest['commit'], images=manifest['images'], tests=manifest['offline_ci'])
+    return record

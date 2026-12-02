@@ -9,7 +9,7 @@ on:
         options: [rolling-upgrade, clean-bootstrap]
         default: rolling-upgrade
       source_run_id:
-        description: Reuse images from a previous successful build
+        description: Reuse a verified build; with recovery_operation, explicitly approve its artifact
         type: string
         default: ''
       recovery_operation:
@@ -17,7 +17,7 @@ on:
         type: string
         default: ''
       confirm_reset:
-        description: 'Clean only: RESET copilotkit-agui/hermes'
+        description: 'Clean: RESET copilotkit-agui/hermes; recovery: RECOVER <operation> copilotkit-agui/hermes'
         type: string
         default: ''
       deploy:
@@ -176,19 +176,28 @@ jobs:
           HERMES_RUNTIME_DIR: ${{ runner.temp }}/hermes-deploy-tools
         run: |
           python3 -m pm.build_env --source . --out "$RUNNER_TEMP/deploy-test-env" --group dev --group test
-          HERMES_PYTHON="$RUNNER_TEMP/deploy-test-env/bin/python" scripts/run_tests.sh tests/scripts/test_reuse_build.py tests/scripts/test_clean_bootstrap.py tests/scripts/test_clean_rollout.py tests/scripts/test_llm_image_rollout.py tests/scripts/test_unified_deployment.py -j 2
+          HERMES_PYTHON="$RUNNER_TEMP/deploy-test-env/bin/python" scripts/run_tests.sh tests/scripts/test_reuse_build.py tests/scripts/test_clean_bootstrap.py tests/scripts/test_recovery_artifact.py tests/scripts/test_clean_rollout.py tests/scripts/test_llm_image_rollout.py tests/scripts/test_unified_deployment.py -j 2
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ env.GCP_DEPLOY_SERVICE_ACCOUNT }}
           project_id: ${{ env.GCP_PROJECT_ID }}
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
+      - name: Resolve effective recovery artifact
+        id: recovery-artifact
+        env:
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          CLEAN_RECOVERY_OPERATION: ${{ inputs.recovery_operation }}
+          DEPLOYMENT_CONFIG: ${{ vars.DEPLOYMENT_CONFIG }}
+        run: |
+          run_id="$(python3 -m scripts.ci.reuse_build)"
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: llm-release-manifest
           path: ${{ runner.temp }}/llm-release
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.recovery_operation || inputs.source_run_id || github.run_id }}
+          run-id: ${{ steps.recovery-artifact.outputs.run_id }}
       - name: Database preparation, maintenance rollout and candidate smoke
         env:
           LLM_REQUIRE_INDEPENDENT_APPROVAL: ${{ vars.LLM_REQUIRE_INDEPENDENT_APPROVAL || 'true' }}

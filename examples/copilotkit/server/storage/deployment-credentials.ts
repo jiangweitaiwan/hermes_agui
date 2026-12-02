@@ -5,6 +5,7 @@ import { GoogleAuth } from "google-auth-library";
 import { z } from "zod";
 import { LEGACY_ROLES } from "./provision-clean";
 import { credentialURL } from "./clean-reset";
+import { diagnostic } from "./deployment-diagnostics";
 
 const role=z.enum(LEGACY_ROLES);
 const Request=z.object({operation:z.string().regex(/^[0-9]{1,20}$/),project:z.literal("copilotkit-agui"),
@@ -74,66 +75,93 @@ export async function installCredentialFunctions(client:PoolClient, preparationO
 
 interface Receipt {operation:string;configHash:string;roles:Record<string,string>;versions:Record<string,{name:string;version:string}>;intents:string[]}
 async function prepareRole(client:PoolClient,cloud:Awaited<ReturnType<GoogleAuth["getClient"]>>,request:CredentialRequest,
-  receipt:Receipt,logical:typeof LEGACY_ROLES[number],save:()=>Promise<void>) {
+  receipt:Receipt,logical:typeof LEGACY_ROLES[number],save:()=>Promise<void>,stage:(value:string,logical?:string)=>void) {
   const login=generationRole(logical,request.operation);
   const secret=request.secrets[logical];
   if(!secret)throw new Error("Missing generation Secret");
   const base=`https://secretmanager.googleapis.com/v1/projects/${request.project}/secrets/${secret}`;
   // Reconcile an addVersion receipt lost after success. Only this isolated generation is read.
   let stored:{name:string;payload:{data:string}}|undefined;
+  stage("secret_read",logical);
   try {stored=(await cloud.request<{name:string;payload:{data:string}}>({url:base+`/versions/${receipt.versions[logical]?.version??"latest"}:access`})).data;}
   catch(error){if((error as {response?:{status:number}}).response?.status!==404)throw error;}
   if(stored) {
     const value=Buffer.from(stored.payload.data,"base64").toString("utf8"),url=credentialURL(value);
     if(decodeURIComponent(url.username)!==login || url.pathname!=="/hermes" || url.searchParams.get("host")!==`/cloudsql/${request.instance}`) throw new Error("Generation credential target mismatch");
     const verify=new Pool({connectionString:value,max:1,connectionTimeoutMillis:5000});
+    stage("verify_new_login",logical);
     try {await verify.query("SELECT 1");}finally{await verify.end();}
     receipt.roles[logical]=login;receipt.versions[logical]={name:secret,version:stored.name.split("/").at(-1)!};await save();return;
   }
   if(receipt.versions[logical]) throw new Error("Committed credential is missing");
   receipt.intents.push(logical);await save();
   const password=randomBytes(32).toString("hex");
+  stage("prepare_login",logical);
   const actual=(await client.query("SELECT hermes_deployment.prepare_login($1,$2,$3) AS login",[logical,request.operation,password])).rows[0].login;
   if(actual!==login) throw new Error("Generation login mismatch");
   const url=new URL(`postgresql://${login}:${password}@localhost/hermes`);url.searchParams.set("host",`/cloudsql/${request.instance}`);
+  stage("secret_add_version",logical);
   const result=await cloud.request<{name:string}>({url:base+":addVersion",method:"POST",data:{payload:{data:Buffer.from(url.href).toString("base64")}}});
   receipt.roles[logical]=login;receipt.versions[logical]={name:secret,version:result.data.name.split("/").at(-1)!};await save();
+  stage("verify_new_login",logical);
+  const verify=new Pool({connectionString:url.href,max:1,connectionTimeoutMillis:5000});
+  try {await verify.query("SELECT 1");}finally{await verify.end();}
 }
 
 export async function prepareCredentials(raw:unknown) {
-  const request=Request.parse(raw);
+  let current="validate_request",logicalRole:string|undefined;
+  const stage=(value:string,logical?:string)=>{current=value;logicalRole=logical;console.log(JSON.stringify({event:"credential_preparation_progress",stage:value,logicalRole:logical??null}));};
+  stage(current);
+  try {
+  const request=Request.parse(typeof raw==="string"?JSON.parse(raw):raw);
   if(Object.keys(request.secrets).sort().join()!==[...LEGACY_ROLES].sort().join() || request.object!==`deployment-journal/credentials/${request.operation}.json`) throw new Error("Credential inventory mismatch");
+  stage("google_auth");
   const cloud=await new GoogleAuth({scopes:["https://www.googleapis.com/auth/cloud-platform"]}).getClient();
+  stage("validate_database_url");
   const connectionString=process.env.AGUI_HOST_DATABASE_URL;
   if(!connectionString) throw new Error("Preparation owner required");
   const owner=credentialURL(connectionString);
   if(owner.pathname!=="/hermes" || owner.searchParams.get("host")!==`/cloudsql/${request.instance}`) throw new Error("Owner target mismatch");
-  const pool=new Pool({connectionString,max:1}),client=await pool.connect();
+  stage("postgres_connect");
+  const pool=new Pool({connectionString,max:1});
+  try {
+  const client=await pool.connect();
   const objectURL=`https://storage.googleapis.com/storage/v1/b/${request.bucket}/o/${encodeURIComponent(request.object)}`;
   let generation="0";
   let receipt:Receipt={operation:request.operation,configHash:request.configHash,roles:{},versions:{},intents:[]};
   async function save() {
+    stage("receipt_write",logicalRole);
     const result=await cloud.request<{generation:string}>({url:`https://storage.googleapis.com/upload/storage/v1/b/${request.bucket}/o`,method:"POST",
       params:{uploadType:"media",name:request.object,ifGenerationMatch:generation},headers:{"Content-Type":"application/json"},data:JSON.stringify(receipt)});
     generation=result.data.generation;
   }
   try {
+    stage("advisory_lock");
     if(!(await client.query("SELECT pg_try_advisory_lock(92017099) AS locked")).rows[0].locked) throw new Error("Concurrent credential preparation");
     try {
+      stage("receipt_read");
       const prior=await cloud.request<Receipt>({url:objectURL,params:{alt:"media"}});
       receipt=prior.data;generation=String(prior.headers.get("x-goog-generation"));
       if(!/^[1-9][0-9]*$/.test(generation) || receipt.operation!==request.operation || receipt.configHash!==request.configHash) throw new Error("Credential receipt mismatch");
     } catch(error) {if((error as {response?:{status:number}}).response?.status!==404)throw error;}
+    stage("validate_old_credentials");
     for(const old of request.old) {
       const url=credentialURL(process.env[old.env]??"");
       if(decodeURIComponent(url.username)!==old.role || url.pathname!=="/hermes" || url.searchParams.get("host")!==`/cloudsql/${request.instance}`) throw new Error("Old credential inventory mismatch");
     }
     await save();
+    stage("isolate_generation");
     await client.query("SELECT hermes_deployment.isolate_generation($1::text[],$2)",[[...new Set(request.old.map(c=>c.role))],request.operation]);
-    for(const logical of LEGACY_ROLES) await prepareRole(client,cloud,request,receipt,logical,save);
+    for(const logical of LEGACY_ROLES) await prepareRole(client,cloud,request,receipt,logical,save,stage);
+    stage("completed");
     return {status:"CREDENTIALS_PREPARED",operation:request.operation};
-  } finally {client.release(true);await pool.end();}
+  } finally {client.release(true);}
+  } finally {await pool.end();}
+  } catch(error) {
+    console.error(JSON.stringify(diagnostic(error,"credential_preparation_failed",current,logicalRole)));
+    throw error;
+  }
 }
-if(process.argv[1]?.endsWith("deployment-credentials.ts")) prepareCredentials(JSON.parse(process.env.DEPLOYMENT_CREDENTIAL_REQUEST??"null"))
+if(process.argv[1]?.endsWith("deployment-credentials.ts")) prepareCredentials(process.env.DEPLOYMENT_CREDENTIAL_REQUEST??"null")
   .then(result=>console.log(JSON.stringify(result)))
-  .catch(()=>{console.error("Credential preparation failed; isolation retained; forward recovery required");process.exitCode=1;});
+  .catch(()=>{process.exitCode=1;});
