@@ -24,7 +24,7 @@ AGUI_HOST_DATABASE_URL="$AGUI_LLM_TEST_ADMIN_URL" "$HERMES_PYTHON" -m hermes_agu
 scripts/run_tests.sh tests/hermes_agui/test_server.py tests/hermes_agui/test_runtime_entrypoint.py \
   tests/hermes_agui/test_http_lifecycle.py tests/hermes_agui/test_storage_migrations.py \
   tests/hermes_agui/test_completion_tasks.py tests/hermes_agui/test_completion_postgres.py \
-  tests/scripts/test_unified_deployment.py tests/scripts/test_event_queues.py tests/scripts/test_clean_bootstrap.py tests/scripts/test_clean_rollout.py tests/hermes_agui/test_deployment_epoch.py tests/scripts/test_llm_image_rollout.py tests/scripts/test_llm_release_manifest.py \
+  tests/scripts/test_unified_deployment.py tests/scripts/test_old_credential_override.py tests/scripts/test_event_queues.py tests/scripts/test_clean_bootstrap.py tests/scripts/test_clean_rollout.py tests/hermes_agui/test_deployment_epoch.py tests/scripts/test_llm_image_rollout.py tests/scripts/test_llm_release_manifest.py \
   tests/scripts/test_cicd_integrity.py -j 2
 cd examples/copilotkit
 npm run build

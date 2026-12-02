@@ -108,6 +108,22 @@ async function prepareRole(client:PoolClient,cloud:Awaited<ReturnType<GoogleAuth
   try {await verify.query("SELECT 1");}finally{await verify.end();}
 }
 
+function validateOldCredential(old:CredentialRequest["old"][number],instance:string) {
+  let usernameMatch=false,databaseMatch=false,socketMatch=false;
+  try {
+    const url=credentialURL(process.env[old.env]??"");
+    usernameMatch=decodeURIComponent(url.username)===old.role;
+    databaseMatch=url.pathname==="/hermes";
+    socketMatch=url.searchParams.get("host")===`/cloudsql/${instance}`;
+  } catch {
+    // Malformed URLs also report only the inventory key and safe booleans.
+  }
+  if(!usernameMatch || !databaseMatch || !socketMatch) {
+    console.error(JSON.stringify({event:"old_credential_inventory_failed",credentialEnv:old.env,usernameMatch,databaseMatch,socketMatch}));
+    throw new Error("Old credential inventory mismatch");
+  }
+}
+
 export async function prepareCredentials(raw:unknown) {
   let current="validate_request",logicalRole:string|undefined;
   const stage=(value:string,logical?:string)=>{current=value;logicalRole=logical;console.log(JSON.stringify({event:"credential_preparation_progress",stage:value,logicalRole:logical??null}));};
@@ -145,10 +161,7 @@ export async function prepareCredentials(raw:unknown) {
       if(!/^[1-9][0-9]*$/.test(generation) || receipt.operation!==request.operation || receipt.configHash!==request.configHash) throw new Error("Credential receipt mismatch");
     } catch(error) {if((error as {response?:{status:number}}).response?.status!==404)throw error;}
     stage("validate_old_credentials");
-    for(const old of request.old) {
-      const url=credentialURL(process.env[old.env]??"");
-      if(decodeURIComponent(url.username)!==old.role || url.pathname!=="/hermes" || url.searchParams.get("host")!==`/cloudsql/${request.instance}`) throw new Error("Old credential inventory mismatch");
-    }
+    for(const old of request.old) validateOldCredential(old,request.instance);
     await save();
     stage("isolate_generation");
     await client.query("SELECT hermes_deployment.isolate_generation($1::text[],$2)",[[...new Set(request.old.map(c=>c.role))],request.operation]);

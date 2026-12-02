@@ -139,7 +139,10 @@ class CleanRollout(DatabaseRollout):
                 self.result.setdefault('approved_template_hashes', {}).setdefault(name, [config_hash(resource, name not in SERVICES)]).append(config_hash(self.clean_expected.get(name, resource), name not in SERVICES))
         prep_env = task(self.old[self.database_job], True)['containers'][0].get('env', [])
         self.credential_envs = {prefix: sorted(e['name'] for e in prep_env if e['name'].startswith(prefix)) for prefix in ('AGUI_CLEAN_', 'AGUI_OLD_')}
-        old_required = {tuple(item) for item in self.recovery_record['old_credential_bindings']} if self.recovering else old_credentials
+        if self.recovering and self.result.get('old_credential_version_corrections'):
+            old_required = {(i['name'], i['version']) for i in self.result['old_credential_inventory']}
+        else:
+            old_required = {tuple(item) for item in self.recovery_record['old_credential_bindings']} if self.recovering else old_credentials
         old_mounted = {(e['valueFrom']['secretKeyRef']['name'], str(e['valueFrom']['secretKeyRef']['key'])) for e in prep_env if e['name'].startswith('AGUI_OLD_') and 'secretKeyRef' in e.get('valueFrom', {})}
         require(old_required and old_required.issubset(old_mounted), 'Preparation must validate every actual old application DSN role, including aliases')
         self.result['old_credential_bindings'] = sorted(old_required)

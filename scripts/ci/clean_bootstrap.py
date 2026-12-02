@@ -28,9 +28,23 @@ def requires_independent_approval(env):
     return policy == 'true'
 
 
+def old_credential_override(env, mode=None):
+    value = env.get('OLD_CREDENTIAL_VERSION_OVERRIDE', '')
+    if not value:
+        return None
+    require((mode or env.get('DEPLOYMENT_MODE')) == 'clean-bootstrap'
+            and env.get('CLEAN_RECOVERY_OPERATION')
+            and env.get('GITHUB_EVENT_NAME') == 'workflow_dispatch',
+            'Old credential override requires explicit clean Recovery')
+    match = re.fullmatch(r'(AGUI_OLD_[A-Z]+_URL)=([1-9][0-9]*)', value)
+    require(match is not None, 'Invalid old credential version override')
+    return match.groups()
+
+
 def authorize(env):
     mode = 'rolling-upgrade' if env.get('GITHUB_EVENT_NAME') == 'push' else env.get('DEPLOYMENT_MODE', 'rolling-upgrade')
     require(mode in {'rolling-upgrade', 'clean-bootstrap'}, 'Unknown deployment mode')
+    old_credential_override(env, mode)
     if mode == 'clean-bootstrap':
         require(env.get('GITHUB_EVENT_NAME') == 'workflow_dispatch', 'Reset requires workflow_dispatch')
         require(env.get('GITHUB_REF') == 'refs/heads/main', 'Reset requires main')

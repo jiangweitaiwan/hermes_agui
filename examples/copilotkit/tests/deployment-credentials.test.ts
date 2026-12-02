@@ -79,3 +79,24 @@ test.each(["postgres","google"])("%s error keeps the actual failing stage withou
     expect(JSON.stringify(log.mock.calls)).not.toContain("private-password");
   } finally {log.mockRestore();}
 });
+
+
+test.each([
+  ["postgresql://wrong:private-password@localhost/hermes?host=/cloudsql/copilotkit-agui:asia-east1:fixture",false,true,true],
+  ["postgresql://hermes_host:private-password@localhost/other?host=/cloudsql/copilotkit-agui:asia-east1:fixture",true,false,true],
+  ["postgresql://hermes_host:private-password@localhost/hermes?host=/cloudsql/other",true,true,false],
+  ["invalid-private-password",false,false,false],
+])("old credential failure reports safe match diagnostics",async(value,usernameMatch,databaseMatch,socketMatch)=>{
+  const log=vi.spyOn(console,"error").mockImplementation(()=>{});
+  try {
+    process.env.AGUI_OLD_A_URL=String(value);
+    await expect(prepareCredentials(request())).rejects.toThrow("Old credential inventory mismatch");
+    const entries=log.mock.calls.map(c=>JSON.parse(c[0]));
+    expect(entries).toContainEqual({event:"old_credential_inventory_failed",credentialEnv:"AGUI_OLD_A_URL",usernameMatch,databaseMatch,socketMatch});
+    expect(JSON.stringify(entries)).not.toContain("private-password");
+    expect(JSON.stringify(entries)).not.toContain("postgresql:");
+    expect(state.events).not.toContain("isolate");
+    expect(state.events).not.toContain("rotate");
+    expect(state.objects.size).toBe(0);
+  } finally {log.mockRestore();}
+});

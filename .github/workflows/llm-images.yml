@@ -16,6 +16,11 @@ on:
         description: 'Forward recovery only: original failed workflow run ID (leave empty for new reset)'
         type: string
         default: ''
+      old_credential_version_override:
+        description: 'Recovery only: authorize one old Secret version correction, e.g. AGUI_OLD_B_URL=3'
+        type: string
+        required: false
+        default: ''
       confirm_reset:
         description: 'Clean: RESET copilotkit-agui/hermes; recovery: RECOVER <operation> copilotkit-agui/hermes'
         type: string
@@ -78,6 +83,7 @@ jobs:
           LLM_REQUIRE_INDEPENDENT_APPROVAL: ${{ vars.LLM_REQUIRE_INDEPENDENT_APPROVAL || 'true' }}
           SOURCE_RUN_ID: ${{ inputs.source_run_id }}
           CLEAN_RECOVERY_OPERATION: ${{ inputs.recovery_operation }}
+          OLD_CREDENTIAL_VERSION_OVERRIDE: ${{ inputs.old_credential_version_override }}
           DEPLOYMENT_MODE: ${{ inputs.deployment_mode || 'rolling-upgrade' }}
           DEPLOY_REQUESTED: ${{ inputs.deploy && 'true' || 'false' }}
           CONFIRM_RESET: ${{ inputs.confirm_reset }}
@@ -176,7 +182,7 @@ jobs:
           HERMES_RUNTIME_DIR: ${{ runner.temp }}/hermes-deploy-tools
         run: |
           python3 -m pm.build_env --source . --out "$RUNNER_TEMP/deploy-test-env" --group dev --group test
-          HERMES_PYTHON="$RUNNER_TEMP/deploy-test-env/bin/python" scripts/run_tests.sh tests/scripts/test_reuse_build.py tests/scripts/test_clean_bootstrap.py tests/scripts/test_recovery_artifact.py tests/scripts/test_clean_rollout.py tests/scripts/test_llm_image_rollout.py tests/scripts/test_unified_deployment.py -j 2
+          HERMES_PYTHON="$RUNNER_TEMP/deploy-test-env/bin/python" scripts/run_tests.sh tests/scripts/test_reuse_build.py tests/scripts/test_clean_bootstrap.py tests/scripts/test_recovery_artifact.py tests/scripts/test_clean_rollout.py tests/scripts/test_llm_image_rollout.py tests/scripts/test_unified_deployment.py tests/scripts/test_old_credential_override.py -j 2
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER }}
@@ -188,6 +194,7 @@ jobs:
         env:
           SOURCE_RUN_ID: ${{ inputs.source_run_id }}
           CLEAN_RECOVERY_OPERATION: ${{ inputs.recovery_operation }}
+          OLD_CREDENTIAL_VERSION_OVERRIDE: ${{ inputs.old_credential_version_override }}
           DEPLOYMENT_CONFIG: ${{ vars.DEPLOYMENT_CONFIG }}
         run: |
           run_id="$(python3 -m scripts.ci.reuse_build)"
@@ -203,6 +210,7 @@ jobs:
           LLM_REQUIRE_INDEPENDENT_APPROVAL: ${{ vars.LLM_REQUIRE_INDEPENDENT_APPROVAL || 'true' }}
           SOURCE_RUN_ID: ${{ inputs.source_run_id }}
           CLEAN_RECOVERY_OPERATION: ${{ inputs.recovery_operation }}
+          OLD_CREDENTIAL_VERSION_OVERRIDE: ${{ inputs.old_credential_version_override }}
           DEPLOYMENT_MODE: ${{ github.event_name == 'push' && 'rolling-upgrade' || inputs.deployment_mode }}
           DEPLOY_REQUESTED: ${{ inputs.deploy && 'true' || 'false' }}
           AUTO_DEPLOY_ENABLED: ${{ vars.AUTO_DEPLOY_ENABLED }}

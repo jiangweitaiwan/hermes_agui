@@ -125,3 +125,24 @@ Dockerfile、lockfile、Cloud Build 與其餘檔案變更都必須重新跑 Full
 部署 JSON 的 `commit` 仍代表 Image 來源，另外提供 `pipeline_mode=deploy-only`、
 `source_run_id`、`image_source_commit`、`deployment_commit`。Clean Bootstrap 的
 operation/journal 仍使用本次 Run，並非來源 Run。
+
+
+### 修正 Recovery 的舊憑證版本
+
+若 Recovery 尚未隔離舊 Login、生成 Credential 或 Reset Database，可在原有
+`clean-bootstrap` 手動 dispatch 與 `RECOVER <operation> copilotkit-agui/hermes`
+授權下指定 `old_credential_version_override=AGUI_OLD_B_URL=3`。
+這只替換既有 inventory 項目的正整數 Secret version，Secret name、Role、env、
+Operation、Config hash 與 Database target 均沿用 Journal。指定版本必須存在且為 ENABLED。
+
+流程要求可確認的前置階段歷史、尚無資料庫操作、Preparation execution 已終止，
+並確認 credential receipt 不存在（只有 404 可接受）；receipt 在舊 Login 隔離前寫入，
+因此即使空 receipt 也會拒絕修正。任何未知狀態均停止。
+原版本、新版本及明確授權的修正原因先以 CAS 寫入 Recovery Journal，再更新 Preparation Job。
+後續 Recovery 可不帶 override，沿用已記錄的 inventory；重送相同版本不重複記錄。
+完整 Role、Database、Cloud SQL socket 驗證仍會執行。新版 Preparation image 的失敗診斷
+會輸出 `credentialEnv`、`usernameMatch`、`databaseMatch`、`socketMatch`，不輸出 DSN 或密碼。
+原始 image 的診斷能力不會因部署腳本更新而改變。
+若要將本次 Preparation 診斷程式一併部署，需先取得包含該程式的已驗證 build，
+再於 Recovery 指定該 build 的 `source_run_id`，沿用既有 artifact 更新審查；
+本次未放寬 image reuse 的相容性白名單。

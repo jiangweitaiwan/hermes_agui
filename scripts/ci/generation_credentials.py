@@ -1,5 +1,7 @@
 """Non-secret generation orchestration. Secret payloads remain in Preparation Jobs."""
 from copy import deepcopy
+from datetime import datetime, UTC
+from urllib.error import HTTPError
 import json
 import os
 import re
@@ -102,6 +104,7 @@ class Generation:
     def prepare(self):
         r = self.rollout
         config = self.config
+        self.correct_old_version()
         self.verify_broker()
         r.phase('CREDENTIAL_RESOURCES_INTENT')
         # A deterministic generation is create-only. Recovery may adopt only a journaled generation.
@@ -321,7 +324,84 @@ class Generation:
         r.old[r.database_job] = current
         r.save()
 
+    def require_old_version_correction_safe(self):
+        r = self.rollout
+        require(r.recovering and os.environ.get('CLEAN_RECOVERY_OPERATION') == self.operation,
+                'Old credential override requires matching Recovery operation')
+        prior = r.recovery_record
+        require(prior.get('intent') == r.intent
+                and prior.get('config_hash') == manifest_digest(self.config),
+                'Old credential correction intent mismatch')
+        safe = {'GENERATION_INTENT', 'INTENT', 'RECOVERY_INTENT', 'MAINTENANCE_INTENT',
+                'CREDENTIAL_RESOURCES_INTENT', 'CREDENTIAL_RESOURCES_READY',
+                'RECOVERY_REQUIRED', 'FAILED_SAFE'}
+        for record in (prior, r.result):
+            history = record.get('phase_history')
+            require(isinstance(history, list) and history
+                    and any(p.get('phase') == 'CREDENTIAL_RESOURCES_READY' for p in history)
+                    and all(p.get('phase') in safe for p in history)
+                    and record.get('phase') in safe
+                    and record.get('database_operations') == []
+                    and not record.get('credential_receipt')
+                    and not record.get('reset_commits')
+                    and not record.get('attempted_candidates')
+                    and not record.get('execution_cancel_unconfirmed'),
+                    'Old credential correction requires confirmed pre-destructive history')
+        executions = r.cloud.call('jobs', 'executions', 'list', '--job=' + r.database_job)
+        # Include recorded executions even when they have fallen off the list page.
+        for entry in prior.get('executions', []):
+            if entry.get('job') == r.database_job:
+                executions.append(r.cloud.call('jobs', 'executions', 'describe', entry['execution']))
+        require(all(any(c.get('type') == 'Completed' and c.get('status') in ('True', 'False')
+                        for c in e.get('status', {}).get('conditions', [])) for e in executions),
+                'Old credential correction requires terminal Preparation executions')
+        # The Preparation Job saves this object BEFORE isolating any old login.
+        # Even an empty receipt closes the correction window. Only a definite 404 passes.
+        try:
+            self.receipt.read()
+        except HTTPError as error:
+            require(error.code == 404, 'Cannot confirm absence of credential preparation receipt')
+        else:
+            require(False, 'Credential preparation may have isolated old logins')
+
+    def correct_old_version(self):
+        from scripts.ci.clean_bootstrap import old_credential_override
+        requested = old_credential_override(os.environ)
+        if requested is None:
+            return
+        r = self.rollout
+        self.require_old_version_correction_safe()
+        key, version = requested
+        inventory = r.result.get('old_credential_inventory')
+        require(isinstance(inventory, list) and inventory, 'Existing old credential inventory required')
+        original = r.recovery_record.get('old_credential_inventory')
+        require(isinstance(original, list)
+                and [{k: i.get(k) for k in ('env', 'role', 'name')} for i in inventory]
+                == [{k: i.get(k) for k in ('env', 'role', 'name')} for i in original],
+                'Old credential inventory identity differs from Recovery Journal')
+        inventory = deepcopy(inventory)
+        matches = [i for i in inventory if i.get('env') == key]
+        require(len(matches) == 1, 'Override must identify one existing inventory entry')
+        ref = matches[0]
+        require(set(ref) == {'env', 'role', 'name', 'version'}
+                and re.fullmatch(r'[1-9][0-9]*', ref['version']), 'Invalid pinned old credential inventory')
+        resource = gcloud('secrets', 'versions', 'describe', version, '--secret=' + ref['name'])
+        require(resource.get('state') == 'ENABLED'
+                and resource.get('name', '').endswith('/secrets/' + ref['name'] + '/versions/' + version),
+                'Override Secret version must exist and be ENABLED')
+        if ref['version'] == version:
+            return
+        previous = ref['version']
+        ref['version'] = version
+        r.result['old_credential_inventory'] = inventory
+        r.result.setdefault('old_credential_version_corrections', []).append({
+            'credentialEnv': key, 'secret': ref['name'], 'oldVersion': previous, 'newVersion': version,
+            'reason': 'Explicit Recovery authorization to correct an invalid old credential Secret version',
+            'recoveryRun': os.environ['GITHUB_RUN_ID'], 'at': datetime.now(UTC).isoformat()})
+        r.save()  # CAS-persist the correction before update_preparation can mutate the Job.
+
     def mount_old(self):
+        self.correct_old_version()
         r = self.rollout
         inventory = r.result.get('old_credential_inventory')
         if not inventory:
