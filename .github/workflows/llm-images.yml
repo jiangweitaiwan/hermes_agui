@@ -182,7 +182,7 @@ jobs:
           HERMES_RUNTIME_DIR: ${{ runner.temp }}/hermes-deploy-tools
         run: |
           python3 -m pm.build_env --source . --out "$RUNNER_TEMP/deploy-test-env" --group dev --group test
-          HERMES_PYTHON="$RUNNER_TEMP/deploy-test-env/bin/python" scripts/run_tests.sh tests/scripts/test_reuse_build.py tests/scripts/test_clean_bootstrap.py tests/scripts/test_recovery_artifact.py tests/scripts/test_clean_rollout.py tests/scripts/test_llm_image_rollout.py tests/scripts/test_unified_deployment.py tests/scripts/test_old_credential_override.py -j 2
+          HERMES_PYTHON="$RUNNER_TEMP/deploy-test-env/bin/python" scripts/run_tests.sh tests/scripts/test_reuse_build.py tests/scripts/test_clean_bootstrap.py tests/scripts/test_recovery_artifact.py tests/scripts/test_clean_rollout.py tests/scripts/test_llm_image_rollout.py tests/scripts/test_unified_deployment.py tests/scripts/test_preparation_recovery.py tests/scripts/test_old_credential_override.py -j 2
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER }}

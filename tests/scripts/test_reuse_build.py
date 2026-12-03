@@ -56,6 +56,7 @@ def test_build_inputs_are_not_allowed(name):
 
 @pytest.mark.parametrize('recovery', [False, True])
 @pytest.mark.parametrize('path,accepted', [('scripts/ci/llm_rollout.py', True),
+                                          ('scripts/ci/unified_rollout.py', True),
                                           ('hermes_agui/host.py', False)])
 def test_tracked_commit_compatibility(tmp_path, monkeypatch, path, accepted, recovery):
     def git(*args):

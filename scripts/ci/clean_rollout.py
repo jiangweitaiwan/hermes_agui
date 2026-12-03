@@ -49,6 +49,14 @@ class CleanRollout(DatabaseRollout):
         self.save()
 
     def database(self, command):
+        if self.recovering and command in {'reset-host', 'reset-runtime'}:
+            schema = 'hermes_agui_host_migrations' if command == 'reset-host' else 'hermes_agui_runtime_migrations'
+            committed = self.result.get('reset_commits', {}).get(schema)
+            if committed:
+                require(all(committed.get(k) == v for k, v in self.intent.items())
+                        and committed.get('status') == 'COMMITTED_OR_VERIFIED_MARKER',
+                        'Recovery reset commit intent mismatch')
+                return
         # Non-secret intent reaches only the preparation Job; owner DSNs stay mounted.
         self.preparation.append({'operation': command, 'status': 'STARTED'})
         if self.journal_started:

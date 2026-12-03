@@ -25,7 +25,10 @@ def preflight(rollout):
     if getattr(rollout, 'recovering', False):
         approved = rollout.recovery_record.get('approved_template_hashes', {})
         for name, resource in rollout.old.items():
-            require(approved_config(resource, name not in ('hermes-host', 'hermes-runtime', 'hermes-worker'), approved.get(name, [])), 'Recovery template drift: ' + name)
+            if not approved_config(resource, name not in ('hermes-host', 'hermes-runtime', 'hermes-worker'), approved.get(name, [])):
+                require(name == config['preparation']['databaseJob'], 'Recovery template drift: ' + name)
+                from scripts.ci.generation_credentials import recover_preparation
+                recover_preparation(rollout, resource)
     elif getattr(rollout, 'clean', False):
         rollout.result['approved_template_hashes'] = {name: [config_hash(resource, name not in ('hermes-host', 'hermes-runtime', 'hermes-worker'))] for name, resource in rollout.old.items()}
     verify_templates(config, rollout.old, None if getattr(rollout, 'recovering', False) else active)

@@ -125,6 +125,34 @@ def wait_for_generation_account(account, attempts=6, delay=3):
     require(False, 'Generation identity not visible after retries')
 
 
+def preparation_hash(resource):
+    return config_hash(resource, True)
+
+
+def preparation_delta(resource, options):
+    config_value(resource, True)
+    expected = deepcopy(resource)
+    container = task(expected, True)['containers'][0]
+    env = {e['name']: e for e in container.get('env', [])}
+    for option in options:
+        if option.startswith('--update-secrets='):
+            for item in option.split('=', 1)[1].split(','):
+                key, ref = item.split('=', 1)
+                secret, version = ref.split(':')
+                env[key] = {'name': key, 'valueFrom': {'secretKeyRef': {'name': secret, 'key': version}}}
+        elif option.startswith('--remove-secrets='):
+            for key in option.split('=', 1)[1].split(','):
+                env.pop(key, None)
+        elif option.startswith('--update-env-vars=^|^'):
+            for item in option.split('^|^', 1)[1].split('|'):
+                key, value = item.split('=', 1)
+                env[key] = {'name': key, 'value': value}
+        else:
+            require(False, 'Unreviewed preparation template delta')
+    container['env'] = list(env.values())
+    return expected
+
+
 def preparation_differences(expected, current, path='spec'):
     """Report structural paths and categories only, never API values or map keys."""
     fields = {'template', 'spec', 'metadata', 'labels', 'annotations', 'containers',
@@ -155,6 +183,11 @@ def preparation_differences(expected, current, path='spec'):
     return [] if expected == current else [{'path': path, 'type': 'value_changed'}]
 
 
+def preparation_resource_differences(expected, current):
+    return preparation_differences(config_value(expected, True, include_image=True),
+                                   config_value(current, True, include_image=True))
+
+
 class Generation:
     def __init__(self, rollout):
         self.rollout = rollout
@@ -171,6 +204,8 @@ class Generation:
     def prepare(self):
         r = self.rollout
         config = self.config
+        if r.recovering is True and self.resume_credentials():
+            return
         self.correct_old_version()
         self.verify_broker()
         r.phase('CREDENTIAL_RESOURCES_INTENT')
@@ -252,6 +287,33 @@ class Generation:
         os.environ['CLEAN_APPLICATION_BINDINGS'] = json.dumps(bindings)
         self.mount_new(receipt, bindings)
         r.phase('CREDENTIALS_PREPARED')
+
+    def resume_credentials(self):
+        r = self.rollout
+        try:
+            receipt = self.receipt.read()
+        except HTTPError as error:
+            require(error.code == 404 and not r.result.get('credential_receipt'),
+                    'Recovery credential receipt unavailable')
+            return False
+        # A partial receipt remains owned by deployment-credentials.ts, whose
+        # per-role intents reconcile an interrupted Secret version creation.
+        if set(receipt.get('versions', {})) != set(ROLES) or set(receipt.get('roles', {})) != set(ROLES):
+            require(not r.result.get('credential_receipt'), 'Recovery committed receipt incomplete')
+            return False
+        self.correct_old_version()  # Existing receipts close the override window.
+        self.verify_broker()
+        receipt = verified_receipt(self)
+        inventory = r.result.get('old_credential_inventory')
+        require(isinstance(inventory, list) and inventory, 'Recovery old credential inventory missing')
+        r.result['credential_receipt'] = receipt
+        r.save()
+        self.update_preparation(['--update-secrets=' + ','.join(i['env'] + '=' + i['name'] + ':' + str(i['version']) for i in inventory)])
+        bindings = effective(self.config, self.generation, self.versions)
+        os.environ['CLEAN_APPLICATION_BINDINGS'] = json.dumps(bindings)
+        self.mount_new(receipt, bindings)
+        r.phase('CREDENTIALS_PREPARED')
+        return True
 
     def verify_broker(self):
         r = self.rollout
@@ -363,40 +425,24 @@ class Generation:
 
     def update_preparation(self, options):
         r = self.rollout
-        expected = deepcopy(r.old[r.database_job])
-        config_value(expected, True)  # Reject ambiguous duplicate names before planning a delta.
-        container = task(expected, True)['containers'][0]
-        env = {e['name']: e for e in container.get('env', [])}
-        for option in options:
-            if option.startswith('--update-secrets='):
-                for item in option.split('=', 1)[1].split(','):
-                    key, ref = item.split('=', 1)
-                    secret, version = ref.split(':')
-                    env[key] = {'name': key, 'valueFrom': {'secretKeyRef': {'name': secret, 'key': version}}}
-            elif option.startswith('--remove-secrets='):
-                for key in option.split('=', 1)[1].split(','):
-                    env.pop(key, None)
-            elif option.startswith('--update-env-vars=^|^'):
-                for item in option.split('^|^', 1)[1].split('|'):
-                    key, value = item.split('=', 1)
-                    env[key] = {'name': key, 'value': value}
-            else:
-                require(False, 'Unreviewed preparation template delta')
-        container['env'] = list(env.values())
-        expected_hash = config_hash(expected, True)
-        r.result.setdefault('approved_template_hashes', {}).setdefault(r.database_job, []).append(expected_hash)
-        r.save()  # Persist the allowed successor before an ambiguous API mutation.
+        expected = preparation_delta(r.old[r.database_job], options)
+        expected_hash = preparation_hash(expected)
+        hashes = r.result.setdefault('approved_template_hashes', {}).setdefault(r.database_job, [])
+        for digest in (config_hash(expected, True, normalize_env=False), expected_hash):
+            if digest not in hashes:
+                hashes.append(digest)
+        r.save()  # CAS before the ambiguous mutation.
         r.cloud.call('jobs', 'update', r.database_job, *options)
         current = r.cloud.call('jobs', 'describe', r.database_job)
-        expected_value = config_value(expected, True, include_image=True)
-        current_value = config_value(current, True, include_image=True)
-        differences = preparation_differences(expected_value, current_value)
+        differences = preparation_resource_differences(expected, current)
         if differences:
             r.result['preparation_binding_differences'] = differences
+            r.result['preparation_readback'] = {
+                'expected_hash': manifest_digest(config_value(expected, True, include_image=True)),
+                'actual_hash': manifest_digest(config_value(current, True, include_image=True)),
+                'fields': differences}
             r.save()
-            raise Blocked('Preparation binding update read-back mismatch; '
-                          + json.dumps(differences, separators=(',', ':')))
-        require(config_hash(current, True) == expected_hash, 'Preparation template hash mismatch')
+        require(not differences, 'Preparation binding update read-back mismatch; see sanitized preparation_readback')
         r.old[r.database_job] = current
         r.save()
 
@@ -497,11 +543,134 @@ class Generation:
         self.update_preparation(['--update-secrets=' + ','.join(i['env'] + '=' + i['name'] + ':' + i['version'] for i in inventory)])
 
     def mount_new(self, receipt, bindings):
+        self.update_preparation(self.new_options(receipt, bindings))
+
+    def new_options(self, receipt, bindings):
         r = self.rollout
         credentials = [{'env': 'AGUI_CLEAN_' + role.upper() + '_URL', 'role': receipt['roles'][role]} for role in ROLES]
         old = [{'env': c['env'], 'role': c['role']} for c in r.result['old_credential_inventory']]
         clean = {'oldRoles': sorted({c['role'] for c in old}), 'newRoles': list(receipt['roles'].values()),
                  'credentials': credentials, 'oldCredentials': old, 'bindingsHash': manifest_digest(bindings),
                  'generationPolicy': 'managed-generation', 'operation': self.operation}
-        self.update_preparation(['--update-secrets=AGUI_LLM_ADMIN_DATABASE_URL=' + self.versions['hermes_llm_admin']['name'] + ':' + str(self.versions['hermes_llm_admin']['version']) + ',' + ','.join(c['env'] + '=' + self.versions[role]['name'] + ':' + str(self.versions[role]['version']) for role, c in zip(ROLES, credentials)),
-                                 '--update-env-vars=^|^DEPLOYMENT_CLEAN_CONFIG=' + json.dumps(clean, separators=(',', ':'))])
+        return ['--update-secrets=AGUI_LLM_ADMIN_DATABASE_URL=' + self.versions['hermes_llm_admin']['name'] + ':' + str(self.versions['hermes_llm_admin']['version']) + ',' + ','.join(c['env'] + '=' + self.versions[role]['name'] + ':' + str(self.versions[role]['version']) for role, c in zip(ROLES, credentials)),
+                                 '--update-env-vars=^|^DEPLOYMENT_CLEAN_CONFIG=' + json.dumps(clean, separators=(',', ':'))]
+
+
+def verified_receipt(generation):
+    r, config = generation.rollout, generation.config
+    try:
+        receipt = generation.receipt.read()
+    except HTTPError as error:
+        raise Blocked('Preparation recovery: credential receipt unavailable; HTTP ' + str(error.code)) from None
+    require(isinstance(receipt, dict) and receipt.get('operation') == generation.operation
+            and receipt.get('configHash') == manifest_digest(config), 'Preparation recovery: receipt intent mismatch')
+    require(set(receipt.get('versions', {})) == set(ROLES)
+            and set(receipt.get('roles', {})) == set(ROLES), 'Preparation recovery: incomplete receipt')
+    for role in ROLES:
+        ref = receipt['versions'][role]
+        require(ref.get('name') == config['roles'][role]['secret'] + '-g' + generation.operation
+                and re.fullmatch(r'[1-9][0-9]*', str(ref.get('version', '')))
+                and receipt['roles'][role] == 'hg_' + role[7:] + '_' + generation.operation,
+                'Preparation recovery: receipt binding mismatch')
+    for record in (r.recovery_record, r.result):
+        recorded = record.get('credential_receipt')
+        require(recorded is None or recorded == receipt, 'Preparation recovery: Journal receipt mismatch')
+    generation.versions = receipt['versions']
+    return receipt
+
+
+def legacy_preparation_witness(resource, inventory, approved):
+    """Reproduce the old mount insertion order, checking the WHOLE legacy hash.
+
+    Only the small original env prefix is permuted (at most six entries).
+    A matching historical hash authenticates all other fields, including network,
+    entrypoint, owners and identity. No observed hash is trusted by itself.
+    """
+    from itertools import permutations
+    candidate = deepcopy(resource)
+    container = task(candidate, True)['containers'][0]
+    env = {e['name']: e for e in container.get('env', [])}
+    suffix = [i['env'] for i in inventory] + ['AGUI_CLEAN_' + role.upper() + '_URL' for role in ROLES] + ['DEPLOYMENT_CLEAN_CONFIG']
+    require(all(key in env for key in suffix), 'Preparation recovery: incomplete mounted credentials')
+    base = [e for key, e in env.items() if key not in suffix]
+    require(len(base) <= 6, 'Preparation recovery: historical template required (unsupported original env order)')
+    def match(entries, tail):
+        for prefix in permutations(entries):
+            container['env'] = list(prefix) + tail
+            digest = config_hash(candidate, True, normalize_env=False)
+            if digest in approved:
+                return digest
+        return None
+    witness = match(base, [env[key] for key in suffix])
+    if witness:
+        return witness
+    # Earlier Journal hashes can authenticate the pre-mount or mount_old Job.
+    # Try only pinned old inventory refs for the one admin binding mount_new
+    # replaces. Hash verification, rather than the guessed ref, is the authority.
+    without_admin = [e for e in base if e['name'] != 'AGUI_LLM_ADMIN_DATABASE_URL']
+    for tail in ([], [env[i['env']] for i in inventory]):
+        witness = match(without_admin, tail)
+        if witness:
+            return witness
+    for ref in inventory:
+        original = [deepcopy(e) for e in base]
+        for entry in original:
+            if entry['name'] == 'AGUI_LLM_ADMIN_DATABASE_URL':
+                entry.clear()
+                entry.update({'name': 'AGUI_LLM_ADMIN_DATABASE_URL', 'valueFrom': {
+                    'secretKeyRef': {'name': ref['name'], 'key': str(ref['version'])}}})
+        for tail in ([], [env[i['env']] for i in inventory]):
+            witness = match(original, tail)
+            if witness:
+                return witness
+    return None
+
+
+def recover_preparation(rollout, resource):
+    """Authenticate an interrupted mount_new before unified preflight can proceed."""
+    r, config = rollout, rollout.deployment_config
+    prep = config['preparation']
+    require(r.clean and r.recovering and r.database_job == prep['databaseJob'], 'Preparation recovery scope mismatch')
+    require(os.environ.get('CLEAN_RECOVERY_OPERATION') == r.intent['operation'], 'Preparation recovery operation mismatch')
+    for record in (r.recovery_record, r.result):
+        require(record.get('intent') == r.intent and record.get('config_hash') == manifest_digest(config),
+                'Preparation recovery Journal intent/config mismatch')
+    require(all(r.intent.get(k) == config['target'][k] for k in ('project', 'instance', 'database')),
+            'Preparation recovery target mismatch')
+    expected_lease = {'operation': r.intent['operation'], 'release': r.intent['source'], 'config_hash': manifest_digest(config)}
+    require(r.deployment_state.record.get('pending') == expected_lease, 'Preparation recovery pending lease mismatch')
+    generation = Generation(r)
+    receipt = verified_receipt(generation)
+    inventory = r.recovery_record.get('old_credential_inventory')
+    require(isinstance(inventory, list) and inventory and inventory == r.result.get('old_credential_inventory'),
+            'Preparation recovery: old inventory missing or inconsistent')
+    require(len({i['env'] for i in inventory}) == len(inventory), 'Preparation recovery: duplicate old inventory')
+    for item in inventory:
+        require(re.fullmatch(r'AGUI_OLD_[A-Z]+_URL', item.get('env', ''))
+                and re.fullmatch(r'[a-zA-Z0-9_-]+', item.get('name', ''))
+                and re.fullmatch(r'[1-9][0-9]*', str(item.get('version', '')))
+                and isinstance(item.get('role'), str), 'Preparation recovery: invalid old inventory')
+    bindings = effective(config, generation.generation, generation.versions)
+    options = ['--update-secrets=' + ','.join(i['env'] + '=' + i['name'] + ':' + str(i['version']) for i in inventory)]
+    expected = preparation_delta(resource, options + generation.new_options(receipt, bindings))
+    require(not preparation_resource_differences(expected, resource), 'Preparation recovery: mounted credential/config mismatch')
+    spec = task(resource, True)
+    known_images = [r.manifest, r.recovery_record, r.recovery_record.get('original_manifest', {})]
+    require(spec['containers'][0].get('image') in {m.get('images', {}).get('runtime_image') for m in known_images}
+            and spec['containers'][0].get('image'), 'Preparation recovery: unverified image')
+    require(spec.get('serviceAccountName') == prep['account'], 'Preparation recovery: Service Account mismatch')
+    env = {e['name']: e for e in spec['containers'][0].get('env', [])}
+    for key, ref in prep['ownerSecrets'].items():
+        require(env.get(key, {}).get('valueFrom', {}).get('secretKeyRef') == {'name': ref['name'], 'key': str(ref['version'])},
+                'Preparation recovery: Owner Secret mismatch')
+    approved = r.recovery_record.get('approved_template_hashes', {}).get(r.database_job, [])
+    digest = preparation_hash(resource)
+    witness = digest if digest in approved else legacy_preparation_witness(resource, inventory, approved)
+    require(witness, 'Preparation recovery: no trusted historical template/hash witness; restore an authenticated original template or supply independently verified historical evidence; observed hash=' + digest)
+    # save() uses the existing operation Journal generation precondition. Update
+    # the in-memory recovery record only AFTER CAS succeeds, for bindings().
+    r.result.setdefault('approved_template_hashes', {}).setdefault(r.database_job, []).append(digest)
+    r.result['credential_receipt'] = receipt
+    r.result['preparation_recovery'] = {'historical_hash': witness, 'normalized_hash': digest}
+    r.save()
+    r.recovery_record = deepcopy(r.result)
