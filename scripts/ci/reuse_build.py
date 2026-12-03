@@ -23,11 +23,22 @@ DEPLOY_FILES = {
 
 
 def allowed(name):
-    return (name == '.github/workflows/llm-images.yml'
-            or name in {'scripts/ci/' + file for file in DEPLOY_FILES}
-            or (name.startswith('tests/scripts/') and name.endswith('.py'))
-            or (name.startswith('docs/') and name.endswith('.md')))
-
+    return (
+        name == '.github/workflows/llm-images.yml'
+        or name in {'scripts/ci/' + file for file in DEPLOY_FILES}
+        or (
+            name.startswith('tests/scripts/')
+            and name.endswith('.py')
+        )
+        or (
+            name.startswith('tests/scripts/fixtures/')
+            and name.endswith('.json')
+        )
+        or (
+            name.startswith('docs/')
+            and name.endswith('.md')
+        )
+    )
 
 def api(path):
     return json.loads(subprocess.check_output(
