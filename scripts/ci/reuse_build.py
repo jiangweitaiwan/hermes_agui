@@ -19,6 +19,7 @@ DEPLOY_FILES = {
     'reuse_build.py',
     'deploy_llm_cloud_run.sh',
     'generation_credentials.py',
+    'unified_rollout.py',
 }
 
 
