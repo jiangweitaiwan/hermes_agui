@@ -8,7 +8,7 @@ import re
 import subprocess
 from scripts.ci.clean_bootstrap import Journal, access_token, manifest_digest
 from scripts.ci.deployment_config import ROLES, effective, broker_policy
-from scripts.ci.llm_rollout import require, task, JOBS, config_hash
+from scripts.ci.llm_rollout import require, task, JOBS, config_hash, config_value
 from scripts.ci.llm_rollout import Blocked
 
 
@@ -123,6 +123,36 @@ def wait_for_generation_account(account, attempts=6, delay=3):
             time.sleep(delay)
 
     require(False, 'Generation identity not visible after retries')
+
+
+def preparation_differences(expected, current, path='spec'):
+    """Report structural paths and categories only, never API values or map keys."""
+    fields = {'template', 'spec', 'metadata', 'labels', 'annotations', 'containers',
+              'env', 'name', 'value', 'valueFrom', 'secretKeyRef', 'key', 'image',
+              'command', 'args', 'resources', 'limits', 'cpu', 'memory',
+              'serviceAccountName', 'timeoutSeconds', 'maxRetries', 'taskCount',
+              'parallelism', 'volumes', 'volumeMounts', 'cloudSqlInstance',
+              'vpcAccess', 'networkInterfaces', 'network', 'subnetwork', 'egress',
+              'executionEnvironment'}
+    if type(expected) is not type(current):
+        return [{'path': path, 'type': 'type_changed'}]
+    if isinstance(expected, dict):
+        differences = []
+        for index, key in enumerate(sorted(expected.keys() | current.keys())):
+            child = path + '.' + (key if key in fields else '<field-' + str(index) + '>')
+            if key not in expected or key not in current:
+                differences.append({'path': child, 'type': 'added' if key in current else 'removed'})
+            else:
+                differences.extend(preparation_differences(expected[key], current[key], child))
+        return differences
+    if isinstance(expected, list):
+        differences = []
+        if len(expected) != len(current):
+            differences.append({'path': path, 'type': 'length_changed'})
+        for index, (left, right) in enumerate(zip(expected, current)):
+            differences.extend(preparation_differences(left, right, path + '[' + str(index) + ']'))
+        return differences
+    return [] if expected == current else [{'path': path, 'type': 'value_changed'}]
 
 
 class Generation:
@@ -334,6 +364,7 @@ class Generation:
     def update_preparation(self, options):
         r = self.rollout
         expected = deepcopy(r.old[r.database_job])
+        config_value(expected, True)  # Reject ambiguous duplicate names before planning a delta.
         container = task(expected, True)['containers'][0]
         env = {e['name']: e for e in container.get('env', [])}
         for option in options:
@@ -357,7 +388,15 @@ class Generation:
         r.save()  # Persist the allowed successor before an ambiguous API mutation.
         r.cloud.call('jobs', 'update', r.database_job, *options)
         current = r.cloud.call('jobs', 'describe', r.database_job)
-        require(config_hash(current, True) == expected_hash, 'Preparation binding update read-back mismatch')
+        expected_value = config_value(expected, True, include_image=True)
+        current_value = config_value(current, True, include_image=True)
+        differences = preparation_differences(expected_value, current_value)
+        if differences:
+            r.result['preparation_binding_differences'] = differences
+            r.save()
+            raise Blocked('Preparation binding update read-back mismatch; '
+                          + json.dumps(differences, separators=(',', ':')))
+        require(config_hash(current, True) == expected_hash, 'Preparation template hash mismatch')
         r.old[r.database_job] = current
         r.save()
 

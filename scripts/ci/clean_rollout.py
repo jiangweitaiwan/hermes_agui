@@ -5,7 +5,7 @@ import os
 import subprocess
 from scripts.ci.clean_bootstrap import Journal, access_token, intent, manifest_digest, cloudsql_bindings
 from scripts.ci.database_rollout import DatabaseRollout
-from scripts.ci.llm_rollout import Blocked, JOBS, SERVICES, require, tags, task, config_hash
+from scripts.ci.llm_rollout import Blocked, JOBS, SERVICES, require, tags, task, config_hash, approved_config
 from scripts.ci.llm_rollout import error_details
 
 class CleanRollout(DatabaseRollout):
@@ -133,7 +133,7 @@ class CleanRollout(DatabaseRollout):
             self.service_options[name] = ['--service-account=' + account, '--update-secrets=' + ','.join(replacements)]
         if self.recovering:
             for name, resource in self.old.items():
-                require(config_hash(resource, name not in SERVICES) in self.recovery_record['approved_template_hashes'][name], 'Recovery template drift: ' + name)
+                require(approved_config(resource, name not in SERVICES, self.recovery_record['approved_template_hashes'][name]), 'Recovery template drift: ' + name)
         else:
             for name, resource in self.old.items():
                 self.result.setdefault('approved_template_hashes', {}).setdefault(name, [config_hash(resource, name not in SERVICES)]).append(config_hash(self.clean_expected.get(name, resource), name not in SERVICES))

@@ -66,7 +66,7 @@ def task(resource, job=False):
     return resource['spec']['template']['spec']['template']['spec'] if job else resource['spec']['template']['spec']
 
 
-def config_hash(resource, job=False):
+def config_value(resource, job=False, *, normalize_env=True, include_image=False):
     value = deepcopy(resource['spec'])
     if not job:
         value.pop('traffic', None)
@@ -79,8 +79,27 @@ def config_hash(resource, job=False):
                 metadata.pop(name)
     spec = template['spec']['template']['spec'] if job else template['spec']
     for container in spec['containers']:
-        container.pop('image', None)
+        if not include_image:
+            container.pop('image', None)
+        if normalize_env and 'env' in container:
+            # Preserve every entry and every reference field; reject ambiguous names.
+            # Only the order of distinct environment bindings is non-semantic.
+            names = [entry['name'] for entry in container['env']]
+            require(len(names) == len(set(names)), 'Duplicate environment variable names')
+            container['env'].sort(key=lambda entry: entry['name'])
+    return value
+
+
+def config_hash(resource, job=False, *, normalize_env=True):
+    value = config_value(resource, job, normalize_env=normalize_env)
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def approved_config(resource, job, hashes):
+    # Existing journals contain order-sensitive hashes. Accept those only on an
+    # exact legacy match; never rewrite or infer approvals from observed drift.
+    return (config_hash(resource, job) in hashes
+            or config_hash(resource, job, normalize_env=False) in hashes)
 
 
 def traffic(resource):

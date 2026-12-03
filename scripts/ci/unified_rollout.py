@@ -3,7 +3,7 @@ import os
 from scripts.ci.clean_bootstrap import manifest_digest
 from scripts.ci.deployment_config import verify_templates
 from scripts.ci.deployment_state import DeploymentState
-from scripts.ci.llm_rollout import require, task, JOBS, config_hash
+from scripts.ci.llm_rollout import require, task, JOBS, config_hash, approved_config
 
 
 def capture_resource_states(rollout):
@@ -25,7 +25,7 @@ def preflight(rollout):
     if getattr(rollout, 'recovering', False):
         approved = rollout.recovery_record.get('approved_template_hashes', {})
         for name, resource in rollout.old.items():
-            require(config_hash(resource, name not in ('hermes-host', 'hermes-runtime', 'hermes-worker')) in approved.get(name, []), 'Recovery template drift: ' + name)
+            require(approved_config(resource, name not in ('hermes-host', 'hermes-runtime', 'hermes-worker'), approved.get(name, [])), 'Recovery template drift: ' + name)
     elif getattr(rollout, 'clean', False):
         rollout.result['approved_template_hashes'] = {name: [config_hash(resource, name not in ('hermes-host', 'hermes-runtime', 'hermes-worker'))] for name, resource in rollout.old.items()}
     verify_templates(config, rollout.old, None if getattr(rollout, 'recovering', False) else active)

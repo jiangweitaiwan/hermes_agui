@@ -178,3 +178,128 @@ def test_broker_policy_is_derived_from_the_single_desired_inventory():
     assert policy['queues'] == c['queues']
     assert policy['instance'] == c['target']['instance'].split(':')[-1]
     assert policy['audience'] == c['identity']['brokerUrl']
+
+
+@pytest.fixture
+def preparation(monkeypatch):
+    from scripts.ci.generation_credentials import Generation
+    from scripts.ci.llm_rollout import task
+    c = config()
+    name = c['preparation']['databaseJob']
+    old = {'spec': {'template': {'spec': {'template': {'spec': {
+        'serviceAccountName': 'preparer', 'timeoutSeconds': '600', 'maxRetries': 0,
+        'containers': [{'image': 'image@sha256:original', 'args': ['prepare', 'check'],
+                        'resources': {'limits': {'cpu': '1', 'memory': '512Mi'}},
+                        'env': [{'name': 'TOKEN', 'value': 'sensitive-token'},
+                                {'name': 'DATABASE_URL', 'value': 'postgres://sensitive-dsn'}]}]
+    }}}}}}
+    new = deepcopy(old)
+    task(new, True)['containers'][0]['env'].append(
+        {'name': 'AGUI_OLD_A_URL', 'valueFrom': {'secretKeyRef': {'name': 'old-secret', 'key': '3'}}})
+    task(new, True)['containers'][0]['env'].reverse()
+    r = Mock(deployment_config=c, intent={'operation': '46551794400'}, old={name: old},
+             database_job=name, result={})
+    r.cloud.call.return_value = new
+    return Generation(r), r, old, new
+
+
+def test_preparation_readback_accepts_reordered_env_without_mutating_baseline(preparation):
+    from scripts.ci.llm_rollout import config_hash
+    g, r, old, new = preparation
+    baseline = deepcopy(old)
+    g.update_preparation(['--update-secrets=AGUI_OLD_A_URL=old-secret:3'])
+    assert old == baseline
+    assert r.old[r.database_job] == new
+    assert config_hash(new, True) in r.result['approved_template_hashes'][r.database_job]
+    assert r.save.call_count == 2
+
+
+@pytest.mark.parametrize('path,value', [
+    (('containers', 0, 'env', 0, 'valueFrom', 'secretKeyRef', 'name'), 'wrong-secret'),
+    (('containers', 0, 'env', 0, 'valueFrom', 'secretKeyRef', 'key'), 'latest'),
+    (('serviceAccountName',), 'wrong-account'),
+    (('timeoutSeconds',), '900'),
+    (('maxRetries',), 5),
+    (('maxRetries',), False),
+    (('containers', 0, 'image'), 'wrong-image'),
+    (('containers', 0, 'args'), ['check', 'prepare']),
+    (('containers', 0, 'resources', 'limits', 'memory'), '1Gi'),
+    (('containers', 0, 'env', 1, 'value'), 'postgres://wrong-sensitive-dsn'),
+])
+def test_preparation_readback_blocks_real_drift_with_safe_report(preparation, path, value):
+    from scripts.ci.llm_rollout import task, error_details
+    g, r, old, new = preparation
+    target = task(new, True)
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    with pytest.raises(Blocked, match='read-back mismatch') as caught:
+        g.update_preparation(['--update-secrets=AGUI_OLD_A_URL=old-secret:3'])
+    assert r.old[r.database_job] is old
+    differences = r.result['preparation_binding_differences']
+    field = '.' + str(path[-1])
+    assert any(d['path'].endswith(field) or field + '[' in d['path'] for d in differences)
+    assert all(d['type'] == ('type_changed' if value is False else 'value_changed') for d in differences)
+    report = json.dumps({'error': error_details(caught.value), 'differences': differences})
+    for secret in ('postgres://', 'sensitive-token', 'old-secret', 'wrong-secret', 'DATABASE_URL'):
+        assert secret not in report
+
+
+def test_template_hash_preserves_legacy_approvals_and_rejects_drift(preparation):
+    from scripts.ci.llm_rollout import config_hash, approved_config, task
+    _, _, old, _ = preparation
+    legacy = config_hash(old, True, normalize_env=False)
+    assert approved_config(old, True, [legacy])
+    reordered = deepcopy(old)
+    task(reordered, True)['containers'][0]['env'].reverse()
+    canonical = config_hash(old, True)
+    assert approved_config(reordered, True, [canonical])
+    task(reordered, True)['timeoutSeconds'] = '999'
+    assert not approved_config(reordered, True, [legacy, canonical])
+
+
+def test_preparation_cas_failure_prevents_job_update(preparation):
+    g, r, _, _ = preparation
+    r.save.side_effect = Blocked('CAS conflict')
+    with pytest.raises(Blocked, match='CAS conflict'):
+        g.update_preparation(['--update-secrets=AGUI_OLD_A_URL=old-secret:3'])
+    r.cloud.call.assert_not_called()
+
+
+@pytest.mark.parametrize('change', ['added', 'removed', 'type_changed', 'length_changed'])
+def test_preparation_diagnostics_redact_values_and_untrusted_keys(change):
+    from scripts.ci.generation_credentials import preparation_differences
+    expected = {'env': [{'name': 'TOKEN', 'value': 'sensitive'}]}
+    current = deepcopy(expected)
+    if change == 'added':
+        current['postgres://sensitive-key'] = 'sensitive-value'
+    elif change == 'removed':
+        del current['env'][0]['value']
+    elif change == 'type_changed':
+        current['env'][0]['value'] = {'sensitive-key': 'sensitive-value'}
+    else:
+        current['env'].append({'name': 'SECRET', 'value': 'sensitive-value'})
+    differences = preparation_differences(expected, current)
+    assert change in {d['type'] for d in differences}
+    assert 'sensitive' not in json.dumps(differences)
+
+
+def test_template_comparison_ignores_only_existing_client_metadata(preparation):
+    from scripts.ci.llm_rollout import config_value
+    _, _, old, _ = preparation
+    current = deepcopy(old)
+    old['spec']['template']['metadata'] = {'annotations': {'run.googleapis.com/client-name': 'old'}}
+    current['spec']['template']['metadata'] = {'annotations': {'run.googleapis.com/client-name': 'new'}}
+    assert config_value(old, True, include_image=True) == config_value(current, True, include_image=True)
+    current['spec']['template']['metadata']['annotations']['run.googleapis.com/vpc-access-egress'] = 'all-traffic'
+    assert config_value(old, True, include_image=True) != config_value(current, True, include_image=True)
+
+
+def test_duplicate_environment_names_block_before_mutation(preparation):
+    from scripts.ci.llm_rollout import task
+    g, r, old, _ = preparation
+    env = task(old, True)['containers'][0]['env']
+    env.append(deepcopy(env[0]))
+    with pytest.raises(Blocked, match='Duplicate environment'):
+        g.update_preparation(['--update-secrets=AGUI_OLD_A_URL=old-secret:3'])
+    r.cloud.call.assert_not_called()
