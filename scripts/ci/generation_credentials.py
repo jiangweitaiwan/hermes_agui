@@ -11,6 +11,43 @@ from scripts.ci.deployment_config import ROLES, effective, broker_policy
 from scripts.ci.llm_rollout import require, task, JOBS, config_hash
 from scripts.ci.llm_rollout import Blocked
 
+
+def require_correction_history_safe(record, label):
+    prefix = 'Old credential correction: ' + label + ': '
+    safe = {'GENERATION_INTENT', 'INTENT', 'RECOVERY_INTENT', 'MAINTENANCE_INTENT',
+            'CREDENTIAL_RESOURCES_INTENT', 'CREDENTIAL_RESOURCES_READY',
+            'RECOVERY_REQUIRED', 'FAILED_SAFE'}
+    history = record.get('phase_history')
+    require(isinstance(history, list) and history, prefix + 'phase_history missing or empty')
+    require(record.get('phase') in safe, prefix + 'unsafe current phase: ' + str(record.get('phase')))
+    ready = False
+    intents = []
+    for entry in history:
+        phase = entry.get('phase')
+        if phase in {'isolate-intent', 'seal-intent'}:
+            # Legacy containment recorded intent before accessing credential_envs.
+            # Those envs come from bindings(), after CREDENTIALS_PREPARED. Restrict
+            # the exception to intents preceding even the first resources-ready.
+            require(not ready, prefix + 'containment intent after credential resources ready: ' + phase)
+            intents.append(phase.removesuffix('-intent'))
+        else:
+            require(phase in safe, prefix + 'unsafe historical phase: ' + str(phase))
+        ready = ready or phase == 'CREDENTIAL_RESOURCES_READY'
+    require(ready, prefix + 'CREDENTIAL_RESOURCES_READY history missing')
+    operations = record.get('database_operations')
+    require(isinstance(operations, list), prefix + 'database_operations missing or invalid')
+    for op in operations:
+        require(op.get('operation') in {'isolate', 'seal'} and op.get('status') == 'STARTED',
+                prefix + 'completed, destructive or unknown database operation: '
+                + str(op.get('operation')) + ' status=' + str(op.get('status')))
+    require([op['operation'] for op in operations] == intents,
+            prefix + 'database operations do not match early containment intents')
+    for field in ('credential_receipt', 'credential_binding_inventory', 'old_credential_bindings'):
+        require(field not in record, prefix + field + ' already recorded')
+    for field in ('reset_commits', 'attempted_candidates', 'execution_cancel_unconfirmed'):
+        require(not record.get(field), prefix + field + ' already recorded')
+
+
 def gcloud(*args):
     result = subprocess.run(
         [
@@ -329,40 +366,32 @@ class Generation:
         require(r.recovering and os.environ.get('CLEAN_RECOVERY_OPERATION') == self.operation,
                 'Old credential override requires matching Recovery operation')
         prior = r.recovery_record
-        require(prior.get('intent') == r.intent
-                and prior.get('config_hash') == manifest_digest(self.config),
-                'Old credential correction intent mismatch')
-        safe = {'GENERATION_INTENT', 'INTENT', 'RECOVERY_INTENT', 'MAINTENANCE_INTENT',
-                'CREDENTIAL_RESOURCES_INTENT', 'CREDENTIAL_RESOURCES_READY',
-                'RECOVERY_REQUIRED', 'FAILED_SAFE'}
-        for record in (prior, r.result):
-            history = record.get('phase_history')
-            require(isinstance(history, list) and history
-                    and any(p.get('phase') == 'CREDENTIAL_RESOURCES_READY' for p in history)
-                    and all(p.get('phase') in safe for p in history)
-                    and record.get('phase') in safe
-                    and record.get('database_operations') == []
-                    and not record.get('credential_receipt')
-                    and not record.get('reset_commits')
-                    and not record.get('attempted_candidates')
-                    and not record.get('execution_cancel_unconfirmed'),
-                    'Old credential correction requires confirmed pre-destructive history')
+        for label, record in (('Recovery Journal', prior), ('current Journal', r.result)):
+            require(record.get('intent') == r.intent, 'Old credential correction: ' + label + ': operation intent mismatch')
+            require(record.get('config_hash') == manifest_digest(self.config),
+                    'Old credential correction: ' + label + ': config_hash mismatch')
+            require_correction_history_safe(record, label)
         executions = r.cloud.call('jobs', 'executions', 'list', '--job=' + r.database_job)
         # Include recorded executions even when they have fallen off the list page.
-        for entry in prior.get('executions', []):
-            if entry.get('job') == r.database_job:
-                executions.append(r.cloud.call('jobs', 'executions', 'describe', entry['execution']))
-        require(all(any(c.get('type') == 'Completed' and c.get('status') in ('True', 'False')
-                        for c in e.get('status', {}).get('conditions', [])) for e in executions),
-                'Old credential correction requires terminal Preparation executions')
-        # The Preparation Job saves this object BEFORE isolating any old login.
+        recorded = {entry['execution'] for record in (prior, r.result)
+                    for entry in record.get('executions', []) if entry.get('job') == r.database_job}
+        for name in sorted(recorded):
+            executions.append(r.cloud.call('jobs', 'executions', 'describe', name))
+        for execution in executions:
+            require(any(c.get('type') == 'Completed' and c.get('status') in ('True', 'False')
+                        for c in execution.get('status', {}).get('conditions', [])),
+                    'Old credential correction: nonterminal or unknown Preparation execution: '
+                    + execution.get('metadata', {}).get('name', '<unidentified>'))
+        # deployment-credentials.ts saves before isolate_generation. CLI isolate
+        # and seal write NO credential receipt; their early intents are checked
+        # separately above, including absence of any initialized binding inventory.
         # Even an empty receipt closes the correction window. Only a definite 404 passes.
         try:
             self.receipt.read()
         except HTTPError as error:
-            require(error.code == 404, 'Cannot confirm absence of credential preparation receipt')
+            require(error.code == 404, 'Old credential correction: cannot confirm receipt absence; HTTP ' + str(error.code))
         else:
-            require(False, 'Credential preparation may have isolated old logins')
+            require(False, 'Old credential correction: credential preparation receipt exists; old logins may be isolated')
 
     def correct_old_version(self):
         from scripts.ci.clean_bootstrap import old_credential_override

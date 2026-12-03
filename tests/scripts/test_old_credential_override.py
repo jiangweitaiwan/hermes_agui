@@ -40,6 +40,14 @@ def recovery(monkeypatch):
 
 def test_correction_persisted_before_remount_and_reused_without_input(recovery, monkeypatch):
     g, r, _cloud = recovery
+    import json
+    from pathlib import Path
+    # Sanitized history from Recovery 47137093100 / operation 46551794400.
+    history = json.loads((Path(__file__).parent / 'fixtures/old_credential_recovery.json').read_text())
+    for record in (r.recovery_record, r.result):
+        record.update(deepcopy(history))
+    terminal = {'status': {'conditions': [{'type': 'Completed', 'status': 'False'}]}}
+    r.cloud.call.side_effect = lambda *args: deepcopy(terminal) if args[2] == 'describe' else []
     original = deepcopy(r.result)
     persisted = []
     r.save.side_effect = lambda: persisted.append(deepcopy(r.result))
@@ -68,6 +76,9 @@ def test_correction_persisted_before_remount_and_reused_without_input(recovery, 
     assert len(r.result['old_credential_version_corrections']) == 1
     assert updates[-1].endswith('AGUI_OLD_B_URL=llm-host:3')
     assert task(job, True)['containers'][0]['env'] == []
+    assert r.result['phase_history'] == original['phase_history']
+    assert r.result['database_operations'] == original['database_operations']
+    assert all('create' not in call.args and 'add' not in call.args for call in _cloud.call_args_list)
 
 
 @pytest.mark.parametrize('mutation', [
@@ -171,3 +182,45 @@ def test_corrected_inventory_is_used_by_subsequent_recovery_bindings(tmp_path, m
     r.bindings()
     assert r.result['old_credential_bindings'] == [('old-dsn', '3')]
     assert r.database_credentials_ready
+
+
+@pytest.mark.parametrize('mutation,reason', [
+    (lambda r: r.recovery_record.update(reset_commits={'host': {}}), 'reset_commits'),
+    (lambda r: r.recovery_record.update(credential_receipt={}), 'credential_receipt'),
+    (lambda r: r.recovery_record.update(credential_binding_inventory={}), 'credential_binding_inventory'),
+    (lambda r: r.recovery_record['phase_history'].append({'phase': 'seal-intent'}), 'containment intent'),
+    (lambda r: r.recovery_record.update(database_operations=[{'operation': 'seal', 'status': 'PASS'}]), 'database operation'),
+    (lambda r: r.recovery_record.update(database_operations=[{'operation': 'reset-host', 'status': 'STARTED'}]), 'database operation'),
+    (lambda r: r.recovery_record.update(database_operations=[{'operation': 'seal', 'status': 'UNKNOWN'}]), 'database operation'),
+])
+def test_correction_rejection_identifies_unsafe_evidence(recovery, mutation, reason):
+    g, r, cloud = recovery
+    mutation(r)
+    with pytest.raises(Blocked, match=reason):
+        g.correct_old_version()
+    cloud.assert_not_called()
+    r.save.assert_not_called()
+
+
+@pytest.mark.parametrize('source', ['list', 'recorded', 'current'])
+def test_live_execution_must_be_terminal_even_if_journal_says_failed(recovery, source):
+    g, r, cloud = recovery
+    entry = {'job': r.database_job, 'execution': 'still-running', 'status': 'FAILED'}
+    r.recovery_record['executions'] = [entry] if source == 'recorded' else []
+    r.result['executions'] = [entry] if source == 'current' else []
+    live = {'metadata': {'name': 'still-running'}, 'status': {'conditions': []}}
+    r.cloud.call.side_effect = lambda *args: live if args[2] == 'describe' else ([live] if source == 'list' else [])
+    with pytest.raises(Blocked, match='nonterminal or unknown Preparation execution: still-running'):
+        g.correct_old_version()
+    cloud.assert_not_called()
+    g.receipt.read.assert_not_called()
+
+
+def test_correction_cas_failure_prevents_preparation_mutation(recovery):
+    g, r, cloud = recovery
+    r.save.side_effect = Blocked('Journal CAS conflict')
+    g.update_preparation = Mock()
+    with pytest.raises(Blocked, match='Journal CAS conflict'):
+        g.mount_old()
+    g.update_preparation.assert_not_called()
+    assert [call.args[:3] for call in cloud.call_args_list] == [('secrets', 'versions', 'describe')]
