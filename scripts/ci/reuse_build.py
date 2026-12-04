@@ -20,14 +20,18 @@ DEPLOY_FILES = {
     'deploy_llm_cloud_run.sh',
     'generation_credentials.py',
     'unified_rollout.py',
-    "legacy_host_grant.py"
+    'legacy_host_grant.py',
+    'deployment_security.py',
 }
 
 
 def allowed(name):
     return (
         name == '.github/workflows/llm-images.yml'
-        or name in {'scripts/ci/' + file for file in DEPLOY_FILES}
+        or name in {
+            'scripts/ci/' + file
+            for file in DEPLOY_FILES
+        }
         or (
             name.startswith('tests/scripts/')
             and name.endswith('.py')
@@ -98,8 +102,15 @@ def validate_reuse(env, manifest, root=Path('.')):
     require(git('rev-parse', 'HEAD').decode().strip() == target, 'Deployment checkout mismatch')
     git('merge-base', '--is-ancestor', source, target)
     paths = git('diff', '--no-renames', '--name-only', '-z', source, target).decode().split('\0')
-    require(all(allowed(name) for name in paths if name),
-            'Image-incompatible changes; run the Full Pipeline')
+    incompatible = [
+        name for name in paths
+        if name and not allowed(name)
+    ]
+    require(
+        not incompatible,
+        'Image-incompatible changes; run the Full Pipeline:\n'
+        + '\n'.join(incompatible)
+    )
     # Recompute source evidence in an isolated tracked checkout. Current policy
     # must independently match; never substitute current evidence into the manifest.
     import tempfile
