@@ -105,7 +105,13 @@
   ],
   "identity": {
     "prefix": "hermes-app",
-    "grants": [],
+    "grants": [
+      {
+        "kind": "iam.serviceAccounts",
+        "resource": "hermes-tasks@copilotkit-agui.iam.gserviceaccount.com",
+        "role": "roles/iam.serviceAccountUser"
+      }
+    ],
     "brokerService": "hermes-identity-broker",
     "brokerUrl": "https://REPLACE-BROKER.run.app",
     "brokerAccount": "hermes-identity-broker@copilotkit-agui.iam.gserviceaccount.com"

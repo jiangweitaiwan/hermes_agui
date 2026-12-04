@@ -39,3 +39,19 @@ test.skipIf(!database)("committed jobs survive task enqueue failure and duplicat
     expect(task.httpRequest.headers["X-Worker-Token"]).toBe(process.env.LOCAL_TASK_TOKEN);
   } finally { await store.close(); await rm(root, { recursive: true, force: true }); }
 });
+
+test("Graph tasks serialize the configured hermes-tasks OIDC identity", async () => {
+  vi.stubEnv("LOCAL_TASK_TOKEN", "local-task-only-credential-at-least-32-characters");
+  const request = vi.fn().mockResolvedValue({});
+  vi.spyOn(GoogleAuth.prototype, "getClient").mockResolvedValue({ request } as any);
+  const pool = { options: {}, query: vi.fn().mockResolvedValue({ rows: [{ epoch: null }] }) };
+  const delivery = new CloudTasksDelivery(pool as any, TasksSchema.parse({
+    project: "copilotkit-agui", location: "asia-east1", queue: "graph",
+    workerUrl: "https://worker.run.app", serviceAccount: "hermes-tasks@copilotkit-agui.iam.gserviceaccount.com",
+    tokenEnv: "LOCAL_TASK_TOKEN",
+  }));
+  await delivery.enqueue(randomUUID());
+  expect(request.mock.calls[0][0].data.task.httpRequest.oidcToken).toEqual({
+    serviceAccountEmail: "hermes-tasks@copilotkit-agui.iam.gserviceaccount.com", audience: "https://worker.run.app",
+  });
+});

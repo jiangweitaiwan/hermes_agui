@@ -206,6 +206,10 @@ class Generation:
         config = self.config
         if r.recovering is True and self.resume_credentials():
             return
+        from scripts.ci.legacy_host_grant import effective_grants, HOST
+        grants = effective_grants(r)
+        require(not any(g['kind'] == 'iam.serviceAccounts' and g['resource'] == HOST for g in grants),
+                'Legacy Application SA cannot be a Task Identity')
         self.correct_old_version()
         self.verify_broker()
         r.phase('CREDENTIAL_RESOURCES_INTENT')
@@ -234,7 +238,6 @@ class Generation:
             # Test actual access, including inherited IAM; impersonation failure never passes.
             for old in r.result['old_application_accounts']:
                 r.secret_denied(old, {'name': binding['name'], 'version': 'latest'})
-        grants = list(config['identity']['grants'])
         non_db = {b['name'] for app in config['applications'].values() for b in app['secrets'].values()}
         grants.extend({'kind': 'secrets', 'resource': name, 'role': 'roles/secretmanager.secretAccessor'} for name in sorted(non_db))
         for grant in grants:
@@ -304,9 +307,13 @@ class Generation:
         self.correct_old_version()  # Existing receipts close the override window.
         self.verify_broker()
         receipt = verified_receipt(self)
+        from scripts.ci.legacy_host_grant import effective_grants, verify_host_binding_absent
+        # Authenticate the external receipt before deriving the subtractive grant view.
+        r.result['credential_receipt'] = receipt
+        effective_grants(r)
+        verify_host_binding_absent(self, gcloud)
         inventory = r.result.get('old_credential_inventory')
         require(isinstance(inventory, list) and inventory, 'Recovery old credential inventory missing')
-        r.result['credential_receipt'] = receipt
         r.save()
         self.update_preparation(['--update-secrets=' + ','.join(i['env'] + '=' + i['name'] + ':' + str(i['version']) for i in inventory)])
         bindings = effective(self.config, self.generation, self.versions)

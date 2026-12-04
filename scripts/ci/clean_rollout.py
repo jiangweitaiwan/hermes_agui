@@ -169,8 +169,6 @@ class CleanRollout(DatabaseRollout):
         journal_boundary(self.journal.bucket, accounts, self.intent['operation'])
 
     def require_iam_denied(self, account, resource, permission):
-        # TEMPORARY: Skip effective IAM denial verification.
-        return
         from urllib.request import Request, urlopen
         request = Request('https://policytroubleshooter.googleapis.com/v1/iam:troubleshoot',
             data=json.dumps({'accessTuple': {'principal': account, 'fullResourceName': resource, 'permission': permission}}).encode(),
@@ -179,11 +177,15 @@ class CleanRollout(DatabaseRollout):
             require(json.load(response).get('access') == 'DENIED', 'Application identity can acquire deployment authority, or IAM result is unknown')
 
     def verify_authority_boundary(self, accounts, config):
-        task_accounts = {g['resource'] for g in getattr(self, 'deployment_config', {}).get('identity', {}).get('grants', []) if g['kind'] == 'iam.serviceAccounts'}
+        from scripts.ci.legacy_host_grant import effective_grants
+        task_accounts = {g['resource'] for g in effective_grants(self) if g['kind'] == 'iam.serviceAccounts'}
         targets = {change['service_account'] for change in config.values()}
         targets.add(os.environ['GCP_DEPLOY_SERVICE_ACCOUNT'])
         unified = getattr(self, 'deployment_config', {})
         reserved = targets | set(accounts) | {unified.get('preparation', {}).get('account'), unified.get('identity', {}).get('brokerAccount')}
+        reserved.discard(None)
+        self.result['authority_boundary'] = {'task_accounts': sorted(task_accounts),
+            'reserved_accounts': sorted(reserved), 'conflicts': sorted(task_accounts & reserved)}
         require(not task_accounts & reserved, 'Task identity must be separate from deployment/application authority')
         if task_accounts:
             self.verify_journal_boundary(task_accounts)

@@ -93,8 +93,8 @@ def test_enqueue_payload_and_timeout(monkeypatch):
     from unittest.mock import patch
 
     credentials = Mock()
-    producer = CompletionTasks('project', 'asia-east1', 'completion', 'https://host.run.app',
-        'dispatch@project.iam.gserviceaccount.com', 'x'*32, credentials)
+    producer = CompletionTasks('copilotkit-agui', 'asia-east1', 'completion', 'https://host.run.app',
+        'hermes-tasks@copilotkit-agui.iam.gserviceaccount.com', 'x'*32, credentials)
     # A fake transport exercises real REST serialization, without GCP credentials.
     captured = []
     def receive(request):
@@ -106,4 +106,5 @@ def test_enqueue_payload_and_timeout(monkeypatch):
     task = json.loads(captured[0].content)['task']
     assert json.loads(base64.b64decode(task['httpRequest']['body'])) == {'schema':1, 'eventId':str(2**63-1)}
     assert 'name' not in task
-    assert task['httpRequest']['oidcToken']['audience'] == 'https://host.run.app'
+    assert task['httpRequest']['oidcToken'] == {
+        'serviceAccountEmail': 'hermes-tasks@copilotkit-agui.iam.gserviceaccount.com', 'audience': 'https://host.run.app'}
