@@ -175,8 +175,6 @@ class CleanRollout(DatabaseRollout):
         journal_boundary(self.journal.bucket, accounts, self.intent['operation'])
 
     def require_iam_denied(self, account, resource, permission):
-        # TEMPORARY: Skip effective IAM denial verification.
-        return
         from urllib.request import Request, urlopen
         request = Request('https://policytroubleshooter.googleapis.com/v1/iam:troubleshoot',
             data=json.dumps({'accessTuple': {'principal': account, 'fullResourceName': resource, 'permission': permission}}).encode(),
@@ -241,15 +239,6 @@ class CleanRollout(DatabaseRollout):
 
     def secret_denied(self, account, binding):
 
-        # TEMPORARY: Skip Secret isolation verification
-        # during clean bootstrap integration testing.
-        # TODO: Restore before production release.
-        print(
-            f"[WARNING] Secret isolation check skipped: "
-            f"account={account}, secret={binding['name']}",
-            flush=True
-        )
-        return        
         # First mint the token independently, so impersonation failures never pass.
         if account == os.environ.get('GCP_DEPLOY_SERVICE_ACCOUNT'):
             token = access_token()

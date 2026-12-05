@@ -1,180 +1,165 @@
-# CI/CD Abandon Operation 實作報告
+# CI/CD Abandon Operation — DB Containment 實作報告
 
 ## 狀態與範圍
 
-Repository：`jiangweitaiwan/hermes_agui`。實作基礎：`3a587a5d48c56678708fc801d25d149b442391b9`。本地分支：`codex/abandon-operation`。
+Repository：`jiangweitaiwan/hermes_agui`。本次 base：`b19d17a2450cdd2009713931000b37a5a8199247`；目標來源 operation：`46551794400`。
 
-**目前為 fail-closed 的受阻實作，不能用於實際放棄 operation `46551794400`。** 已實作唯讀診斷、Journal/CAS 狀態移交、共用執行互斥、Recovery 拒絕及新 Clean Bootstrap 的 handoff 接點。現有程式沒有符合需求的即時唯讀 DB containment 驗證介面；production `database_containment()` 固定回傳 UNKNOWN，因此 Dry Run 顯示 blocker，Apply 不會更新舊 operation 或 global deployment state。Apply 會短暫寫入及釋放 execution mutex。沒有可跳過 DB 檢查的 CLI flag 或環境變數。
+已將固定 UNKNOWN 的 DB blocker 換成即時唯讀驗證。Cloud Shell Dry Run、Apply 及 GitHub Actions Maintenance Handoff 共用 `database_containment()`；只有所有查詢與驗證成功才回傳 verified。沒有 override、額外 Workflow Input、Schema 變更、新 Cloud Run Service／Job 或資源回收框架。
 
-Codex 未連線 Production GCP、未讀取 production Journal/Secret、未執行 Abandon、未 dispatch workflow。因此不能判定此 operation 的實際 eligibility，也不能把 repository 測試 fixture 當成 production inventory。
+**這是程式與本機驗證結果，Production eligibility 尚待管理者正式驗收。** 管理者提供的停止服務、NOLOGIN、無 session／lock 等觀察沒有寫成永久通過條件。本次未連線 Production GCP、讀取 Production Secrets／Journal、執行 Abandon／Reset、dispatch workflow 或部署。
 
-## 1. 實際修改檔案
+## 實際修改檔案
 
-| 檔案 | 變更 |
+| 檔案 | 本次變更 |
 | --- | --- |
-| `scripts/ci/abandon_operation.py` | 新增管理 CLI、唯讀報告、確認字串、eligibility、intent/結果/CAS/read-back |
-| `scripts/ci/abandon_checks.py` | 新增唯讀 Cloud Run、Queue、Scheduler、GitHub、generation metadata 觀察及明確 DB blocker |
-| `scripts/ci/deployment_mutex.py` | 新增不逾時搶鎖的 GCS execution mutex |
-| `scripts/ci/maintenance_handoff.py` | 新增來源驗證、containment 重驗、lease 接管及有限欄位繼承 |
-| `scripts/ci/clean_bootstrap.py` | 抽出既有 pre-destructive history allowlist；Recovery 拒絕 Abandon intent/結果 |
-| `scripts/ci/clean_rollout.py` | Recovery 拒絕、handoff 接點、經驗證 maintenance scaling、舊 accounts/credentials 聯集 |
-| `scripts/ci/deployment_state.py` | 保留退休 accounts 聯集；finish 成功路徑清除 handoff |
-| `scripts/ci/unified_rollout.py` | 沿用已接管的 state、拒絕 Rolling handoff、提交退休 accounts |
-| `scripts/ci/llm_rollout.py` | 部署與 Recovery 入口在建構 rollout 之前取得執行鎖，持有至結束 |
-| `.github/workflows/llm-images.yml` | Image reuse 的既有測試步驟加入新測試檔，沒有新增或修改 workflow inputs |
-| `tests/scripts/test_abandon_operation.py` | 新增記憶體 generation-CAS 與觀察器測試 |
-| `tests/scripts/test_clean_rollout.py` | 原有 early-failure fixture 替換新增的 handoff preflight 接點 |
-| `docs/CICD_ABANDON_OPERATION_REPORT.md` | 本報告 |
+| `scripts/ci/abandon_database.py` | 新增 pinned Owner Secret 讀取、DSN identity 驗證、短生命週期 Auth Proxy、唯讀 PostgreSQL containment |
+| `scripts/ci/abandon_checks.py` | 接上實際驗證；任何例外均回傳安全的通用 blocker，不輸出例外 payload |
+| `scripts/ci/abandon_operation.py` | inventory 的 database_roles_verified 使用本次 DB 觀察結果 |
+| `scripts/ci/clean_rollout.py` | 移除 require_iam_denied 與 secret_denied 的 temporary return／warning bypass，恢復有效邊界驗證 |
+| `scripts/ci/deploy_llm_cloud_run.sh` | 使用指定 HERMES_PYTHON 執行部署程式，預設仍是 python3 |
+| `.github/workflows/llm-images.yml` | Runner 建立含既有 agui-cloud extra 的 PM 環境；下載固定版本／SHA256 Proxy；reuse gate 加入 DB 測試與 PostgreSQL binaries 檢查 |
+| `tests/scripts/test_abandon_database.py` | 新增憑證 identity、錯誤去密及真 PostgreSQL catalog／Apply／handoff 測試 |
+| `tests/scripts/test_clean_rollout.py` | 新增真實 IAM／Secret 檢查入口的 HTTP 行為契約測試 |
+| `docs/CICD_ABANDON_OPERATION_REPORT.md` | 更新本報告及管理者操作方式 |
 
-已檢查 `generation_credentials.py`；沿用其 operation ID 衍生 SA、generation secrets、新 credentials、preparation delta/read-back、Runtime Config numeric pin 及既有 Volume normalization，無需修改該檔。沒有新增 Python dependency、Runtime/Image build/Secret payload/schema 修改或資源回收框架。
+沒有新增 Python dependency：使用現有 `agui-cloud` extra 的 psycopg。沒有修改 Generation Credentials 實作或 Preparation SQL。
 
-## 2. Abandon eligibility
+## 即時 DB containment 驗證
 
-條件採交集，任一 UNKNOWN 或失敗均拒絕：
+沿用 `preparation.ownerSecrets` 的兩個 **numeric versions**：Host／Runtime Owner DSN。Secret payload 只留在程序記憶體，不傳給命令列、不寫檔、不回傳報告。DSN 按既有 `credentialURL` 契約拒絕重複／未知 query overrides，要求 database 與 `/cloudsql/<configured-instance>` 完全相符。
 
-- Config 通過既有 `parse()`；config hash 與來源 Journal 相同；operation/project/instance/database 一致，region 由 config hash 及 instance connection name 驗證。
-- 完整 pending lease 包含指定 operation、原始 source release、config hash；不得奪取其他 operation。已完成 Abandon 的重跑只接受相同 handoff 且 pending 為空。
-- mode 是 clean-bootstrap，result 為 RECOVERY_REQUIRED / FAILED_SAFE，或已完成 Abandon 的冪等重跑。FAILED_SAFE 仍必須有完整 maintenance/original state，第一版不支援資料不完整的早期失敗。
-- 不得已有相同 epoch 的 active commit；不得有成功部署 phase、reset intent/commit、destructive boundary、reset command、candidate/revision/traffic 歷史。
-- phase_history 非空且含 CREDENTIAL_RESOURCES_READY；全部 phases/DB operations 必須在既有 pre-reset allowlist。不能只看 reset commit 是否缺少。Abandon 額外檢查目前 phase、操作 status 及必要欄位完整性。
-- 原始 Queue/Scheduler 狀態、原始 accounts、舊 credential inventory 完整，不得已有其他 handoff 或 journal_incomplete。
-- execution mutex 未被其他執行者持有。Apply 自己取得的 nonce 不構成自我阻擋。
-- GitHub Actions 全部分頁中不得有非 completed run。採保守的 repository-wide 阻擋，會包含排隊、等待審批及無關 CI；查詢失敗也拒絕。
-- 已知服務 manual scaling=0；Cloud Run generation 已觀察到；所有已知 Jobs executions 已終止，取消尚未完成也拒絕；區域內無 unfinished Cloud Run operation；未知 SQL consumer 拒絕。
-- 指定 Queue/Scheduler 都是 PAUSED。
-- 即時 DB containment、舊操作/locks/reset markers、舊角色寫入權限及 sessions、未受控 writer 必須可驗證。**目前這項固定 UNKNOWN，阻止所有 production Apply 與 handoff 接管。**
+本機 `cloud-sql-proxy` 只連到 Deployment Config 指定的完整 instance connection name，以 `--gcloud-auth` 使用目前 gcloud 身分。使用獨立、private temporary Unix socket directory；結束後終止 Proxy 並移除 directory。Owner 密碼只交給 psycopg。連線後核對 driver 使用的 socket／hostaddr，防止 ambient libpq route 改道。
 
-Dry Run 的 `NO_RECORDED_INTENT_OR_ATTEMPT` 僅表示 Journal allowlist 通過，不宣稱 DB 從未被 reset。Token、Secret payload、DB DSN、完整 Cloud Run env 不進報告；inventory 僅列名稱/版本/角色等 metadata。無法讀取時使用 UNKNOWN 與例外類型。
+兩個 Owner 連線均設定 `default_transaction_read_only=on`、connect／statement／lock timeout，不呼叫任何 isolate、seal、prepare_login、reset 或 advisory lock acquisition 函式。沿用 Preparation 的固定 schema、角色命名及 marker 契約：
 
-## 3. Journal / lease 寫入順序
+1. `current_database()`、`current_user`、database OID，以及各 Owner 所屬的兩個 reset schemas ownership；兩個連線 OID 必須相同；保留原有 Owner CREATE privilege 契約。Instance 身分由 Auth Proxy 的指定 instance 與驗證過的 DSN 綁定，而非猜測 server IP。
+2. 六個原始 capability roles、config adoptedLogin、Journal 舊 credential roles、來源 operation 衍生的六個 `hg_*_<operation>`、目前存在的六個歷史 `*_clean` 全部必須存在且 NOLOGIN，且沒有 SUPERUSER／CREATEROLE／CREATEDB／BYPASSRLS。來源 Journal 如有 receipt，roles 必須符合該來源 operation 的固定命名。
+3. 完整 session visibility 必須可證實：Owner 須有有效 `pg_read_all_stats` 或本身為 superuser；不以被遮蔽的 stats 推論安全。拒絕任何 DB 的舊 application sessions、target DB 的非受信任 client sessions、受信任身分在任何 DB 尚未結束的交易，以及 instance 所有 prepared transactions（其他 DB 的 prepared SQL 也可能改動 shared role 狀態）。只排除這次驗證器的兩個實際 backend PIDs。
+4. 拒絕 target DB 的所有 advisory locks，包含 Preparation `92017099/92017100`、migration/reset `92017001/92017002`，不只檢查是否由已知舊角色持有。比僅檢查固定四把鎖更保守。
+5. 固定 schemas 中存在 `clean_reset` 即拒絕；若存在 `deployment_epoch`，必須有唯一 singleton 且 epoch／operation 都為 NULL。這條 Abandon 路徑只接受 pre-reset 狀態，不自動批准歷史 reset markers。Journal 原有 destructive-intent／attempt allowlist 仍獨立執行。
+6. 以 recursive `pg_auth_members` closure 查所有 LOGIN，包含 NOINHERIT／可經 SET ROLE 取得的能力。拒絕可達舊 capability、管理權限、database CREATE、schema CREATE／ownership、table ownership／寫入／column grants、sequence ownership／USAGE／UPDATE，以及可執行非系統 SECURITY DEFINER 函式的非受信任身分。使用 catalog privilege functions 同時涵蓋 PUBLIC grants。
+7. 受信任 Owner 由 pinned Secret 認證與 live schema ownership 識別。Cloud SQL 管理身分只接受固定名稱加 catalog 屬性：`postgres` 必須 SUPERUSER 或為 cloudsqlsuperuser member；`cloudsqladmin`／`cloudsqlagent` 必須 SUPERUSER；`cloudsqlreplica` 必須 SUPERUSER 或 REPLICATION。不因任意角色是 superuser、名字有 cloudsql 前綴，或是 Owner 的 member 就豁免它。額外自訂管理 LOGIN 若能寫入會拒絕，需先審查部署契約，沒有臨時 allowlist 開關。
 
-1. Apply 確認字串完全相符後，以 generation-CAS 取得 `deployment-journal/execution-lock.json`。
-2. 在鎖內重新讀取 global state、來源 Journal，重做全部檢查。
-3. 保留來源所有欄位，寫入 `abandonment` intent 及 ABANDON_INTENT phase/history。
-4. 寫入 result/phase ABANDONED、UTC timestamp、非秘密 containment/inventory snapshot。保留原始 history。
-5. 對原讀取 generation 的 `active.json` 執行 CAS：保留 active，pending 清空，新增最小 `maintenance_handoff: {operation: "46551794400"}`。不複製整份 Journal。
-6. 讀回兩個物件確認結果，最後 CAS 將 execution mutex holder 清空。
+任何連線、Secret、Proxy、查詢、權限、identity 或狀態不明都 fail-closed。報告僅含 verified／通用 blocker，不含 SQL exception text、DSN、密碼、Secret payload 或完整 Cloud Run env。
 
-**以上第 3–6 步只有全部檢查通過才可執行；目前 DB blocker 使其無法在 production 達成。** 記憶體測試替身可驗證這段狀態機，不代表已完成 production 安全驗證。
+## 既有狀態機與新 Generation
 
-## 4. 併發與中斷
+保留 Execution Mutex、Journal CAS、ABANDON_INTENT → ABANDONED、Maintenance Handoff、Pending Lease、Generation Inventory 及 Recovery 拒絕機制。
 
-Global pending 只代表 operation 所有權，無法排除相同 operation 的兩次 Recovery。新增 execution mutex 使用獨立隨機 nonce，加上 GCS create-only/CAS，從 rollout 建構前持有至 run 結束，涵蓋 Recovery Journal 讀取、後續 save 及 cloud 操作。Abandon 也使用同一把鎖；正常部署、Recovery、Abandon 彼此互斥。
+Apply 在取得 execution mutex 後重新讀取 state／Journal 並重新查 DB，不能使用先前 Dry Run 的 PASS。Maintenance Handoff 也重新查 DB，成功才接管新 pending lease；歷史 abandonment snapshot 不會被當作當前證據。
 
-同一指令遇一般例外後可重跑：ABANDON_INTENT 保留 pending，阻擋 Recovery；已 ABANDONED 但未移交 global state 時可繼續 CAS；已完全移交則讀回確認。CAS 失敗直接停止，不能覆寫另一 operation。狀態寫入採 Journal 原有 generation precondition，沒有跨物件 transaction。
+Handoff 只繼承 original queues／schedulers、舊 credential inventory 及退休 application／generation accounts。來源 generation receipt 轉成舊 inventory；新 Operation 不繼承 receipt、密碼、Secret version pins、Runtime Config pins 或 epoch。新 operation ID 仍由既有 `Generation` 與 Preparation `prepare_login` 建立新 generation SA／Secrets／DB logins；舊 generation NOLOGIN 是預期狀態，後續原有 `isolate_generation` 可再次隔離並終止舊 sessions，不需要先重新 LOGIN。
 
-**強制終止限制：** SIGKILL、機器消失或鎖釋放失敗可能留下 holder。第一版不自動判定 Cloud Shell 執行者是否仍存活，也不以逾時搶鎖；此時直接重跑會拒絕。必須由管理者先獨立確認原持有者與所有舊執行都已停止，再以 generation/holder 核對的 CAS 人工修復鎖。本次未新增自動解鎖工具。這是未完成的自動中斷復原條件，不能宣稱任意 crash 都能無人介入重跑。
+既有獨立 credential Journal 讀回／receipt 完整性檢查照常保留。Recovery 不能復活 ABANDON_INTENT／ABANDONED 來源；Rolling Upgrade 不能接管 handoff。未新增放寬或自動回收路徑。
 
-**舊版本限制：** 既有 workflow 使用 GitHub concurrency group，但已啟動的舊程式不知道新增 mutex。正式使用前必須先合併此程式到 main，確認舊版本執行及排隊 rerun 都已停止，且不再執行不遵循 mutex 的舊程式。GitHub idle 查詢只提供當下診斷，不能替舊版本建立互斥；不能只靠確認字串或 active.json CAS。
+## Cloud Shell 準備與操作指令
 
-## 5. Maintenance handoff
+以下指令**只供管理者驗收，本次未執行**。使用包含本次修改的已審查 checkout，不能只 checkout base commit 後直接操作。停止所有舊版本 workflow／Recovery／管理程序；確認它們不再使用不遵循 mutex 的程式。維持 maintenance，避免其他管理者同時修改 DB／roles／GCP。
 
-新 Clean Bootstrap 先讀 handoff reference，確認來源 ABANDONED、hash/target/原始狀態完整；重新驗證 Cloud 與 DB containment。取得新 pending lease 時保留 handoff reference，之後寫入新的 MAINTENANCE_HANDOFF_INTENT Journal。
-
-只繼承 original_queues、original_schedulers、舊 credential inventory、原始及 generation accounts；若獨立 credential Journal 有完整且匹配的 receipt，將其 roles/versions 轉成「舊 credential inventory」，不把它當成新 operation 的 credential receipt。獨立 receipt 不完整或讀取不明確直接拒絕，避免遺漏部分發出的角色。
-
-原始 Queue/Scheduler 狀態在 inventory 前繼承，不會把目前暫停狀態當作正常狀態。只有通過接管檢查才允許 maintenance manual scaling；新 operation 的 baseline 使用經現有 preflight/config 驗證的目前 normalized template hash，沒有採用來源 historical witness。
-
-新 operation 的 intent/epoch、generation SA、DB credentials、Runtime Config numeric version 都走正常新操作流程。舊 approved hashes、reset intent、receipt、Runtime Config pin/correction history 不複製。preparation credentials 透過原有 `update_preparation()` delta/read-back 替換；若目前 Job args、Owner Secret、identity 等未通過既有 inventory/config 驗證，仍拒絕，不放寬檢查。
-
-失敗時不移除 handoff；原始狀態也存在新 Journal。Recovery 使用新 operation 的 Journal。第二次失敗不能覆蓋先前 handoff，需走該新 operation 的既有 Recovery；本次不擴充連續多次 Abandon 的鏈式替換。成功時 commit 仍保留 handoff，待服務 smoke、DB resume、Queue/Scheduler 恢復及 DEPLOYED Journal 完成後，由 finish CAS 清除。Rolling Upgrade 明確拒絕 handoff。
-
-## 6. 測試與限制
-
-使用專案 `scripts/run_tests.sh`，測試 interpreter 透過 PM `build_env --group dev --group test` 建立；測試不需要 production GCP 權限。測試替身是唯一可使 DB containment 通過的地方，production 沒有 bypass。
-
-涵蓋 Dry Run 無寫入、確認字串/config/lease/target 拒絕、成功部署拒絕、reset intent/未知歷史/candidate/traffic 拒絕、活動 run/Job/DB UNKNOWN 拒絕、去除秘密錯誤文字、Recovery/Abandon 互斥、intent 與結果中斷重跑、CAS 衝突不覆蓋、來源 inventory 繼承、獨立 Generation、成功清除及失敗保留 handoff、maintenance scaling、Rolling 拒絕，以及唯讀 Cloud 觀察器不做 update/cancel/delete。
-
-最終相關回歸測試：**10 files，277 passed，0 failed，3 skipped**；其中新增管理測試 **38 passed**。使用的檔案為 test_abandon_operation、test_clean_bootstrap、test_recovery_artifact、test_unified_deployment、test_clean_rollout、test_preparation_recovery、test_old_credential_override、test_legacy_host_grant、test_reuse_build、test_llm_image_rollout。
-
-完整 `scripts/check --base 3a587a5d48c56678708fc801d25d149b442391b9`：17 checks 中 **16 通過，既有 no-tmp 檢查失敗**。失敗來自未修改的 host-config.yaml、兩份既有部署報告及歷史 verification artifacts；本次沒有更動這些檔案。Ruff、code health（0 blocking / 0 advisory）、profile archive boundary 等其餘檢查通過。`git diff --check` 及 CLI `--help` 通過。
-
-沒有實際驗證 production DB、IAM、Journal 或操作 `46551794400`。
-
-## 7. Cloud Shell 操作準備
-
-以下為交付後供管理者執行的指令，Codex 未執行。先將交付 patch 套用於指定 base 或將變更合併 main；production 使用必須滿足上節的舊執行者隔離條件。不要用原 HEAD 或未包含 mutex 的部署程式執行新的 Recovery。
+Cloud Shell 預期 Linux amd64，安裝工具前確認 `uname -m` 是 `x86_64`。Proxy 固定 v2.18.2，SHA256 在工作流與以下指令一致：
 
 ```bash
-# 在 Cloud Shell 的工作目錄操作；repository 尚未存在時才 clone。
-git clone https://github.com/jiangweitaiwan/hermes_agui.git
 cd hermes_agui
-git fetch origin 3a587a5d48c56678708fc801d25d149b442391b9
-git switch -c admin/abandon-operation 3a587a5d48c56678708fc801d25d149b442391b9
-# 將隨報告交付的 patch 放在目前目錄後：
-git apply --check cicd-abandon-operation.patch
-git apply cicd-abandon-operation.patch
-command -v python3 gcloud gh
-# 沿用既有 gcloud 登入，不輸出 access token。
-gcloud auth list --filter=status:ACTIVE --format='value(account)'
-# GitHub Actions 查詢需要 gh 的 repository Actions 讀取權限。
-gh auth status
-# 若尚未登入，由管理者執行 gh auth login。
-# 使用與舊 operation 相同的原始 config；以下僅適用於 repo variable 仍是該 config。
 umask 077
+command -v python3 gcloud gh curl sha256sum
+uname -m
+git merge-base --is-ancestor b19d17a2450cdd2009713931000b37a5a8199247 HEAD
+# 上一行僅檢查基礎歷史；仍須確認 checkout 已包含本次修改。
+export HERMES_HOME="$PWD/.admin-home"
+export HERMES_RUNTIME_DIR="$PWD/.admin-tools"
+# PM output 必須是尚不存在的新目錄。
+python3 -m pm.build_env --source . --out "$PWD/.abandon-env" --extra agui-cloud
+mkdir -p "$PWD/.admin-bin"
+curl --fail --silent --show-error --location \
+  https://storage.googleapis.com/cloud-sql-connectors/cloud-sql-proxy/v2.18.2/cloud-sql-proxy.linux.amd64 \
+  --output "$PWD/.admin-bin/cloud-sql-proxy"
+echo "07d61ae3876cf51377317d87996927a97beee5d1210fd33ef6dbcd6a2d8b1185  $PWD/.admin-bin/cloud-sql-proxy" | sha256sum --check
+chmod 700 "$PWD/.admin-bin/cloud-sql-proxy"
+export PATH="$PWD/.admin-bin:$PATH"
+gcloud auth list --filter=status:ACTIVE --format='value(account)'
+gh auth status
+# 使用來源 Operation 的原始 Deployment Config；僅在 repo variable 未改變時可直接取用。
 gh variable get DEPLOYMENT_CONFIG --repo jiangweitaiwan/hermes_agui > deployment-config.json
 ```
 
-若 DEPLOYMENT_CONFIG variable 已變更，改使用管理者保存的原 config 檔；不要修改 config hash 或舊 Journal 來使檢查通過。必要讀取權限包括 GCS Journal、Run resources/executions/operations、Queues、Schedulers、SA/Secrets metadata 及 GitHub Actions；Apply 另需 Journal/mutex CAS 寫入權限。工具不查詢 Secret payload。
-
-## 8. Operation 46551794400：Dry Run、Apply、新 Clean Bootstrap
+Dry Run（只讀 GCP／DB；會建立本機 Proxy、socket／network connections，不啟動 Cloud Run execution）：
 
 ```bash
-python3 -m scripts.ci.abandon_operation \
-  --config ./deployment-config.json \
-  --operation 46551794400
+.abandon-env/bin/python -m scripts.ci.abandon_operation \
+  --config ./deployment-config.json --operation 46551794400
 ```
 
-目前預期 exit code 2，database.verified=false 且 blockers 含 DB containment UNKNOWN。Cloud/GitHub 權限不足或其他不安全狀態會另列 blocker。**應停在此診斷，不執行後續 Apply 或新 deployment；不要移除 DB blocker。**
+exit 0 代表當次所有 eligibility 檢查通過；exit 2 代表拒絕。DB 檢查無法確認時 database.verified=false。若 config variable 已改變，改用管理者保存的原始 config，不能修改 hash／Journal 來通過。
 
-以下只記錄將來所有必要條件均能安全驗證、所有 blockers 已解決時的完整呼叫形式，不是目前可成功執行的操作：
+只有管理者確認最新 Dry Run、maintenance 與權限設定均合格後，才正式 Apply；程式仍會自行重驗：
 
 ```bash
-python3 -m scripts.ci.abandon_operation \
-  --config ./deployment-config.json \
-  --operation 46551794400 \
-  --apply \
-  --confirm "ABANDON 46551794400 copilotkit-agui/hermes"
+.abandon-env/bin/python -m scripts.ci.abandon_operation \
+  --config ./deployment-config.json --operation 46551794400 --apply \
+  --confirm 'ABANDON 46551794400 copilotkit-agui/hermes'
 ```
 
-未來成功移交且變更已在 main 後，使用既有 workflow inputs 建立**新的** Clean Bootstrap。應選用已通過 `validate_reuse` 的 build run；不能假定 `46551794400` 的 artifact 仍存在且合格：
+成功後，使用既有 workflow inputs dispatch **新的** Clean Bootstrap；選擇已驗證仍有有效 immutable manifest／images 的 build run，不假定舊 operation artifact 仍可 reuse：
 
 ```bash
-# 設為管理者實際驗證過、有可用 manifest/images 的 build run ID。
 read -r -p 'Verified build run ID: ' VERIFIED_BUILD_RUN_ID
-# 僅在 DB blocker 已有安全實作、Apply 確認成功、main 含本變更後執行。
-gh workflow run llm-images.yml \
-  --repo jiangweitaiwan/hermes_agui \
-  --ref main \
-  -f deployment_mode=clean-bootstrap \
-  -f source_run_id="$VERIFIED_BUILD_RUN_ID" \
-  -f recovery_operation= \
-  -f old_credential_version_override= \
-  -f confirm_reset='RESET copilotkit-agui/hermes' \
-  -f deploy=true
-
-gh run list --repo jiangweitaiwan/hermes_agui --workflow llm-images.yml --limit 5
+gh workflow run llm-images.yml --repo jiangweitaiwan/hermes_agui --ref main \
+  -f deployment_mode=clean-bootstrap -f source_run_id="$VERIFIED_BUILD_RUN_ID" \
+  -f recovery_operation= -f old_credential_version_override= \
+  -f confirm_reset='RESET copilotkit-agui/hermes' -f deploy=true
 ```
 
-沿用 AUTO_DEPLOY_ENABLED、main tip、independent approval、image integrity、offline gates、policy/reuse 及新 operation 的既有安全檢查。不新增 workflow inputs。不可帶舊 recovery_operation 或 credential override；新 run ID 會形成新 generation。
+## GitHub Actions 設定、連線與權限
 
-## 9. 舊資源 inventory 與回收
+沒有新增 inputs／repo variables／secrets。main 必須包含本次 Python、shell 與 workflow 修改；沿用現有 WIF、GCP_DEPLOY_SERVICE_ACCOUNT、DEPLOYMENT_CONFIG、llm-deploy environment approval、AUTO_DEPLOY_ENABLED、source/reuse/image/offline gates。
 
-工具僅列舊 generation SA metadata、generation label 的 Secrets、預期及 Journal 記錄的 generation roles、原始 accounts/credential names/numeric versions。PostgreSQL roles 的 live 存在與權限明確標示未驗證。實際 inventory 要由管理者執行 Dry Run 取得，本報告沒有 production 數據。
+Runner 透過同一個 Proxy + pinned Owner DSN 檢查；工作流使用 PM 建立 `agui-cloud` interpreter，並將經 SHA256 驗證的 Proxy 加入 PATH。Cloud Shell 使用已登入 gcloud 身分；Actions 使用既有 WIF 登入後的部署身分。不需要另存 DB DSN 到 GitHub Secret、輸出 Owner 密碼或新增 Cloud Run Job。
 
-保留舊 operation/credential Journal、Generation SA、generation Secrets/versions、PostgreSQL roles。Abandon 不刪除資源、不 Reset、不恢復舊服務、不自動授權或撤銷 DB 權限。舊身分是否仍具寫入權限必須由即時 DB 驗證證實；目前 UNKNOWN，不能宣稱安全隔離已成立。
+**新增的存取需求必須由管理者核對，程式不自動 grant：**
 
-待新 operation 真正成功後，管理者另行檢查服務、Jobs、所有歷史 Revisions、IAM grants、DB sessions/ownership/dependencies 及 Secret versions 引用，再決定回收。退休 accounts 保留於新 active manifest，舊 roles/credentials 保留於新/舊 Journals。此次沒有通用 GC 或刪除命令。
+- 執行者（Cloud Shell 管理者與 Actions deploy SA）須能讀取 config 兩個 Owner Secret 的指定版本：`secretmanager.versions.access`，以這兩個 Secret 的最小 resource scope 授權。既有部署只將 Owner refs 掛到 Job，不代表 runner 原本就有 payload 存取權。這是本次直接唯讀驗證需要明確審查的權限擴充；不要授予 generation／runtime／task／broker SA。
+- Proxy 需要 `cloudsql.instances.get`、`cloudsql.instances.connect`（通常為 target project 的 `roles/cloudsql.client`），Cloud SQL Admin API 已啟用，以及實際網路可達性。使用密碼 DB auth，沒有要求 `cloudsql.instances.login`／IAM DB auth。
+- 兩個 DB Owner 均需有效 `pg_read_all_stats`；若原本沒有，需由管理者另行審核授予這個唯讀 monitoring role。Owner 原有 schema ownership／CREATE 及查詢自己 markers 的權限仍須成立。不要求 Owner SUPERUSER／CREATEROLE，不自動調整 DB grants。
+- 保留原有 Run／Queue／Scheduler／SA／Secret metadata、GitHub Actions 全分頁讀取、Journal read 及 Apply mutex／Journal CAS 寫入權限。
+- IAM bypass 恢復後，部署者須能呼叫 Policy Troubleshooter（`policytroubleshooter.iamTroubleshoot`，並具備解析目標 policy 的必要可見性）；Secret denial probe 若需 impersonate 舊 application SA，仍須原契約的 `iam.serviceAccounts.getAccessToken`。無法 mint、HTTP 非明確 PERMISSION_DENIED、IAM UNKNOWN／GRANTED 均阻擋。
 
-## 10. Build Image 與尚未解決的 blockers
+Proxy 採預設 public-IP route，並非授權網路白名單 bypass。管理者須確認 Cloud Shell 與 Actions runner 可達該 instance；若 instance 僅有 private IP，本次預設 GitHub-hosted runner 路徑不適用，需先安排具連線能力的 runner／既有網路，不能把連線失敗改成 PASS。本次沒有查詢或改動 Production network／IAM。
 
-本次只改部署 Python/測試/文件，不需重新 Build Image；可使用經正常 reuse 檢查通過的既有 immutable images。若為解決 DB blocker 而另行新增容器中的診斷 command，必須另外評估 runtime 範圍、唯讀性及是否需要 image rebuild，不能將那項尚未實作的能力算入此次完成範圍。
+## IAM／Secret bypass 處理與 Build Image
 
-尚未解決：
+Base 中 `CleanRollout.require_iam_denied()` 的直接 return、`secret_denied()` 的 warning + return 已移除。原有 Policy Troubleshooter／實際 Secret access denial 邏輯重新執行；測試證實只有 DENIED／403 PERMISSION_DENIED 可通過，UNKNOWN、GRANTED、404 或實際可讀均拒絕。沒有把 bypass 搬到其他位置，也沒有以 DB containment 取代 IAM 邊界。
 
-1. **必要 DB 唯讀驗證介面缺失。** 既有 `verify-isolation` / `recovery-check` 由 preparation Job 執行，會啟動 execution；`seal`/`isolate` 本身有寫入。不能用於預設不得修改 GCP 的 Dry Run，也不能用歷史 PASS 或沒有 reset commit 證明現在沒有 writer/reset。需要另行設計可驗證現況、權限、sessions、locks、reset markers 的唯讀途徑；本次依需求列 blocker，不擴充 Runtime 或繞過它。
-2. **強制中止殘留 mutex 的自動安全重入尚未解決。** 正常例外重跑已測試；任意 process loss 需人工確認與 CAS 修復，沒有自動搶鎖。
-3. **舊版本執行者不遵循新 mutex。** 必須更新 main 並確認舊 run/操作者停止，才能把互斥保證套用到所有執行路徑。
-4. Base 中 `CleanRollout.secret_denied()`、`require_iam_denied()` 已有 temporary return，會略過既有有效 IAM/Secret 邊界驗證。本次沒有新增或擴大 bypass，也未擅自修改既有部署政策；正式執行新的 Clean Bootstrap 前仍需管理者處理這個既有安全缺口。不能以這些 skipped checks 宣稱新 credentials 已獨立隔離。
+**不需要重新 Build application／Preparation Images。** 本次只增加 runner／Cloud Shell 工具及部署 Python；沿用現有容器內的 Generation／Preparation SQL 與程式。可 reuse 經原本完整安全 gate 通過的 immutable images。正式部署仍必須審查 restored IAM／Secret gates 的實際權限結果，不能宣稱本機 mocks 已證明 Production IAM 隔離。
 
-結論是保留明確阻擋的可檢閱變更與測試，並非已具備可放棄本次 production operation 的完整能力。
+## 測試結果
+
+使用專案 `scripts/run_tests.sh` 與 PM 建立的 dev／test／agui-cloud interpreter。本機臨時 PostgreSQL 16.4，獨立 trust-auth Unix socket／fixture roles；沒有使用 Production DSN 或憑證。PostgreSQL binaries 為 Zonky embedded 16.4.0 artifact，只作本機測試，未加入 repository 或部署依賴。CI reuse gate 使用 runner 的 pg_config／initdb／pg_ctl，並要求 binaries 存在；其他未安裝 psycopg／PostgreSQL 的本機環境，DB integration cases 會明確 skipped。
+
+相關 11 個檔案回歸：**313 passed、0 failed、3 skipped**（三個 skip 為既有 legacy-host-grant 測試）。其中新增 DB containment 檔案 **28 passed、0 skipped**，新增 IAM／Secret 邊界案例 **8 passed**。
+
+涵蓋完整隔離成功、舊 generation LOGIN、直接／column／sequence writers、PUBLIC SECURITY DEFINER、遞迴／NOINHERIT membership、可達 Owner、未知 superuser、冒名 cloudsqlagent、Session、Owner transaction、Prepared Transaction、Preparation Lock、Reset Marker／Epoch、stats 權限不足、錯誤去密、DSN identity、唯讀交易拒絕意外 mutation、Dry Run 後改為 LOGIN 導致 Apply 拒絕、Abandon 後加 Lock 導致 handoff 拒絕且不取 lease、移除 Lock 後成功接管。原有測試同時驗證新 Operation 的 Generation SA／Secrets／receipt namespace 獨立、不繼承舊 credentials。
+
+回歸檔案：test_abandon_database、test_abandon_operation、test_clean_bootstrap、test_recovery_artifact、test_unified_deployment、test_clean_rollout、test_preparation_recovery、test_old_credential_override、test_legacy_host_grant、test_reuse_build、test_llm_image_rollout。
+
+`scripts/check --base b19d17a2450cdd2009713931000b37a5a8199247`：**17 checks 中 16 通過，僅既有 no-tmp 失敗**。八個命中均來自未修改的 host-config.yaml、兩份歷史部署報告及歷史 verification artifacts；本次未新增命中。Ruff、code health（0 blocking／0 advisory）及其他檢查通過。`git diff --check`、shell `bash -n`、Abandon CLI `--help` 及 Proxy 的所用 flags 本機檢查通過。
+
+完整回歸使用以下命令（PATH 中須有本機測試用 initdb／pg_ctl，HERMES_PYTHON 指向 PM test interpreter）：
+
+```bash
+scripts/run_tests.sh tests/scripts/test_abandon_database.py tests/scripts/test_abandon_operation.py \
+  tests/scripts/test_clean_bootstrap.py tests/scripts/test_recovery_artifact.py \
+  tests/scripts/test_unified_deployment.py tests/scripts/test_clean_rollout.py \
+  tests/scripts/test_preparation_recovery.py tests/scripts/test_old_credential_override.py \
+  tests/scripts/test_legacy_host_grant.py tests/scripts/test_reuse_build.py \
+  tests/scripts/test_llm_image_rollout.py -j 3
+```
+
+## 尚未解決／正式驗收前提
+
+1. 未對 Production 確認 Owner Secret payload 存取、Owner stats 權限、Cloud SQL 網路／API、IAM／Secret 邊界的實際結果；這些必須由管理者驗收。缺少任一條件會阻擋，沒有 override。
+2. Mutex 在 SIGKILL／機器消失／釋放失敗後，仍可能需要管理者確認原執行者停止並以 generation／holder 核對 CAS 修復；不新增自動逾時搶鎖。
+3. 舊版本執行者不遵循新 mutex；正式操作前必須停止且不再 rerun。只看到 GitHub 當下 idle 不能保證未來不再啟動舊程式。
+4. 唯讀檢查是即時觀察，不是持續 DB 封鎖。管理者須維持外部 maintenance 並避免其他可信管理身分同時重新 LOGIN／授權／執行 destructive SQL；程式不取得 DB locks 或修改 role state。
+5. 此路徑保守拒絕任意既有 reset marker、非空 epoch、額外管理 writer、以及 application advisory locks；不自動修復／刪除或批准歷史狀態。若遇到不同於既有契約的合法管理身分，應先正式審查契約與測試，不能臨時新增 bypass。
+
+原本「缺少唯讀 DB 驗證介面」的程式 blocker 已實作解決；正式 eligibility 與新 Clean Bootstrap 成功仍須由管理者在 Production 驗收。

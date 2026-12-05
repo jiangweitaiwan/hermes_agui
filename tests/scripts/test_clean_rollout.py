@@ -299,3 +299,40 @@ def test_new_artifact_is_journaled_and_jobs_use_it_before_retry(tmp_path, monkey
     assert retry.result['result'] == 'DEPLOYED'
     assert retry.intent == failed.intent
     assert len(retry.result['artifact_updates']) == 1
+
+
+@pytest.mark.parametrize('access', ['DENIED', 'GRANTED', 'UNKNOWN', None])
+def test_effective_iam_boundary_requires_explicit_denial(monkeypatch, access):
+    import io
+    monkeypatch.setattr('scripts.ci.clean_rollout.access_token', lambda: 'test-token')
+    request = Mock(return_value=io.BytesIO(json.dumps({'access': access}).encode()))
+    monkeypatch.setattr('urllib.request.urlopen', request)
+    rollout = object.__new__(CleanRollout)
+    if access == 'DENIED':
+        rollout.require_iam_denied('old-account', '//resource', 'permission')
+    else:
+        with pytest.raises(Blocked, match='IAM result is unknown'):
+            rollout.require_iam_denied('old-account', '//resource', 'permission')
+    assert request.call_count == 1
+
+
+@pytest.mark.parametrize('code,status', [(403, 'PERMISSION_DENIED'), (404, 'NOT_FOUND'), (403, 'UNKNOWN'), (200, None)])
+def test_secret_boundary_requires_actual_access_denial(monkeypatch, code, status):
+    import io
+    from urllib.error import HTTPError
+    monkeypatch.setenv('GCP_DEPLOY_SERVICE_ACCOUNT', 'old-account')
+    monkeypatch.setattr('scripts.ci.clean_rollout.access_token', lambda: 'test-token')
+    request = Mock()
+    if code == 200:
+        request.return_value = io.BytesIO(b'{}')
+    else:
+        request.side_effect = HTTPError('', code, 'fixture', {}, io.BytesIO(json.dumps({'error': {'status': status}}).encode()))
+    monkeypatch.setattr('urllib.request.urlopen', request)
+    rollout = object.__new__(CleanRollout)
+    rollout.cloud = Mock(project='copilotkit-agui')
+    if code == 403 and status == 'PERMISSION_DENIED':
+        rollout.secret_denied('old-account', {'name': 'new-generation', 'version': '1'})
+    else:
+        with pytest.raises(Blocked):
+            rollout.secret_denied('old-account', {'name': 'new-generation', 'version': '1'})
+    assert request.call_count == 1

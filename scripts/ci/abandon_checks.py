@@ -8,15 +8,17 @@ from scripts.ci.generation_credentials import gcloud
 from scripts.ci.llm_rollout import Cloud, SERVICES, JOBS, require
 from scripts.ci.event_queues import QueueControl
 
-DB_BLOCKER = ('Database containment UNKNOWN: no existing read-only interface verifies live '
-              'preparation locks, reset markers, all old login privileges/sessions and uncontrolled writers')
+DB_BLOCKER = 'Database containment UNKNOWN or unsafe: live read-only validation failed'
 
 
 def database_containment(config, record):
-    # Existing verify-isolation/recovery-check commands run a Job and cannot be
-    # used by a read-only administrator command. Historical PASS is not evidence
-    # of present isolation. There is deliberately no operator override.
-    return {'verified': False, 'blockers': [DB_BLOCKER]}
+    from scripts.ci.abandon_database import observe
+    try:
+        return observe(config, record)
+    except Exception:  # health: allow BLE001 -- cloud and driver errors may contain Owner credentials
+        # Driver, Secret and proxy errors may embed DSNs/passwords. Never return
+        # exception text, SQL, credentials or a traceback into deployment reports.
+        return {'verified': False, 'blockers': [DB_BLOCKER]}
 
 
 def unfinished_updates(config):

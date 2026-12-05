@@ -74,6 +74,8 @@ def inspect(config, operation, record, state, own_holder=None):
         except Exception as error:  # health: allow BLE001 -- cloud exception messages can contain secret data
             report[key] = {'status': 'UNKNOWN', 'error_type': type(error).__name__}
             report['blockers'].append(key + ' verification unavailable')
+    if isinstance(report.get('inventory'), dict):
+        report['inventory']['database_roles_verified'] = report.get('database', {}).get('verified') is True
     report['eligible'] = not report['blockers']
     return report
 
