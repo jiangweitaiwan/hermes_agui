@@ -1,5 +1,6 @@
 """Live read-only containment over the pinned Owner credentials and SQL proxy."""
 from contextlib import contextmanager, ExitStack
+from contextvars import ContextVar
 import base64
 from pathlib import Path
 import re
@@ -9,7 +10,46 @@ import time
 from urllib.parse import urlsplit, parse_qsl, unquote
 
 from scripts.ci.clean_bootstrap import access_token
-from scripts.ci.llm_rollout import require
+from scripts.ci.llm_rollout import Blocked
+
+
+STAGE = ContextVar("abandon_database_stage", default="database_validation")
+REASONS = {
+    'Ambiguous Owner credential': 'OWNER_CREDENTIAL_INVALID',
+    'Owner database target mismatch': 'OWNER_TARGET_MISMATCH',
+    'Owner authentication missing': 'OWNER_AUTH_MISSING',
+    'Distinct database owners required': 'OWNER_IDENTITY_DUPLICATE',
+    'SQL proxy unavailable': 'PROXY_UNAVAILABLE',
+    'Live database identity mismatch': 'DATABASE_IDENTITY_MISMATCH',
+    'Schema owner mismatch': 'SCHEMA_OWNER_MISMATCH',
+    'Owner CREATE privilege missing': 'OWNER_CREATE_MISSING',
+    'Complete session visibility required': 'SESSION_VISIBILITY_REQUIRED',
+    'Invalid source generation': 'SOURCE_GENERATION_INVALID',
+    'Source generation receipt mismatch': 'GENERATION_RECEIPT_MISMATCH',
+    'Old application roles not isolated': 'OLD_ROLE_NOT_ISOLATED',
+    'Owner/application identity overlap': 'OWNER_ROLE_OVERLAP',
+    'Uncontrolled database writer or role membership': 'UNCONTROLLED_WRITER',
+    'Application session or unfinished transaction': 'ACTIVE_SESSION',
+    'Prepared transaction exists': 'PREPARED_TRANSACTION',
+    'Preparation or application advisory lock exists': 'ADVISORY_LOCK',
+    'Reset marker exists': 'RESET_MARKER',
+    'Incompatible deployment epoch': 'DEPLOYMENT_EPOCH',
+    'Unexpected database connection route': 'CONNECTION_ROUTE_MISMATCH',
+    'Owner database OID mismatch': 'DATABASE_OID_MISMATCH',
+}
+
+
+class ValidationFailure(Blocked):
+    """Only reviewed, fixed validation reasons may enter the report."""
+
+    def __init__(self, reason):
+        self.diagnostic = {"stage": STAGE.get(), "reason_code": REASONS[reason], "blockers": [reason]}
+        super().__init__(reason)
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValidationFailure(reason)
 
 
 # Membership closure deliberately ignores INHERIT/SET options: either path is
@@ -92,17 +132,24 @@ def proxy(instance):
                 process.wait(timeout=5)
 
 
-def verify(client, config, record, owners, index, observer_pids):
+def verify(client, config, record, owners, index, observer_pids, failures):
+    def check(condition, reason):
+        if not condition:
+            failures.append(ValidationFailure(reason).diagnostic)
+
+    STAGE.set("identity_validation")
     from scripts.ci.deployment_config import ROLES, SCHEMAS
     target = config['target']
     row = client.execute("SELECT current_database(),current_user,(SELECT oid FROM pg_database WHERE datname=current_database())").fetchone()
     require(row[0] == target['database'] and row[1] == owners[index], 'Live database identity mismatch')
     schemas = list(SCHEMAS) + ['hermes_deployment']
+    STAGE.set("owner_validation")
     owned = client.execute('SELECT nspname FROM pg_namespace WHERE nspname=ANY(%s) AND nspowner<>(SELECT oid FROM pg_roles WHERE rolname=current_user)',
                            (list(SCHEMAS[index * 2:index * 2 + 2]),)).fetchall()
     require(not owned, 'Schema owner mismatch')
     require(client.execute("SELECT has_database_privilege(current_user,current_database(),'CREATE')").fetchone()[0], 'Owner CREATE privilege missing')
     require(client.execute("SELECT pg_has_role(current_user,'pg_read_all_stats','USAGE') OR (SELECT rolsuper FROM pg_roles WHERE rolname=current_user)").fetchone()[0], 'Complete session visibility required')
+    STAGE.set("generation_validation")
     operation = record['intent']['operation']
     require(re.fullmatch(r'[0-9]{1,20}', operation), 'Invalid source generation')
     old = set(ROLES) | {b['adoptedLogin'] for b in config['roles'].values()}
@@ -114,44 +161,75 @@ def verify(client, config, record, owners, index, observer_pids):
     # Existing historical clean roles are also retired, even if omitted by a receipt.
     old.update(r[0] for r in client.execute('SELECT rolname FROM pg_roles WHERE rolname=ANY(%s)', ([r + '_clean' for r in ROLES],)).fetchall())
     rows = client.execute('SELECT rolname,rolcanlogin,rolsuper,rolcreaterole,rolcreatedb,rolbypassrls FROM pg_roles WHERE rolname=ANY(%s)', (sorted(old),)).fetchall()
-    require(len(rows) == len(old) and all(not any(r[1:]) for r in rows), 'Old application roles not isolated')
+    check(len(rows) == len(old) and all(not any(r[1:]) for r in rows), 'Old application roles not isolated')
+    STAGE.set("system_role_validation")
     # Only exact built-in Cloud SQL identities and the two pinned, authenticated
     # schema owners are trusted. Never exempt arbitrary superusers or members.
     system = client.execute("""SELECT p.rolname FROM pg_roles p
-        WHERE p.rolname=ANY(%s) AND (p.rolsuper OR
+        WHERE p.rolname=ANY(%s) AND ((p.rolname IN ('postgres','cloudsqladmin','cloudsqlreplica') AND p.rolsuper) OR
           (p.rolname='postgres' AND EXISTS(SELECT 1 FROM pg_roles a
             WHERE a.rolname='cloudsqlsuperuser' AND pg_has_role(p.oid,a.oid,'MEMBER'))) OR
-          (p.rolname='cloudsqlreplica' AND p.rolreplication))""",
-        (['postgres', 'cloudsqladmin', 'cloudsqlagent', 'cloudsqlreplica'],)).fetchall()
+          (p.rolname='cloudsqlreplica' AND p.rolreplication) OR
+          (p.rolname IN ('cloudsqlagent','cloudsqlimportexport','cloudsqlsuperuser')
+            AND p.rolcanlogin AND NOT p.rolsuper AND p.rolcreaterole
+            AND p.rolcreatedb AND NOT p.rolbypassrls))""",
+        (['postgres', 'cloudsqladmin', 'cloudsqlagent', 'cloudsqlreplica',
+          'cloudsqlimportexport', 'cloudsqlsuperuser'],)).fetchall()
     trusted = owners + [r[0] for r in system]
     require(not set(owners) & old, 'Owner/application identity overlap')
-    require(not client.execute(WRITERS, (trusted, sorted(old), schemas, schemas, schemas)).fetchall(), 'Uncontrolled database writer or role membership')
-    require(not client.execute("SELECT 1 FROM pg_stat_activity WHERE NOT(pid=ANY(%s)) AND backend_type='client backend' AND (usename=ANY(%s) OR (datname=current_database() AND NOT(usename=ANY(%s))) OR (usename=ANY(%s) AND xact_start IS NOT NULL))", (observer_pids, sorted(old), trusted, trusted)).fetchall(), 'Application session or unfinished transaction')
-    require(not client.execute('SELECT 1 FROM pg_prepared_xacts').fetchall(), 'Prepared transaction exists')
-    require(not client.execute("SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database())").fetchall(), 'Preparation or application advisory lock exists')
+    STAGE.set('writer_validation')
+    writers = client.execute(WRITERS, (trusted, sorted(old), schemas, schemas, schemas)).fetchall()
+    check(not writers, 'Uncontrolled database writer or role membership')
+    if writers:
+        failures[-1]['uncontrolled_writers'] = sorted(r[0] for r in writers)
+    STAGE.set("session_validation")
+    check(not client.execute("SELECT 1 FROM pg_stat_activity WHERE NOT(pid=ANY(%s)) AND backend_type='client backend' AND (usename=ANY(%s) OR (datname=current_database() AND NOT(usename=ANY(%s))) OR (usename=ANY(%s) AND xact_start IS NOT NULL))", (observer_pids, sorted(old), trusted, trusted)).fetchall(), 'Application session or unfinished transaction')
+    STAGE.set('prepared_transaction_validation')
+    check(not client.execute('SELECT 1 FROM pg_prepared_xacts').fetchall(), 'Prepared transaction exists')
+    STAGE.set("lock_validation")
+    check(not client.execute("SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database())").fetchall(), 'Preparation or application advisory lock exists')
+    STAGE.set("marker_validation")
     # No destructive attempt is compatible with this pre-reset abandonment.
     for schema in SCHEMAS[index * 2:index * 2 + 2]:
         for table in ('clean_reset', 'deployment_epoch'):
             name = schema + '.' + table
             if client.execute('SELECT to_regclass(%s)', (name,)).fetchone()[0]:
                 if table == 'clean_reset':
-                    require(False, 'Reset marker exists')
+                    check(False, 'Reset marker exists')
+                    continue
                 from psycopg import sql
                 rows = client.execute(sql.SQL('SELECT epoch,operation FROM {}.deployment_epoch WHERE singleton').format(sql.Identifier(schema))).fetchall()
-                require(len(rows) == 1 and rows[0] == (None, None), 'Incompatible deployment epoch')
+                check(len(rows) == 1 and rows[0] == (None, None), 'Incompatible deployment epoch')
     return row[2]
 
 
 def observe(config, record):
     import psycopg
+    STAGE.set("owner_secret_validation")
     credentials = owner_credentials(config)
     owners = [c['user'] for c in credentials]
+    STAGE.set('proxy_connection')
     with proxy(config['target']['instance']) as host, ExitStack() as stack:
         # Both authenticated owner connections remain in read-only transactions.
+        STAGE.set("database_connection")
         clients = [stack.enter_context(psycopg.connect(**c, host=host, port=5432,
                    connect_timeout=10, options='-c default_transaction_read_only=on -c statement_timeout=15000 -c lock_timeout=3000')) for c in credentials]
         require(all(c.info.host == host and not c.info.hostaddr for c in clients), 'Unexpected database connection route')
         pids = [c.execute("SELECT pg_backend_pid()").fetchone()[0] for c in clients]
-        identities = [verify(c, config, record, owners, i, pids) for i, c in enumerate(clients)]
-        require(identities[0] == identities[1], 'Owner database OID mismatch')
+        failures, identities = [], []
+        for i, c in enumerate(clients):
+            try:
+                identities.append(verify(c, config, record, owners, i, pids, failures))
+            except ValidationFailure as exc:
+                failures.append(exc.diagnostic)
+            except Exception as exc:  # health: allow BLE001 -- redact external driver failures
+                from scripts.ci.abandon_checks import database_error
+                failures.append(database_error(exc, STAGE.get()))
+        STAGE.set('database_identity_comparison')
+        if len(identities) == 2 and identities[0] != identities[1]:
+            failures.append(ValidationFailure('Owner database OID mismatch').diagnostic)
+        if failures:
+            return {'verified': False, 'failures': failures,
+                    'blockers': list(dict.fromkeys(b for f in failures for b in f['blockers']))}
+        STAGE.set('connection_cleanup')
     return {'verified': True, 'blockers': []}
