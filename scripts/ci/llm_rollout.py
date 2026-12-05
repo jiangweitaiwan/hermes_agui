@@ -66,7 +66,7 @@ def task(resource, job=False):
     return resource['spec']['template']['spec']['template']['spec'] if job else resource['spec']['template']['spec']
 
 
-def config_value(resource, job=False, *, normalize_env=True, include_image=False):
+def config_value(resource, job=False, *, normalize_env=True, include_image=False, normalize_volumes=True):
     value = deepcopy(resource['spec'])
     if not job:
         value.pop('traffic', None)
@@ -78,6 +78,9 @@ def config_value(resource, job=False, *, normalize_env=True, include_image=False
             if name.startswith(('client.', 'run.googleapis.com/operation', 'serving.knative.dev/creator', 'run.googleapis.com/client-', 'serving.knative.dev/lastModifier')) or name == 'ci-contract':
                 metadata.pop(name)
     spec = template['spec']['template']['spec'] if job else template['spec']
+    if normalize_volumes:
+        from scripts.ci.secret_volumes import normalize_secret_volumes
+        normalize_secret_volumes(spec)
     for container in spec['containers']:
         if not include_image:
             container.pop('image', None)
@@ -90,8 +93,8 @@ def config_value(resource, job=False, *, normalize_env=True, include_image=False
     return value
 
 
-def config_hash(resource, job=False, *, normalize_env=True):
-    value = config_value(resource, job, normalize_env=normalize_env)
+def config_hash(resource, job=False, *, normalize_env=True, normalize_volumes=True):
+    value = config_value(resource, job, normalize_env=normalize_env, normalize_volumes=normalize_volumes)
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
@@ -99,7 +102,9 @@ def approved_config(resource, job, hashes):
     # Existing journals contain order-sensitive hashes. Accept those only on an
     # exact legacy match; never rewrite or infer approvals from observed drift.
     return (config_hash(resource, job) in hashes
-            or config_hash(resource, job, normalize_env=False) in hashes)
+            or config_hash(resource, job, normalize_env=False) in hashes
+            or config_hash(resource, job, normalize_volumes=False) in hashes
+            or config_hash(resource, job, normalize_env=False, normalize_volumes=False) in hashes)
 
 
 def traffic(resource):
