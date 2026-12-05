@@ -129,6 +129,75 @@ def preparation_hash(resource):
     return config_hash(resource, True)
 
 
+def runtime_config_path(resource, job=True):
+    if job:
+        return '/etc/hermes/runtime.json'
+    env = {e['name']: e for e in task(resource)['containers'][0].get('env', [])}
+    path = env.get('AGUI_BOTS_CONFIG', {}).get('value', '/etc/hermes/runtime.json')
+    require(isinstance(path, str) and path.startswith('/'), 'Runtime Config file path must be absolute')
+    return path
+
+
+def runtime_volume(resource, job=True):
+    """Find the file through its mount, ignoring unattached Secret volumes."""
+    spec = task(resource, job)
+    matches = []
+    for mount in spec['containers'][0].get('volumeMounts', []):
+        for volume in spec.get('volumes', []):
+            if volume['name'] != mount['name']:
+                continue
+            for item in volume.get('secret', {}).get('items', []):
+                if mount['mountPath'].rstrip('/') + '/' + item['path'] == runtime_config_path(resource, job):
+                    matches.append((volume['secret'], item))
+    require(len(matches) == 1, 'Runtime Config requires one unambiguous mounted Secret source')
+    return matches[0]
+
+
+def runtime_delta(resource, ref, job=True):
+    expected = deepcopy(resource)
+    secret, item = runtime_volume(expected, job)
+    require(secret['secretName'] == ref['name'], 'Runtime Config Secret source mismatch')
+    require(re.fullmatch(r'[1-9][0-9]*', str(ref['version'])), 'Pinned Runtime Config version required')
+    item['key'] = str(ref['version'])
+    return expected
+
+
+def select_runtime_config(r):
+    secret, item = runtime_volume(r.old[r.database_job])
+    ref = r.result.get('runtime_config')
+    if ref is None:
+        recovering = getattr(r, 'recovering', False) is True
+        require(not recovering or r.intent['operation'] == '46551794400',
+                'Legacy Recovery requires explicit Runtime Config version authorization')
+        requested = '8' if recovering else 'latest'
+        if recovering:
+            require(str(item['key']) == '1', 'Authorized Runtime Config correction requires version 1')
+        version = gcloud('secrets', 'versions', 'describe', requested, '--secret=' + secret['secretName'])
+        prefix = '/secrets/' + secret['secretName'] + '/versions/'
+        name = version.get('name', '')
+        require(version.get('state') == 'ENABLED' and prefix in name, 'Runtime Config version unavailable')
+        number = name.split(prefix)[-1]
+        require(re.fullmatch(r'[1-9][0-9]*', number) and (not recovering or number == '8'),
+                'Runtime Config numeric version mismatch')
+        ref = {'name': secret['secretName'], 'version': number}
+        r.result['runtime_config'] = ref
+        if recovering:
+            r.result['runtime_config_correction'] = {'operation': '46551794400', 'oldVersion': '1', 'newVersion': '8',
+                'reason': 'Explicitly authorized schema-compatible Runtime Config correction'}
+        r.save()
+    require(isinstance(ref, dict) and set(ref) == {'name', 'version'}, 'Invalid Runtime Config Journal pin')
+    runtime_delta(r.old[r.database_job], ref)
+    return ref
+
+
+def sync_runtime_config(r):
+    ref = select_runtime_config(r)
+    Generation(r).update_preparation(['--update-secrets=/etc/hermes/runtime.json=' + ref['name'] + ':' + ref['version']])
+    if r.recovering:
+        # The successor was derived from an authenticated baseline and CAS saved.
+        r.recovery_record = deepcopy(r.result)
+
+
 def preparation_delta(resource, options):
     config_value(resource, True)
     expected = deepcopy(resource)
@@ -139,7 +208,11 @@ def preparation_delta(resource, options):
             for item in option.split('=', 1)[1].split(','):
                 key, ref = item.split('=', 1)
                 secret, version = ref.split(':')
-                env[key] = {'name': key, 'valueFrom': {'secretKeyRef': {'name': secret, 'key': version}}}
+                if key == '/etc/hermes/runtime.json':
+                    expected = runtime_delta(expected, {'name': secret, 'version': version})
+                    container = task(expected, True)['containers'][0]
+                else:
+                    env[key] = {'name': key, 'valueFrom': {'secretKeyRef': {'name': secret, 'key': version}}}
         elif option.startswith('--remove-secrets='):
             for key in option.split('=', 1)[1].split(','):
                 env.pop(key, None)
@@ -438,6 +511,8 @@ class Generation:
         for digest in (config_hash(expected, True, normalize_env=False), expected_hash):
             if digest not in hashes:
                 hashes.append(digest)
+        r.result['preparation_update_intent'] = {
+            'expected_hash': manifest_digest(config_value(expected, True, include_image=True))}
         r.save()  # CAS before the ambiguous mutation.
         r.cloud.call('jobs', 'update', r.database_job, *options)
         current = r.cloud.call('jobs', 'describe', r.database_job)

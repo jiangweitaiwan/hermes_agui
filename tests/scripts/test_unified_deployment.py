@@ -7,7 +7,10 @@ import pytest
 from scripts.ci.deployment_config import parse, load, effective, verify_templates, ROLES
 from scripts.ci.deployment_state import DeploymentState
 from scripts.ci.clean_bootstrap import manifest_digest
-from scripts.ci.llm_rollout import Blocked
+from scripts.ci.llm_rollout import Blocked, task, config_value
+from scripts.ci.generation_credentials import (
+    Generation, preparation_delta, preparation_hash, runtime_volume, select_runtime_config,
+)
 from scripts.ci.event_queues import QueueControl
 
 
@@ -303,3 +306,113 @@ def test_duplicate_environment_names_block_before_mutation(preparation):
     with pytest.raises(Blocked, match='Duplicate environment'):
         g.update_preparation(['--update-secrets=AGUI_OLD_A_URL=old-secret:3'])
     r.cloud.call.assert_not_called()
+
+
+
+def runtime_config_resource():
+    return {'spec': {'template': {'spec': {'template': {'spec': {
+        'serviceAccountName': 'preparer',
+        'containers': [{'image': 'verified', 'env': [], 'volumeMounts': [
+            {'name': 'active', 'mountPath': '/etc/hermes'}]}],
+        'volumes': [
+            {'name': 'orphan', 'secret': {'secretName': 'runtime-config', 'items': [{'key': '1', 'path': 'runtime.json'}]}},
+            {'name': 'active', 'secret': {'secretName': 'runtime-config', 'items': [{'key': '1', 'path': 'runtime.json'}]}}]
+    }}}}}}
+
+
+def runtime_config_rollout():
+    c = config()
+    name = c['preparation']['databaseJob']
+    return Mock(deployment_config=c, intent={'operation': '46551794400'},
+                database_job=name, old={name: runtime_config_resource()}, result={}, recovering=True)
+
+
+@pytest.mark.parametrize('drift', [False, True])
+def test_version_successor_is_saved_before_update_and_full_readback_blocks_drift(drift):
+    r = runtime_config_rollout()
+    before = deepcopy(r.old[r.database_job])
+    options = ['--update-secrets=/etc/hermes/runtime.json=runtime-config:8']
+    expected = preparation_delta(before, options)
+    assert runtime_volume(expected)[1]['key'] == '8'
+    assert task(expected, True)['volumes'][0] == task(before, True)['volumes'][0]
+    current = deepcopy(expected)
+    if drift:
+        task(current, True)['serviceAccountName'] = 'unexpected'
+    def call(kind, action, name, *args):
+        if action == 'update':
+            assert preparation_hash(expected) in r.result['approved_template_hashes'][name]
+            assert r.result['preparation_update_intent']['expected_hash'] == manifest_digest(
+                config_value(expected, True, include_image=True))
+            r.save.assert_called()
+        return current
+    r.cloud.call.side_effect = call
+    if drift:
+        with pytest.raises(Blocked, match='read-back mismatch'):
+            Generation(r).update_preparation(options)
+    else:
+        Generation(r).update_preparation(options)
+        assert preparation_hash(r.old[r.database_job]) == preparation_hash(expected)
+        assert preparation_delta(current, options) == current
+    assert before == runtime_config_resource()
+
+
+def test_recovery_pin_survives_latest_change_without_credential_mutations(monkeypatch):
+    r = runtime_config_rollout()
+    cloud = Mock(return_value={'state': 'ENABLED', 'name': 'projects/p/secrets/runtime-config/versions/8'})
+    monkeypatch.setattr('scripts.ci.generation_credentials.gcloud', cloud)
+    assert select_runtime_config(r) == {'name': 'runtime-config', 'version': '8'}
+    cloud.assert_called_once_with('secrets', 'versions', 'describe', '8', '--secret=runtime-config')
+    cloud.reset_mock(side_effect=True)
+    cloud.side_effect = AssertionError('must reuse journal pin')
+    assert select_runtime_config(r)['version'] == '8'
+    r.execute.assert_not_called()
+
+
+def test_new_deployment_resolves_latest_once(monkeypatch):
+    r = runtime_config_rollout(); r.recovering = False
+    cloud = Mock(return_value={'state': 'ENABLED', 'name': 'projects/p/secrets/runtime-config/versions/9'})
+    monkeypatch.setattr('scripts.ci.generation_credentials.gcloud', cloud)
+    assert select_runtime_config(r)['version'] == '9'
+    assert cloud.call_args.args[3] == 'latest'
+    cloud.reset_mock()
+    assert select_runtime_config(r)['version'] == '9'
+    cloud.assert_not_called()
+
+
+@pytest.mark.parametrize('path', ['/etc/hermes/runtime.json', '/app/config/runtime.json'])
+def test_runtime_candidate_uses_journal_pin_and_preserves_mount_and_identity(path):
+    from scripts.ci.generation_credentials import runtime_delta
+    service = {'spec': {'template': {'spec': deepcopy(task(runtime_config_resource(), True))}}}
+    task(service)['containers'][0]['env'] = [{'name': 'AGUI_BOTS_CONFIG', 'value': path}]
+    task(service)['containers'][0]['volumeMounts'][0]['mountPath'] = path.rsplit('/', 1)[0]
+    before = deepcopy(service)
+    expected = runtime_delta(service, {'name': 'runtime-config', 'version': '8'}, False)
+    assert runtime_volume(expected, False)[1]['key'] == '8'
+    runtime_volume(before, False)[1]['key'] = '8'
+    assert expected == before
+
+
+def test_runtime_volume_rejects_orphan_only_and_ambiguous_mounts():
+    value = runtime_config_resource()
+    task(value, True)['containers'][0]['volumeMounts'] = []
+    with pytest.raises(Blocked, match='unambiguous'):
+        runtime_volume(value)
+    task(value, True)['containers'][0]['volumeMounts'] = [
+        {'name': 'active', 'mountPath': '/etc/hermes'},
+        {'name': 'orphan', 'mountPath': '/etc/hermes'}]
+    with pytest.raises(Blocked, match='unambiguous'):
+        runtime_volume(value)
+
+
+def test_interrupted_runtime_update_only_approves_derived_successor():
+    from scripts.ci.llm_rollout import approved_config
+    r = runtime_config_rollout()
+    options = ['--update-secrets=/etc/hermes/runtime.json=runtime-config:8']
+    expected = preparation_delta(r.old[r.database_job], options)
+    r.cloud.call.side_effect = Blocked('ambiguous update result')
+    with pytest.raises(Blocked, match='ambiguous'):
+        Generation(r).update_preparation(options)
+    approved = r.result['approved_template_hashes'][r.database_job]
+    assert approved_config(expected, True, approved)
+    task(expected, True)['timeoutSeconds'] = 999
+    assert not approved_config(expected, True, approved)

@@ -137,14 +137,18 @@ class CleanRollout(DatabaseRollout):
                 replacements.append(key + '=' + binding['name'] + ':' + str(binding['version']))
             spec['serviceAccountName'] = account
             spec['containers'][0]['env'] = list(env.values())
+            if name in {'hermes-runtime', 'hermes-worker'} and self.result.get('runtime_config'):
+                from scripts.ci.generation_credentials import runtime_delta, runtime_config_path
+                ref = self.result['runtime_config']
+                expected = runtime_delta(expected, ref, False)
+                replacements.append(runtime_config_path(expected, False) + '=' + ref['name'] + ':' + ref['version'])
             self.clean_expected[name] = expected
             self.service_options[name] = ['--service-account=' + account, '--update-secrets=' + ','.join(replacements)]
         if self.recovering:
             for name, resource in self.old.items():
                 require(approved_config(resource, name not in SERVICES, self.recovery_record['approved_template_hashes'][name]), 'Recovery template drift: ' + name)
-        else:
-            for name, resource in self.old.items():
-                self.result.setdefault('approved_template_hashes', {}).setdefault(name, [config_hash(resource, name not in SERVICES)]).append(config_hash(self.clean_expected.get(name, resource), name not in SERVICES))
+        for name, resource in self.old.items():
+            self.result.setdefault('approved_template_hashes', {}).setdefault(name, [config_hash(resource, name not in SERVICES)]).append(config_hash(self.clean_expected.get(name, resource), name not in SERVICES))
         prep_env = task(self.old[self.database_job], True)['containers'][0].get('env', [])
         self.credential_envs = {prefix: sorted(e['name'] for e in prep_env if e['name'].startswith(prefix)) for prefix in ('AGUI_CLEAN_', 'AGUI_OLD_')}
         if self.recovering and self.result.get('old_credential_version_corrections'):
@@ -401,6 +405,8 @@ class CleanRollout(DatabaseRollout):
             self.idle_jobs([*JOBS, self.database_job, self.host_job])
             if unified:
                 self.generation.prepare()
+                from scripts.ci.generation_credentials import sync_runtime_config
+                sync_runtime_config(self)
                 self.bindings()
                 self.database('reset-preflight')
             self.database('isolate')
