@@ -669,6 +669,10 @@ def legacy_preparation_witness(resource, inventory, approved):
     entrypoint, owners and identity. No observed hash is trusted by itself.
     """
     from itertools import permutations
+    for normalize_env in (True, False):
+        digest = config_hash(resource, True, normalize_env=normalize_env, normalize_volumes=False)
+        if digest in approved:
+            return digest
     candidate = deepcopy(resource)
     container = task(candidate, True)['containers'][0]
     env = {e['name']: e for e in container.get('env', [])}
@@ -679,7 +683,7 @@ def legacy_preparation_witness(resource, inventory, approved):
     def match(entries, tail):
         for prefix in permutations(entries):
             container['env'] = list(prefix) + tail
-            digest = config_hash(candidate, True, normalize_env=False)
+            digest = config_hash(candidate, True, normalize_env=False, normalize_volumes=False)
             if digest in approved:
                 return digest
         return None
@@ -745,9 +749,18 @@ def recover_preparation(rollout, resource):
     for key, ref in prep['ownerSecrets'].items():
         require(env.get(key, {}).get('valueFrom', {}).get('secretKeyRef') == {'name': ref['name'], 'key': str(ref['version'])},
                 'Preparation recovery: Owner Secret mismatch')
+    pin = r.recovery_record.get('runtime_config')
+    if pin is not None:
+        require(pin == r.result.get('runtime_config'), 'Preparation recovery: Runtime Config pin mismatch')
+        require(not preparation_resource_differences(runtime_delta(resource, pin), resource),
+                'Preparation recovery: mounted Runtime Config pin mismatch')
     approved = r.recovery_record.get('approved_template_hashes', {}).get(r.database_job, [])
     digest = preparation_hash(resource)
     witness = digest if digest in approved else legacy_preparation_witness(resource, inventory, approved)
+    if not witness and pin is not None:
+        from scripts.ci.secret_volumes import legacy_volume_witness
+        witness = legacy_volume_witness(resource, approved,
+            lambda candidate, hashes: legacy_preparation_witness(candidate, inventory, hashes))
     require(witness, 'Preparation recovery: no trusted historical template/hash witness; restore an authenticated original template or supply independently verified historical evidence; observed hash=' + digest)
     # save() uses the existing operation Journal generation precondition. Update
     # the in-memory recovery record only AFTER CAS succeeds, for bindings().

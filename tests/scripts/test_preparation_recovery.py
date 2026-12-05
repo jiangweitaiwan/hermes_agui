@@ -142,9 +142,16 @@ def test_completed_reset_not_reexecuted(monkeypatch):
     r.execute.assert_not_called()
 
 
-def test_unified_preflight_recovers_before_generation_preparation(monkeypatch):
+@pytest.mark.parametrize('volume_rewrite', [False, True])
+def test_unified_preflight_recovers_before_generation_preparation(monkeypatch, volume_rewrite):
     from scripts.ci.unified_rollout import preflight
     r, _, mounted = fixture(monkeypatch)
+    if volume_rewrite:
+        volume_job(mounted)
+        for record in (r.result, r.recovery_record):
+            record['runtime_config'] = {'name': 'runtime-config', 'version': '8'}
+            record['approved_template_hashes'][r.database_job] = [config_hash(mounted, True, normalize_volumes=False)]
+        mounted = cloud_volume_rewrite(mounted)
     r.old[r.database_job] = mounted
     r.manifest['commit'] = r.intent['source']
     state = r.deployment_state
@@ -182,3 +189,116 @@ def test_journal_cas_failure_does_not_authorize_in_memory_record(monkeypatch):
     r.save.side_effect = Blocked('Journal write rejected (412)')
     with pytest.raises(Blocked, match='412'): recover_preparation(r, mounted)
     assert r.recovery_record == prior
+
+
+def volume_job(resource):
+    spec = task(resource, True)
+    spec['volumes'] = [{'name': 'runtime-config-zej-duq', 'secret': {
+        'secretName': 'runtime-config', 'items': [{'key': '8', 'path': 'runtime.json', 'mode': 420}]}}]
+    spec['containers'][0]['volumeMounts'] = [{'name': 'runtime-config-zej-duq', 'mountPath': '/etc/hermes', 'readOnly': True}]
+    return resource
+
+
+def cloud_volume_rewrite(resource):
+    current = deepcopy(resource)
+    spec = task(current, True)
+    new = deepcopy(spec['volumes'][0]); new['name'] = 'runtime-config-dur-nox'
+    spec['volumes'][0]['secret']['items'][0]['key'] = '1'
+    spec['volumes'].append(new)
+    spec['containers'][0]['volumeMounts'][0]['name'] = new['name']
+    return current
+
+
+@pytest.mark.parametrize('job', [True, False])
+def test_secret_volume_semantics_shared(monkeypatch, job):
+    from scripts.ci.llm_rollout import config_value
+    _, _, mounted = fixture(monkeypatch)
+    expected = volume_job(mounted)
+    actual = cloud_volume_rewrite(expected)
+    if not job:
+        expected = {'spec': {'template': {'spec': deepcopy(task(expected, True))}}}
+        actual = {'spec': {'template': {'spec': deepcopy(task(actual, True))}}}
+    assert config_value(expected, job, include_image=True) == config_value(actual, job, include_image=True)
+    task(actual, job)['volumes'].reverse()
+    assert config_hash(expected, job) == config_hash(actual, job)
+    task(actual, job)['volumes'][0]['secret']['items'][0]['key'] = '9'
+    assert config_hash(expected, job) != config_hash(actual, job)
+
+
+@pytest.mark.parametrize('change', ['secret', 'path', 'file', 'mode', 'subPath', 'readOnly', 'sidecar', 'nonsecret', 'account', 'image', 'command'])
+def test_volume_normalization_preserves_protected_fields(monkeypatch, change):
+    from scripts.ci.generation_credentials import preparation_resource_differences
+    _, _, mounted = fixture(monkeypatch)
+    expected = volume_job(mounted); actual = cloud_volume_rewrite(expected)
+    spec = task(actual, True); mount = spec['containers'][0]['volumeMounts'][0]
+    secret = spec['volumes'][1]['secret']
+    mutations = {
+        'secret': lambda: secret.update(secretName='external'),
+        'path': lambda: mount.update(mountPath='/external'),
+        'file': lambda: secret['items'][0].update(path='external.json'),
+        'mode': lambda: secret['items'][0].update(mode=256),
+        'subPath': lambda: mount.update(subPath='external'),
+        'readOnly': lambda: mount.update(readOnly=False),
+        'sidecar': lambda: spec['containers'].append({'image': 'sidecar', 'volumeMounts': [{'name': 'runtime-config-zej-duq', 'mountPath': '/old'}]}),
+        'nonsecret': lambda: spec['volumes'].append({'name': 'data', 'emptyDir': {'medium': 'Memory'}}),
+        'account': lambda: spec.update(serviceAccountName='external'),
+        'image': lambda: spec['containers'][0].update(image='external'),
+        'command': lambda: spec['containers'][0].update(command=['external']),
+    }
+    mutations[change]()
+    assert preparation_resource_differences(expected, actual)
+
+
+@pytest.mark.parametrize('change', ['missing', 'duplicate', 'ambiguous', 'mixed_source'])
+def test_invalid_volume_graph_blocks(monkeypatch, change):
+    _, _, mounted = fixture(monkeypatch); volume_job(mounted)
+    spec = task(mounted, True)
+    if change == 'missing': spec['volumes'] = []
+    elif change == 'duplicate': spec['volumes'].append(deepcopy(spec['volumes'][0]))
+    elif change == 'mixed_source': spec['volumes'][0]['emptyDir'] = {}
+    else: spec['containers'][0]['volumeMounts'].append(deepcopy(spec['containers'][0]['volumeMounts'][0]))
+    with pytest.raises(Blocked): preparation_hash(mounted)
+
+
+@pytest.mark.parametrize('drift', [None, 'command', 'pin', 'no_history'])
+def test_legacy_volume_recovery_requires_whole_hash_and_pin(monkeypatch, drift):
+    r, receipt, mounted = fixture(monkeypatch)
+    expected = volume_job(mounted)
+    for record in (r.result, r.recovery_record):
+        record['runtime_config'] = {'name': 'runtime-config', 'version': '8'}
+        record['approved_template_hashes'][r.database_job] = [config_hash(expected, True, normalize_env=False, normalize_volumes=False)]
+    current = cloud_volume_rewrite(expected)
+    if drift == 'command': task(current, True)['containers'][0]['command'] = ['external']
+    elif drift == 'pin':
+        for record in (r.result, r.recovery_record): record['runtime_config']['version'] = '9'
+    elif drift == 'no_history': task(current, True)['volumes'].pop(0)
+    if drift:
+        with pytest.raises(Blocked): recover_preparation(r, current)
+        r.save.assert_not_called()
+    else:
+        recover_preparation(r, current)
+        r.save.assert_called_once()
+        assert r.result['credential_receipt'] == receipt
+        assert r.result['runtime_config']['version'] == '8'
+        assert preparation_hash(current) in r.recovery_record['approved_template_hashes'][r.database_job]
+
+
+def test_secret_volume_readback_passes_without_cloud_cleanup(monkeypatch):
+    r, _, mounted = fixture(monkeypatch)
+    r.old[r.database_job] = volume_job(mounted)
+    r.cloud.call.return_value = cloud_volume_rewrite(mounted)
+    Generation(r).update_preparation([])
+    assert len(r.cloud.call.call_args_list) == 2
+    assert len(task(r.cloud.call.return_value, True)['volumes']) == 2
+
+
+
+def test_nonsecret_definition_and_unused_secret(monkeypatch):
+    _, _, mounted = fixture(monkeypatch)
+    spec = task(mounted, True)
+    spec['volumes'] = [{'name': 'data', 'emptyDir': {'medium': 'Memory'}}]
+    actual = deepcopy(mounted)
+    task(actual, True)['volumes'].append({'name': 'unused', 'secret': {'secretName': 'old'}})
+    assert preparation_hash(mounted) == preparation_hash(actual)
+    task(actual, True)['volumes'][0]['emptyDir']['medium'] = 'Disk'
+    assert preparation_hash(mounted) != preparation_hash(actual)
