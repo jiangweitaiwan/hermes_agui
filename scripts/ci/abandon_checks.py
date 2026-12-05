@@ -11,14 +11,31 @@ from scripts.ci.event_queues import QueueControl
 DB_BLOCKER = 'Database containment UNKNOWN or unsafe: live read-only validation failed'
 
 
+def database_error(exc, stage):
+    """Project external exceptions to bounded metadata, never their message."""
+    import re
+    diagnostic = {'stage': stage, 'reason_code': 'EXTERNAL_ERROR',
+                  'exception_type': type(exc).__name__, 'blockers': [DB_BLOCKER]}
+    status = getattr(exc, 'code', None)
+    if type(status) is int and 100 <= status <= 599:
+        diagnostic['http_status'] = status
+    sqlstate = getattr(exc, 'sqlstate', None)
+    if isinstance(sqlstate, str) and re.fullmatch(r'[0-9A-Z]{5}', sqlstate):
+        diagnostic['sqlstate'] = sqlstate
+    return diagnostic
+
+
 def database_containment(config, record):
-    from scripts.ci.abandon_database import observe
+    from scripts.ci.abandon_database import observe, STAGE, ValidationFailure
+    token = STAGE.set('database_validation')
     try:
         return observe(config, record)
-    except Exception:  # health: allow BLE001 -- cloud and driver errors may contain Owner credentials
-        # Driver, Secret and proxy errors may embed DSNs/passwords. Never return
-        # exception text, SQL, credentials or a traceback into deployment reports.
-        return {'verified': False, 'blockers': [DB_BLOCKER]}
+    except ValidationFailure as exc:
+        return {'verified': False, **exc.diagnostic}
+    except Exception as exc:  # health: allow BLE001 -- external errors may contain credentials
+        return {'verified': False, **database_error(exc, STAGE.get())}
+    finally:
+        STAGE.reset(token)
 
 
 def unfinished_updates(config):

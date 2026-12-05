@@ -24,7 +24,11 @@ OP = '46551794400'
 def test_connection_and_query_failures_are_redacted(monkeypatch, failure):
     monkeypatch.setattr(db, 'observe', Mock(side_effect=failure))
     result = checks.database_containment(config(), {})
-    assert result == {'verified': False, 'blockers': [checks.DB_BLOCKER]}
+    assert result['verified'] is False
+    assert result['blockers'] == [checks.DB_BLOCKER]
+    assert result['reason_code'] == 'EXTERNAL_ERROR'
+    assert result['exception_type'] == type(failure).__name__
+    assert result['stage'] == 'database_validation'
     assert 'secret' not in str(result) and 'payload' not in str(result)
 
 
@@ -77,7 +81,7 @@ def database(cluster, monkeypatch):
         admin.execute('CREATE DATABASE hermes')
     admin = psycopg.connect(host=socket, user='postgres', dbname='hermes', autocommit=True)
     # Roles are shared across databases; reset them after each test's database drop.
-    for name, login in [('host_owner', True), ('runtime_owner', True), ('outsider', True), ('bridge', False), ('cloudsqlagent', False)]:
+    for name, login in [('host_owner', True), ('runtime_owner', True), ('outsider', True), ('bridge', False), ('cloudsqlagent', False), ('cloudsqlimportexport', False), ('cloudsqlsuperuser', False), ('cloudsqlimpostor', False)]:
         admin.execute(f'DROP ROLE IF EXISTS {name}')
         admin.execute(f'CREATE ROLE {name} {"LOGIN" if login else "NOLOGIN"}')
     old = set(ROLES) | {r + '_clean' for r in ROLES} | {'hg_' + r[7:] + '_' + OP for r in ROLES}
@@ -126,6 +130,11 @@ def test_fully_isolated_live_database_passes(database):
     'GRANT hermes_host TO bridge; GRANT bridge TO outsider',
     'GRANT host_owner TO bridge; GRANT bridge TO outsider',
     'ALTER ROLE outsider SUPERUSER',
+    'ALTER ROLE outsider CREATEROLE CREATEDB',
+    'ALTER ROLE cloudsqlimpostor LOGIN CREATEROLE CREATEDB',
+    'ALTER ROLE cloudsqlagent LOGIN CREATEROLE CREATEDB; GRANT cloudsqlagent TO bridge; GRANT bridge TO outsider',
+    'ALTER ROLE cloudsqlagent LOGIN CREATEROLE CREATEDB BYPASSRLS',
+    'GRANT INSERT ON hermes_agui_host.items TO PUBLIC',
     'CREATE TABLE hermes_agui_host_migrations.clean_reset(singleton boolean)',
     "CREATE TABLE hermes_agui_host.deployment_epoch(singleton boolean,epoch uuid,operation text); INSERT INTO hermes_agui_host.deployment_epoch VALUES(true,NULL,'bad')",
     'REVOKE pg_read_all_stats FROM runtime_owner',
@@ -171,6 +180,7 @@ def test_read_only_connection_rejects_accidental_mutation(database, monkeypatch)
 
 def test_apply_rechecks_live_database_after_successful_dry_run(database, abandon_setup, monkeypatch):
     _, record, admin, _ = database
+    native_cloudsql_roles(admin)
     c, store = abandon_setup
     store.objects[OBJECT]['old_credential_inventory'] = record['old_credential_inventory']
     monkeypatch.setattr(checks, 'database_containment', REAL_DATABASE_CONTAINMENT)
@@ -184,6 +194,7 @@ def test_apply_rechecks_live_database_after_successful_dry_run(database, abandon
 
 def test_handoff_rechecks_live_database_after_abandon(database, abandon_setup, monkeypatch):
     _, record, admin, _ = database
+    native_cloudsql_roles(admin)
     c, store = abandon_setup
     store.objects[OBJECT]['old_credential_inventory'] = record['old_credential_inventory']
     monkeypatch.setattr(checks, 'database_containment', REAL_DATABASE_CONTAINMENT)
@@ -198,3 +209,76 @@ def test_handoff_rechecks_live_database_after_abandon(database, abandon_setup, m
     assert rollout.maintenance_handoff
     assert 'credential_receipt' not in rollout.result
     assert store.objects[GLOBAL]['pending']['operation'] == '123'
+
+
+def native_cloudsql_roles(admin):
+    for role in ('cloudsqlagent', 'cloudsqlimportexport', 'cloudsqlsuperuser'):
+        admin.execute('ALTER ROLE ' + role + ' LOGIN NOSUPERUSER CREATEROLE CREATEDB NOBYPASSRLS NOREPLICATION')
+
+
+def test_cloudsql_native_catalog_roles_pass(database):
+    c, record, admin, _ = database
+    native_cloudsql_roles(admin)
+    assert checks.database_containment(c, record) == {'verified': True, 'blockers': []}
+
+
+def test_report_collects_independent_failures(database):
+    c, record, admin, _ = database
+    admin.execute('ALTER ROLE outsider CREATEROLE')
+    admin.execute('CREATE TABLE hermes_agui_host.clean_reset(singleton boolean)')
+    result = checks.database_containment(c, record)
+    assert result['verified'] is False
+    failures = result['failures']
+    writer = next(f for f in failures if f['reason_code'] == 'UNCONTROLLED_WRITER')
+    assert writer['stage'] == 'writer_validation'
+    assert writer['uncontrolled_writers'] == ['outsider']
+    assert any(f['reason_code'] == 'RESET_MARKER' for f in failures)
+
+
+def test_http_and_sqlstate_metadata_are_safe(monkeypatch):
+    from urllib.error import HTTPError
+    failure = HTTPError('https://secret:password@host', 403, 'token payload', {}, None)
+    monkeypatch.setattr(db, 'owner_credentials', Mock(side_effect=failure))
+    result = checks.database_containment(config(), {})
+    assert result['http_status'] == 403
+    assert result['stage'] == 'owner_secret_validation'
+    assert 'password' not in str(result) and 'payload' not in str(result)
+    failure = RuntimeError('postgresql://owner:password@host token payload')
+    failure.sqlstate = '42501'
+    monkeypatch.setattr(db, 'owner_credentials', Mock(side_effect=failure))
+    result = checks.database_containment(config(), {})
+    assert result['sqlstate'] == '42501'
+    assert 'password' not in str(result) and 'payload' not in str(result)
+
+
+def test_internal_validation_has_fixed_reason(monkeypatch):
+    monkeypatch.setattr(db, 'owner_credentials', lambda c: db.credential('invalid', c['target']))
+    result = checks.database_containment(config(), {})
+    assert result['reason_code'] == 'OWNER_CREDENTIAL_INVALID'
+    assert result['stage'] == 'owner_secret_validation'
+    assert result['blockers'] == ['Ambiguous Owner credential']
+
+
+def test_driver_failure_preserves_other_owner_diagnostics(database, monkeypatch):
+    import psycopg
+    c, record, admin, _ = database
+    admin.execute('CREATE TABLE hermes_agui_runtime.clean_reset(singleton boolean)')
+    original = db.verify
+    visited = []
+
+    def fail_first(client, config, source, owners, index, pids, failures):
+        visited.append(index)
+        if index == 0:
+            db.STAGE.set('writer_validation')
+            raise psycopg.errors.InsufficientPrivilege('password token postgresql://secret payload')
+        return original(client, config, source, owners, index, pids, failures)
+
+    monkeypatch.setattr(db, 'verify', fail_first)
+    result = checks.database_containment(c, record)
+    assert visited == [0, 1]
+    assert result['verified'] is False
+    external = next(f for f in result['failures'] if f['reason_code'] == 'EXTERNAL_ERROR')
+    assert external['sqlstate'] == '42501'
+    assert external['stage'] == 'writer_validation'
+    assert any(f['reason_code'] == 'RESET_MARKER' for f in result['failures'])
+    assert all(secret not in str(result) for secret in ('password', 'token', 'postgresql://', 'payload'))
