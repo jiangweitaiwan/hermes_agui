@@ -20,7 +20,10 @@ def preflight(rollout):
     if not config:
         return
     operation = getattr(rollout, 'intent', {}).get('operation', os.environ['GITHUB_RUN_ID'])
-    rollout.deployment_state = DeploymentState(config, operation, getattr(rollout, 'recovering', False))
+    if not getattr(rollout, 'deployment_state', None):
+        rollout.deployment_state = DeploymentState(config, operation, getattr(rollout, 'recovering', False))
+    require(getattr(rollout, 'clean', False) or not rollout.deployment_state.record.get('maintenance_handoff'),
+            'Rolling Upgrade cannot consume maintenance handoff')
     active = rollout.deployment_state.active
     if getattr(rollout, 'recovering', False):
         approved = rollout.recovery_record.get('approved_template_hashes', {})
@@ -62,6 +65,7 @@ def commit(rollout):
     else:
         roles, epoch = state.active['roles'], state.active['epoch']
     state.commit(rollout.manifest['commit'], rollout.manifest['images'], bindings, roles, epoch,
-                 mode='clean-bootstrap' if getattr(rollout, 'clean', False) else 'rolling-upgrade')
+                 mode='clean-bootstrap' if getattr(rollout, 'clean', False) else 'rolling-upgrade',
+                 retired_accounts=rollout.result.get('old_application_accounts', []))
     rollout.result['effective_bindings_hash'] = manifest_digest(bindings)
     rollout.save()

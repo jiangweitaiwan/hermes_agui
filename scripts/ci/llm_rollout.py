@@ -271,14 +271,17 @@ def main():
     from scripts.ci.database_rollout import DatabaseRollout
     from scripts.ci.clean_rollout import CleanRollout
     rollout = CleanRollout if mode == 'clean-bootstrap' else DatabaseRollout
-    state = rollout(cloud, manifest, args.report, eligible,
-                    database_job=os.environ['GCP_DATABASE_JOB'], host_job=os.environ['GCP_HOST_MIGRATION_JOB'],
-                    schedulers=json.loads(os.environ['GCP_SCHEDULER_JOBS']),
-                    queues=json.loads(os.environ['GCP_CLOUD_TASK_QUEUES']),
-                    drain_seconds=int(os.environ.get('GCP_DRAIN_SECONDS', '300')))
-    state.result.update(reuse)
-    state.deployment_config = deployment_config
-    state.run()
+    from scripts.ci.deployment_mutex import DeploymentMutex
+    operation = os.environ.get('CLEAN_RECOVERY_OPERATION') or os.environ['GITHUB_RUN_ID']
+    with DeploymentMutex(deployment_config, operation, mode):
+        state = rollout(cloud, manifest, args.report, eligible,
+                        database_job=os.environ['GCP_DATABASE_JOB'], host_job=os.environ['GCP_HOST_MIGRATION_JOB'],
+                        schedulers=json.loads(os.environ['GCP_SCHEDULER_JOBS']),
+                        queues=json.loads(os.environ['GCP_CLOUD_TASK_QUEUES']),
+                        drain_seconds=int(os.environ.get('GCP_DRAIN_SECONDS', '300')))
+        state.result.update(reuse)
+        state.deployment_config = deployment_config
+        state.run()
 
 
 if __name__ == '__main__':

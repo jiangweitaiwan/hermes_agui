@@ -184,6 +184,7 @@ def test_service_stop_uses_scaling_readback(tmp_path, monkeypatch, initial_zero,
 def test_early_unified_failure_contains_without_uninitialized_credentials(tmp_path, monkeypatch):
     cloud, rollout = setup(tmp_path, monkeypatch)
     rollout.deployment_config = {'enabled': True}
+    monkeypatch.setattr('scripts.ci.maintenance_handoff.prepare', Mock())
     rollout.unified_preflight = Mock()
     rollout.capture_resource_states = Mock()
     monkeypatch.setattr('scripts.ci.generation_credentials.Generation', Mock())

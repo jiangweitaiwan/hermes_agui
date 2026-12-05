@@ -20,6 +20,7 @@ class CleanRollout(DatabaseRollout):
         self.recovery_record = self.journal.read() if self.recovering else None
         if self.recovering:
             prior = self.recovery_record
+            require(prior.get('result') != 'ABANDONED' and not prior.get('abandonment'), 'Abandoned operation or Abandon intent cannot be recovered')
             require(prior.get('result') != 'DEPLOYED', 'Successful reset cannot be recovered or repeated')
             from scripts.ci.clean_bootstrap import recovery_artifact
             prior = recovery_artifact(prior, self.manifest, self.intent, os.environ)
@@ -155,6 +156,7 @@ class CleanRollout(DatabaseRollout):
             old_required = {(i['name'], i['version']) for i in self.result['old_credential_inventory']}
         else:
             old_required = {tuple(item) for item in self.recovery_record['old_credential_bindings']} if self.recovering else old_credentials
+            old_required.update((i['name'], str(i['version'])) for i in self.result.get('old_credential_inventory', []))
         old_mounted = {(e['valueFrom']['secretKeyRef']['name'], str(e['valueFrom']['secretKeyRef']['key'])) for e in prep_env if e['name'].startswith('AGUI_OLD_') and 'secretKeyRef' in e.get('valueFrom', {})}
         require(old_required and old_required.issubset(old_mounted), 'Preparation must validate every actual old application DSN role, including aliases')
         self.result['old_credential_bindings'] = sorted(old_required)
@@ -364,8 +366,10 @@ class CleanRollout(DatabaseRollout):
 
             self.result['stage'] = 'PREFLIGHT'
             self.preflight()
+            from scripts.ci.maintenance_handoff import prepare
+            prepare(self)
             require(self.recovering or all(not tags(self.old[n]) for n in SERVICES), 'Historical revision tags require recovery')
-            require(self.recovering or all(self.old[n].get('metadata', {}).get('annotations', {}).get('run.googleapis.com/scalingMode') != 'manual' for n in SERVICES), 'Existing manual scaling requires recovery')
+            require(self.recovering or getattr(self, 'maintenance_handoff', False) or all(self.old[n].get('metadata', {}).get('annotations', {}).get('run.googleapis.com/scalingMode') != 'manual' for n in SERVICES), 'Existing manual scaling requires recovery')
             require(len(self.schedulers) == 3, 'Exactly three Schedulers required')
             self.result['stage'] = 'INVENTORY'
             self.inventory()
@@ -383,7 +387,8 @@ class CleanRollout(DatabaseRollout):
                 self.generation = Generation(self)
                 prior_accounts = set(self.deployment_state.active.get('retired_accounts', [])) if self.deployment_state.active else set()
                 prior_accounts.update(task(self.old[n], n in JOBS)['serviceAccountName'] for n in [*SERVICES, *JOBS])
-                self.result.setdefault('old_application_accounts', sorted(prior_accounts))
+                prior_accounts.update(self.result.get('old_application_accounts', []))
+                self.result['old_application_accounts'] = sorted(prior_accounts)
                 self.phase('GENERATION_INTENT')
             else:
                 self.bindings()

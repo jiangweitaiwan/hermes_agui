@@ -30,9 +30,10 @@ class DeploymentState:
         self.record['pending'] = expected
         self.store.write(self.record)
 
-    def commit(self, release, images, bindings, roles, epoch, mode="rolling-upgrade"):
+    def commit(self, release, images, bindings, roles, epoch, mode="rolling-upgrade", retired_accounts=()):
         require(self.record['pending']['operation'] == self.operation, 'Deployment lease lost')
-        retired = set(self.active.get('retired_accounts', [])) if self.active else set()
+        retired = set(retired_accounts)
+        retired.update(self.active.get('retired_accounts', []) if self.active else [])
         if self.active:
             retired.update(b['service_account'] for b in self.active['bindings'].values())
         retired.difference_update(b['service_account'] for b in bindings.values())
@@ -42,5 +43,8 @@ class DeploymentState:
         self.active = self.record['active']
 
     def finish(self):
+        require(self.record.get('pending', {}).get('operation') == self.operation, 'Deployment lease lost')
+        require(self.active is not None, 'Cannot finish an uncommitted deployment')
+        self.record.pop('maintenance_handoff', None)
         self.record['pending'] = None
         self.store.write(self.record)
