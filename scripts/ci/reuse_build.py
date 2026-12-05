@@ -22,6 +22,7 @@ DEPLOY_FILES = {
     'unified_rollout.py',
     'legacy_host_grant.py',
     'deployment_security.py',
+    'secret_volumes.py',
 }
 
 
