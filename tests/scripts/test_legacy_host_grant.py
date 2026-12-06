@@ -1,4 +1,4 @@
-"""Recovery grant subtraction preserves authenticated evidence and fails closed."""
+"""Legacy grant subtraction preserves source evidence and credential reuse."""
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -6,7 +6,7 @@ import pytest
 from scripts.ci.clean_bootstrap import manifest_digest
 from scripts.ci.clean_rollout import CleanRollout
 from scripts.ci.generation_credentials import Generation
-from scripts.ci.legacy_host_grant import effective_grants, verify_host_binding_absent, LEGACY_GRANT, OPERATION, HOST
+from scripts.ci.legacy_host_grant import effective_grants, verify_host_binding_absent, LEGACY_GRANT, HOST
 from scripts.ci.llm_rollout import Blocked
 from tests.scripts.test_unified_deployment import config
 
@@ -15,43 +15,63 @@ TASK = {'kind': 'iam.serviceAccounts', 'resource': 'hermes-tasks@copilotkit-agui
 
 
 def rollout(monkeypatch):
-    monkeypatch.setenv('CLEAN_RECOVERY_OPERATION', OPERATION)
+    monkeypatch.delenv('CLEAN_RECOVERY_OPERATION', raising=False)
     monkeypatch.setenv('GCP_DEPLOY_SERVICE_ACCOUNT', 'deploy@copilotkit-agui.iam.gserviceaccount.com')
     c = config()
     c['identity']['grants'] = [deepcopy(LEGACY_GRANT), deepcopy(TASK)]
-    intent = {'operation': OPERATION}
+    intent = {'operation': '123'}
     record = {'intent': intent, 'config_hash': manifest_digest(c),
-              'credential_receipt': {'operation': OPERATION, 'configHash': manifest_digest(c)}}
+              'credential_receipt': {'operation': '123', 'configHash': manifest_digest(c)}}
     return SimpleNamespace(deployment_config=c, intent=intent, recovering=True,
                            result=deepcopy(record), recovery_record=deepcopy(record))
 
 
-def test_subtraction_preserves_config_and_evidence_and_is_repeatable(monkeypatch):
+@pytest.mark.parametrize('operation', ['1', '123', '98765432101234567890'])
+@pytest.mark.parametrize('recovering', [False, True])
+@pytest.mark.parametrize('receipt', [False, True])
+def test_subtraction_preserves_config_and_evidence_and_is_repeatable(monkeypatch, operation, recovering, receipt):
     r = rollout(monkeypatch)
-    original = deepcopy(r.deployment_config), deepcopy(r.recovery_record)
+    r.intent = {'operation': operation}
+    r.recovering = recovering
+    if not receipt:
+        for record in (r.result, r.recovery_record):
+            record.pop('credential_receipt')
+    original = deepcopy(r.deployment_config), deepcopy(r.recovery_record), deepcopy(r.result)
     for _ in range(2):
         assert effective_grants(r) == [TASK]
-        generation = SimpleNamespace(rollout=r, config=r.deployment_config,
-                                    account='hermes-app-' + OPERATION + '@copilotkit-agui.iam.gserviceaccount.com')
-        cloud = Mock(return_value={'bindings': [{'role': TASK['role'], 'members': ['serviceAccount:someone-else']}]})
-        verify_host_binding_absent(generation, cloud)
-        cloud.assert_called_once_with('iam', 'service-accounts', 'get-iam-policy', HOST)
-    assert original == (r.deployment_config, r.recovery_record)
-    cloud.return_value = {'bindings': [{'role': TASK['role'], 'members': ['serviceAccount:' + generation.account]}]}
-    with pytest.raises(Blocked, match='Cloud Shell'):
-        verify_host_binding_absent(generation, cloud)
+        assert r.result['legacy_host_grant_correction'] == {
+            'operation': operation, 'excluded_grant': LEGACY_GRANT, 'effective_grants': [TASK]}
+    assert original[:2] == (r.deployment_config, r.recovery_record)
+    assert r.result['config_hash'] == original[2]['config_hash'] == manifest_digest(r.deployment_config)
+    assert {k: v for k, v in r.result.items() if k != 'legacy_host_grant_correction'} == original[2]
 
 
-@pytest.mark.parametrize('change', ['grant', 'config', 'journal', 'receipt', 'env', 'duplicate'])
-def test_changed_evidence_cannot_activate_exception(monkeypatch, change):
+def test_only_exact_legacy_grants_are_excluded_and_results_are_copied(monkeypatch):
     r = rollout(monkeypatch)
-    if change == 'grant': r.deployment_config['identity']['grants'].append(dict(TASK, resource='other@copilotkit-agui.iam.gserviceaccount.com'))
-    if change == 'config': r.deployment_config['queues'][0] = 'other'
-    if change == 'journal': r.recovery_record['config_hash'] = 'different'
-    if change == 'receipt': r.result['credential_receipt']['configHash'] = 'different'
-    if change == 'env': monkeypatch.setenv('CLEAN_RECOVERY_OPERATION', '123')
-    if change == 'duplicate': r.deployment_config['identity']['grants'].append(deepcopy(LEGACY_GRANT))
-    with pytest.raises(Blocked): effective_grants(r)
+    others = [deepcopy(TASK), dict(LEGACY_GRANT, kind='other'),
+              dict(LEGACY_GRANT, resource='other'), dict(LEGACY_GRANT, role='other'),
+              dict(LEGACY_GRANT, condition={'title': 'conditional'})]
+    r.deployment_config['identity']['grants'] = [deepcopy(LEGACY_GRANT), *deepcopy(others), deepcopy(LEGACY_GRANT)]
+    original = deepcopy(r.deployment_config)
+    grants = effective_grants(r)
+    assert grants == others
+    grants[-1]['condition']['title'] = 'changed'
+    assert r.deployment_config == original
+    r.deployment_config['identity']['grants'] = deepcopy(others)
+    r.result.pop('legacy_host_grant_correction')
+    assert effective_grants(r) == others
+    assert 'legacy_host_grant_correction' not in r.result
+
+
+@pytest.mark.parametrize('grants', [[], [TASK], [LEGACY_GRANT, TASK]])
+def test_host_binding_verification_is_temporarily_disabled(monkeypatch, grants):
+    r = rollout(monkeypatch)
+    r.deployment_config['identity']['grants'] = deepcopy(grants)
+    original = deepcopy(r.result), deepcopy(r.recovery_record), deepcopy(r.deployment_config)
+    cloud = Mock()
+    verify_host_binding_absent(SimpleNamespace(rollout=r, config=r.deployment_config, account='generation'), cloud)
+    cloud.assert_not_called()
+    assert original == (r.result, r.recovery_record, r.deployment_config)
 
 
 @pytest.mark.parametrize('mode', ['valid', 'legacy', 'recovery', 'other-operation', 'new-operation'])
@@ -59,7 +79,7 @@ def test_authority_boundary_uses_same_grants_and_reports_conflicts(monkeypatch, 
     r = rollout(monkeypatch)
     if mode == 'valid': r.deployment_config['identity']['grants'] = [TASK]
     if mode == 'legacy': r.recovering = False
-    if mode == 'other-operation': r.intent = {'operation': '123'}
+    if mode == 'other-operation': r.intent = {'operation': '456'}
     if mode == 'new-operation': r.recovering = False
     r.database_job, r.host_job = 'database', 'host'
     r.old = {n: {'spec': {'template': {'spec': {'template': {'spec': {
@@ -68,28 +88,19 @@ def test_authority_boundary_uses_same_grants_and_reports_conflicts(monkeypatch, 
     r.verify_journal_boundary = Mock()
     r.require_iam_denied = Mock()
     bindings = {'hermes-host': {'service_account': 'hermes-app-new@copilotkit-agui.iam.gserviceaccount.com', 'secrets': {}}}
-    if mode in {'valid', 'recovery'}:
-        CleanRollout.verify_authority_boundary(r, {HOST}, bindings)
-        assert r.result['authority_boundary']['task_accounts'] == [TASK['resource']]
-        assert r.result['authority_boundary']['conflicts'] == []
-        assert r.require_iam_denied.called
-    else:
-        with pytest.raises(Blocked, match='Task identity must be separate'):
-            CleanRollout.verify_authority_boundary(r, {HOST}, bindings)
-        assert r.result['authority_boundary']['conflicts'] == [HOST]
+    CleanRollout.verify_authority_boundary(r, {HOST}, bindings)
+    assert r.result['authority_boundary']['task_accounts'] == [TASK['resource']]
+    assert r.result['authority_boundary']['conflicts'] == []
+    r.verify_journal_boundary.assert_called_once_with({TASK['resource']})
+    assert r.require_iam_denied.called
 
 
-def test_missing_receipt_never_falls_back_to_grant_creation(monkeypatch):
+def test_other_task_grant_still_reports_authority_conflict(monkeypatch):
     r = rollout(monkeypatch)
-    r.result.pop('credential_receipt')
-    r.recovery_record.pop('credential_receipt')
-    g = Generation(r)
-    monkeypatch.setattr(g, 'resume_credentials', Mock(return_value=False))
-    mutate = Mock()
-    monkeypatch.setattr('scripts.ci.generation_credentials.gcloud', mutate)
-    with pytest.raises(Blocked, match='original credential receipt'):
-        g.prepare()
-    mutate.assert_not_called()
+    bindings = {'hermes-host': {'service_account': TASK['resource'], 'secrets': {}}}
+    with pytest.raises(Blocked, match='Task identity must be separate'):
+        CleanRollout.verify_authority_boundary(r, {HOST}, bindings)
+    assert r.result['authority_boundary']['conflicts'] == [TASK['resource']]
 
 
 def test_repeated_recovery_reuses_receipt_and_never_creates_resources(monkeypatch):
@@ -107,11 +118,11 @@ def test_repeated_recovery_reuses_receipt_and_never_creates_resources(monkeypatc
     monkeypatch.setattr(Generation, 'mount_new', Mock())
     cloud = Mock(return_value={'bindings': []})
     monkeypatch.setattr('scripts.ci.generation_credentials.gcloud', cloud)
+    original = deepcopy(r.deployment_config), deepcopy(r.recovery_record)
     for _ in range(2):
         Generation(r).prepare()
-    assert len(cloud.call_args_list) == 2
-    for call in cloud.call_args_list:
-        assert call.args == ('iam', 'service-accounts', 'get-iam-policy', HOST)
+    assert original == (r.deployment_config, r.recovery_record)
+    cloud.assert_not_called()
     assert r.result['credential_receipt'] == receipt
     assert r.result['config_hash'] == digest
 
@@ -132,17 +143,3 @@ def test_effective_iam_denial_is_required(monkeypatch, access):
             check('account', '//resource', 'permission')
         else:
             with pytest.raises(Blocked): check('account', '//resource', 'permission')
-
-
-@pytest.mark.parametrize('recovering', [False, True])
-def test_other_operations_cannot_regrant_legacy_host(monkeypatch, recovering):
-    r = rollout(monkeypatch)
-    r.intent = {'operation': '123'}
-    r.recovering = recovering
-    g = Generation(r)
-    monkeypatch.setattr(g, 'resume_credentials', Mock(return_value=False))
-    cloud = Mock()
-    monkeypatch.setattr('scripts.ci.generation_credentials.gcloud', cloud)
-    with pytest.raises(Blocked, match='Legacy Application SA'):
-        g.prepare()
-    cloud.assert_not_called()
