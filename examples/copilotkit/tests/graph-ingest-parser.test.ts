@@ -74,3 +74,50 @@ test("parent grouping is derived with unknown child identity and time references
   const invalid={...output,narratives:[{...output.narratives[0],anchorRef:"missing"}]};
   await expect(parseSource({json:async()=>invalid},source(output.subjects[0].quote),signal())).rejects.toThrow("TEMPORAL_INVALID");
 });
+
+test("abstractor maps semantic self edges, state aliases and certainty without changing persisted contracts", async()=>{
+  const {abstractRelations}=await import("../server/graph/relation-abstractor");
+  const {RelationOutputSchema}=await import("../server/llm/schema/relations");
+  const raw=source("Bob specializes in incident response.");
+  const parsed=await parseSource({json:async()=>({...output,subjects:[{...output.subjects[0],identity:"Bob"}]})},raw,signal());
+  const matches=matchSubjects(parsed,[]);
+  const proposal={narrativeRef:"n",fromRef:"bob",toRef:"bob",relationLabel:"supports incident response",description:"Bob has expertise supporting incident response.",factKind:"association",certainty:"inferred"};
+  const compile=(extra:Record<string,unknown>={})=>abstractRelations({json:async()=>({edges:[{...proposal,...extra}]})},parsed,matches,raw,undefined,signal());
+  const {edges:[edge]}=await compile();
+  expect(edge).toMatchObject({fromSubjectId:edge.toSubjectId,relation:"related_to",relationType:"association",factKind:"event",certainty:"inferred",description:proposal.description});
+  expect(edge.stateSlotKey).toBeUndefined();
+  expect(edge.evidence[0]).toMatchObject({sourceId:raw.id,sourceVersion:1,quote:raw.content,position:0,attribution:"document_reported"});
+  expect(edge.time).toMatchObject({timePrecision:"unknown",confidence:"uncertain"});
+  const state=(await compile({factKind:"state",stateProperty:"current_version",relationLabel:"deployed_version",certainty:"disputed"})).edges[0];
+  expect(state).toMatchObject({relation:"deployed_version",relationType:"state",factKind:"state",stateSlotKey:edge.fromSubjectId+":deployed_version",certainty:"disputed",status:"disputed"});
+  const action=(await compile({factKind:"event",relationLabel:"rolled_back"})).edges[0];
+  expect(action).toMatchObject({relation:"rolled_back",relationType:"action",factKind:"event"});
+  expect(action.semanticHash).not.toBe(edge.semanticHash);
+  expect(()=>RelationOutputSchema.parse({edges:[{...proposal,relation:"related_to"}]})).toThrow();
+  await expect(compile({stateProperty:"status"})).rejects.toThrow("STATE_EVENT_CONFLICT");
+  await expect(compile({fromRef:"foreign"})).rejects.toThrow("REF_INVALID");
+  await expect(abstractRelations({json:async()=>({edges:[proposal]})},parsed,matches,
+    {...raw,provenance:{} as RawSource["provenance"],evidence:{user:"",confirmed:false,assistants:[raw.content]}},undefined,signal())).rejects.toThrow("ATTRIBUTION_UNCERTAIN");
+});
+
+test("temporal views keep inferred/disputed states and associations out of confirmed state and event anchors", async()=>{
+  const {temporalView}=await import("../server/graph/temporal-view");
+  const {resolveQueryTime}=await import("../server/graph/query-temporal-resolver");
+  const {EdgeSchema}=await import("../server/graph/v2-types");
+  const base=EdgeSchema.parse({edgeId:"known",fromSubjectId:"bob",toSubjectId:"bob",relation:"related_to",factKind:"state",stateSlotKey:"bob:status",
+    time:{timePrecision:"day",confidence:"certain",occurredFrom:"2026-11-01T00:00:00.000Z"},recordedAt:"2026-12-01T00:00:00.000Z",
+    certainty:"reported",status:"active",attribution:"document_reported",semanticHash:"a".repeat(64),description:"Bob is available.",
+    evidence:[{sourceId:source("").id,sourceVersion:1,quote:"Bob is available.",quoteHash:"b".repeat(64),position:0,attribution:"document_reported"}]});
+  for(const certainty of ["inferred","disputed"] as const){
+    const speculative={...base,edgeId:certainty,certainty,time:{...base.time,occurredFrom:"2026-11-02T00:00:00.000Z"}};
+    for(const intent of [{mode:"current" as const},{mode:"as_of" as const,at:"2026-11-03T00:00:00.000Z"}]){
+      const rows=temporalView([base,speculative],intent);
+      expect(rows.find(r=>r.edge.edgeId===certainty)).toMatchObject({view:"uncertain",changes:[]});
+      expect(rows.find(r=>r.edge.edgeId==="known")?.changes).toEqual([]);
+    }
+    expect(resolveQueryTime({kind:"after_event",confidence:"uncertain"},undefined,[speculative]).confidence).toBe("uncertain");
+  }
+  const association={...base,edgeId:"association",factKind:"event" as const,stateSlotKey:undefined,relationType:"association" as const};
+  expect(temporalView([base,association],{mode:"current"}).find(r=>r.edge.edgeId==="known")?.view).toBe("latest");
+  expect(resolveQueryTime({kind:"after_event",confidence:"uncertain"},undefined,[association]).confidence).toBe("uncertain");
+});

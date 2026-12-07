@@ -21,7 +21,7 @@ export function promptRegression(){
     const mutations:Record<string,()=>void>={none:()=>{},offset:()=>{parsed.narratives[0].position=2;},repeat:()=>{parsed.narratives[0].position=golden.source.lastIndexOf(parsed.narratives[0].quote);},
       quote:()=>{parsed.narratives[0].quote="Bob deployed v2";},claim:()=>{parsed.narratives[0].text="Bob wrote the report";},ref:()=>{parsed.narratives[0].subjectRefs.push("invented");},identity:()=>{parsed.subjects[0].identity="Bob the surgeon";},
       time:()=>{parsed.narratives[0].anchorRef="draft";},attribute:()=>{parsed.stableAttributes=[{subjectRef:"bob",kind:"background",text:"Incident response specialist",quote:"Bob specializes in incident response.",position:golden.source.length+1}];},
-      direction:()=>{proposal.fromRef="report";proposal.toRef="bob";},state:()=>{proposal.stateProperty="status";},inferred:()=>{proposal.certainty="inferred";}};
+      direction:()=>{proposal.fromRef="foreign";},state:()=>{proposal.stateProperty="status";},inferred:()=>{proposal.certainty="inferred";}};
     mutations[fixture.kind]();
     const verdict=["direction","state","inferred"].includes(fixture.kind)?validateRelation(parsed,proposal):validateParsed({content:fixture.kind==="attribute" ? `${golden.source} Bob specializes in incident response.` : golden.source} as RawSource,parsed);
     cases.push({id:fixture.id,passed:verdict.verdict===fixture.verdict});

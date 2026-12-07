@@ -14,7 +14,7 @@ test.skipIf(!url||!bucket)("REAL PG/GCS: durable review summary, original source
   const ns={principal:randomUUID(),projectId:"llm-part2-review",botId:"test",visibility:"bot_private" as const};
   try{
     await queue.ready();const id=await queue.enqueue(ns,{title:"review",content:meeting,mime:"text/plain",idempotencyKey:randomUUID()});
-    const base=fixtureModel(),llm={async json(stage:string,data:unknown,signal:AbortSignal){const output:any=await base.json(stage,data,signal);if(stage==="v2-relations")output.edges[0].description="Bob caused the outage";return output;}};
+    const base=fixtureModel(),llm={async json(stage:string,data:unknown,signal:AbortSignal){const output:any=await base.json(stage,data,signal);if(stage==="v2-parser")output.subjects[0].identity="Invented surgeon";return output;}};
     await new WikiCompiler(queue,llm,120000,"v2").processJob(ns,id);
     const job=await queue.status(ns,id);expect(job.state).toBe("pending");expect(JSON.parse(job.error!).verdict).toBe("needs_review");
     expect(await queue.graphSubjects(ns)).toEqual([]);expect((await queue.source(job)).content).toBe(meeting);

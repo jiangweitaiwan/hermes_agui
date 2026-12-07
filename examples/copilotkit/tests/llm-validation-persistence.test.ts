@@ -19,14 +19,14 @@ test("review retains source and normalized issues through retry exhaustion; neve
   const f=fixture(),logs=vi.spyOn(console,"error").mockImplementation(()=>{});
   try{
     const base=fixtureModel(),id=f.add("review");
-    const llm={async json(stage:string,data:unknown,signal:AbortSignal){const value:any=await base.json(stage,data,signal);if(stage==="v2-relations")value.edges[0].description="Bob caused an outage";return value;}};
+    const llm={async json(stage:string,data:unknown,signal:AbortSignal){const value:any=await base.json(stage,data,signal);if(stage==="v2-parser")value.subjects[0].identity="Invented surgeon";return value;}};
     const compiler=new WikiCompiler(f.queue,llm,120000,"v2");
     for(let attempt=1;attempt<=3;attempt++){
       f.store.db.prepare("UPDATE ingest_jobs SET available=0 WHERE id=?").run(id);
       await compiler.processJob(ns,id);
       const job=f.queue.status(ns,id),validation=JSON.parse(job.error!);
-      expect(validation).toMatchObject({verdict:"needs_review",stage:"v2-relations",validatorVersion:"1"});
-      expect(validation.issues.some((i:any)=>i.code==="SEMANTIC_UNCERTAIN")).toBe(true);
+      expect(validation).toMatchObject({verdict:"needs_review",stage:"v2-parser",validatorVersion:"1"});
+      expect(validation.issues.some((i:any)=>i.code==="IDENTITY_UNCERTAIN")).toBe(true);
       expect(job.state).toBe(attempt===3?"failed":"pending");
       expect(await f.queue.graphSubjects(ns)).toEqual([]);
       expect(f.queue.source(job).content).toBe(meeting);
@@ -60,18 +60,18 @@ test("persistence preflight rejects namespace/version mismatch and revoked in-fl
     expect(namespaceKey(ns)).not.toBe(namespaceKey({...ns,botId:"b"}));
   }finally{f.close();}
 });
-test("reverse cause and assistant-to-human attribution are held for review",async()=>{
+test("foreign endpoints and subjects outside narrative are rejected",async()=>{
   const f=fixture(),logs=vi.spyOn(console,"error").mockImplementation(()=>{});
   try{
     for(const mode of ["cause","actor"]){
       const id=f.add(mode),base=fixtureModel();
       // Each case owns an independent source because completed source deduplication is intentional.
       const model={async json(stage:string,data:unknown,signal:AbortSignal){const v:any=await base.json(stage,data,signal);if(stage==="v2-relations"){
-        if(mode==="cause"){const p=v.edges.find((e:any)=>e.relation==="caused_degradation");[p.fromRef,p.toRef]=[p.toRef,p.fromRef];}
-        else {const p=v.edges.find((e:any)=>e.relation==="drafted");p.fromRef="alice";}
+        if(mode==="cause"){const p=v.edges.find((e:any)=>e.relationLabel==="caused_degradation");p.fromRef="foreign";}
+        else {const p=v.edges.find((e:any)=>e.relationLabel==="drafted");p.fromRef="bob";}
       }return v;}};
       await new WikiCompiler(f.queue,model,120000,"v2").processJob(ns,id);
-      expect(JSON.parse(f.queue.status(ns,id).error!).verdict).toBe("needs_review");
+      expect(JSON.parse(f.queue.status(ns,id).error!).verdict).toBe("rejected");
       expect(await f.queue.graphSubjects(ns)).toEqual([]);
       f.queue.cancel(ns,id);
     }

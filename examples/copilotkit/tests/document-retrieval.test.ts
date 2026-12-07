@@ -18,7 +18,7 @@ const model:CompilerLLM={async json(stage,data:any){
     const raw:string=data.content,v=raw.includes("v2")?"v2":"v1",quote=raw.slice(0,-1);
     return {subjects:[{ref:"hub",name:"FeatureHub",type:"system",identity:"FeatureHub",aliases:[],quote},{ref:v,name:v,type:"value",identity:v,aliases:[],quote:v}],stableAttributes:[],narratives:[{ref:"state",text:quote,quote,subjectRefs:["hub",v],timeText:v==="v1"?"2026-11-05":"2026-11-12",eventRef:"deployment"}]};
   }
-  return {edges:[{narrativeRef:"state",fromRef:"hub",toRef:data.narratives[0].subjectRefs[1],relation:"deployed_version",description:data.narratives[0].text.slice(11),factKind:"state",stateProperty:"deployed_version",certainty:"reported"}]};
+  return {edges:[{narrativeRef:"state",fromRef:"hub",toRef:data.narratives[0].subjectRefs[1],relationLabel:"deployed_version",description:data.narratives[0].text.slice(11),factKind:"state",stateProperty:"deployed_version",certainty:"reported"}]};
 }};
 for(const postgres of [false,true]) test.skipIf(postgres&&!database)(`${postgres?"PostgreSQL":"SQLite"} document V2 publication preserves conflicting versions; direct retrieval proves private/shared/revoke ACL`,async()=>{
   const root=mkdtempSync(join(tmpdir(),"document-read-"));

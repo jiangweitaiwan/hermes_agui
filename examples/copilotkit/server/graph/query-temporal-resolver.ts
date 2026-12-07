@@ -46,7 +46,7 @@ export function resolveQueryTime(time:QueryTime, reference?:ReferenceTime, ancho
     return {...time,timezone,from:midnight(first,timezone),to:new Date(Date.parse(midnight(nextDay(last),timezone))-1).toISOString(),confidence:"certain"};
   } catch { return unknown; }
 }
-function comparable(e:FactEdge) { return e.time.confidence === "certain" && !!e.time.occurredFrom && e.certainty !== "disputed" && e.status !== "disputed"; }
+function comparable(e:FactEdge) { return e.relationType !== "association" && e.time.confidence === "certain" && !!e.time.occurredFrom && e.certainty === "reported" && e.attribution !== "assistant_unverified" && e.status !== "disputed"; }
 export function queryTemporalView(edges:FactEdge[], time:QueryTime) {
   if (time.kind === "current") return temporalView(edges,{mode:"current"});
   if (["as_of","before_event"].includes(time.kind) && time.confidence === "certain") return temporalView(edges,{mode:"as_of",at:time.to});

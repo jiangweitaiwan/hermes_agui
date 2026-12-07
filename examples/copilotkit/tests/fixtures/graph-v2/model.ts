@@ -33,7 +33,7 @@ export function fixtureModel(): CompilerLLM {
     if (stage === "v2-relations") return {edges:data.narratives.length ? [
       ["meeting","alice","search","reported_issue"],["cause","cache","search","caused_degradation"],
       ["rollback","bob","hub","rolled_back"],["report","ai","doc","drafted"],["report","doc","alice","delivered_to"],
-    ].map(([narrativeRef,fromRef,toRef,relation]) => ({narrativeRef,fromRef,toRef,relation,description:data.narratives.find((n:any)=>n.ref===narrativeRef).text,factKind:"event",certainty:"reported"})) : []};
+    ].map(([narrativeRef,fromRef,toRef,relation]) => ({narrativeRef,fromRef,toRef,relationLabel:relation,description:data.narratives.find((n:any)=>n.ref===narrativeRef).text,factKind:"event",certainty:"reported"})) : []};
     throw new Error(`Unexpected stage ${stage}`);
   }};
 }

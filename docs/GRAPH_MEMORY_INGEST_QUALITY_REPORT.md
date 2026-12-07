@@ -1,14 +1,15 @@
-# Graph Memory Ingest Quality — Step 1–3 階段性報告
+# Graph Memory Ingest Quality — Step 1–8 MVP 實作報告
 
-日期：2026-12-07（Asia/Taipei）  
-規劃：`docs/GRAPH_MEMORY_INGEST_QUALITY_PLAN.md`  
-起始程式基準：`1d9f35bd3466905971f3219296f64fe9a7c47b81`  
-已同步 main：`29fc046042c686cbf822518ddbaa3f1b577d66eb`（僅新增規劃文件）  
-交接分支：`codex/graph-memory-ingest-steps-1-3`
+日期：2026-12-07（Asia/Taipei）
+規劃：`docs/GRAPH_MEMORY_INGEST_QUALITY_PLAN.md`
+起始程式基準：`1d9f35bd3466905971f3219296f64fe9a7c47b81`
+已同步 main：`29fc046042c686cbf822518ddbaa3f1b577d66eb`（僅新增規劃文件）
+Step 1–3 交接：`codex/graph-memory-ingest-steps-1-3` / `fe58e39e075657ed87a800ae2528cdec7fae4c82`
+本次續作分支：`codex/graph-memory-ingest-steps-4-8`
 
 ## 本次完成範圍
 
-依 MVP 原則完成 Step 1（Parser Schema）、Step 2（Parser Semantic Prompt）、Step 3（Subject Matcher）。Step 4–8 尚未完成；本次只有提前處理前三步所需的測試與相容性維護。
+依 MVP 原則完成 Step 1–8。Step 1–3 延續交接 commit，本次完成 Step 4（Abstractor Schema）、Step 5（Abstractor Prompt）、Step 6（Edge Normalization）、Step 7（Validation / Compatibility）及 Step 8（Existing Test Maintenance）。以下保留前三步設計說明，並記錄此次續作與最終驗證。
 
 沒有新增 LLM Task、服務、Vector Matcher、SQL Migration 或品質評估流程。正常 ingest 仍使用 Parser、條件式 Matcher、Relation Abstractor，至多三次主要生成式呼叫。沒有存取或改寫 Production Memory。
 
@@ -59,7 +60,61 @@
 
 本次不重新分配舊 Subject ID、不合併歷史 Subject、不搬移既有 Wiki，也不建立缺少可靠 identity 的新 Subject。完全不同名稱且 quote/alias 都沒有候選線索的已知 identity，仍可能走既有新建流程；MVP 不引入全庫語義搜尋。
 
-## 修改檔案
+## Step 4：Abstractor Schema
+
+`RelationOutputSchema` 繼續由 Provider、Runtime Validation、Schema Registry 與管理介面共用；Abstractor 傳給模型的 schema 也由相同 Zod schema 透過 `outputSchema` 產生。
+
+| 欄位 | 舊 LLM output | 新 LLM output |
+| --- | --- | --- |
+| relation | 必填 Legacy Enum | 移除，由程式映射 |
+| relationType | 選填 action/state/association | 移除，由 factKind 映射 |
+| relationLabel | 選填 | 必填自由文字，保留既有 80 字限制 |
+| factKind | event/state | event/state/association |
+| narrativeRef / fromRef / toRef | 保留 | 保留 |
+| description / stateProperty / certainty | 保留 | 保留 |
+
+保留 strict object、96 edges、1000 字 description、stateProperty 命名限制及 reported/inferred/disputed。舊 output 的 relation / relationType 會被 strict contract 拒絕，不能讓舊 fixture 或自訂 prompt 默默混用。
+
+## Step 5：Abstractor Prompt
+
+直接更新 protected baseline，要求每條 Edge 具有獨立可理解的完整語義，保留 actor/action/target、原因、結果、版本、數值、否定、不確定性及 attribution，支援一般技術知識、架構關聯及 self edge。自由 relationLabel 不再被固定詞彙綁定。
+
+區分事件、可比較的實際可變狀態、長期 association，以及計畫與已完成操作。建議與計畫（包含計畫中的狀態變更）必須使用 event，不進入 state slot。這是模型的語義分類責任；現有八欄 contract 沒有額外的 planned flag，沒有新增字詞分類器或第二次 LLM 呼叫。
+
+移除 Bob 專用規則，改為通用來源支持的 actor attribution 規則。Description / relationLabel 可改寫，但不得新增無來源支持的事實；仍透過 narrativeRef 引用原文證據，禁止模型產生 source/database IDs、timestamps 或 hashes。
+
+## Step 6：Edge Normalization
+
+在既有 `relation-abstractor.ts` 使用少量 local helpers：
+
+- 明確且保守的 exact label 對照（既有英文 legacy labels 與少量中文標籤）；無明確映射使用 related_to，完整保留 relationLabel。沒有大型 ontology 或語義分類服務。
+- event → persisted event/action；state → state/state；association → event/association。association 的 persisted event 是既有 SQL contract 相容格式，不表示它是時間性事件。
+- stateProperty 的 current_version / deployment_version 映射 deployed_version；其他合法值保留。只有 state 能提供 property，程式產生 fromSubjectId:property slot。
+- Evidence、Event ID、Time、Attribution 沿用 normalized Narrative；不使用 ingest time 代替未知 event time。EventRef / AnchorRef、既有時間解析繼續使用原流程。
+- 沿用既有 digest 與 semantic hash 的欄位順序，將 normalized relation、factKind、relationType 與完整 relationLabel 帶入；不重新計算任何既有 Edge ID。
+
+## Step 7：Validation / Compatibility
+
+`validateRelation` 保留 narrativeRef / endpoint 存在性、Narrative subject membership，以及 state/property 一致性。移除 description/label literal containment、因果固定中文語序、動詞 regex、nearestActor、整句否定/不確定性攔截與 reported-only gate。certainty 原樣保存；disputed 保持 disputed status。
+
+Evidence 原文、UTF-16、source/version/hash、source revocation、namespace/ACL、publication integrity 與 assistant_unverified gate 保留。語義忠實度不能單靠字串證明，交由 protected prompt 約束；未新增 Reviewer/Judge。
+
+必要相容性修正：
+
+- Temporal current/history/as-of：只有 reported 且非 assistant_unverified、非 disputed，並具有可靠時間的資料才參與已確認時間比較。inferred/disputed 保留為 uncertain，不覆蓋確認狀態；有不確定候選時，既有 conservative view 仍可能將已確認候選一起標成 uncertain。
+- association 不進 state slot、不作 event time anchor、不進 Net events 分組，也不透過 eventId 展開其他知識。V2 與 V3 retrieval 均保留舊資料缺少 relationType 的相容性。
+- Self edge、free label、semantic description、certainty 透過既有欄位直接傳到 Retrieve/Browser。Wiki compiler、Parent/Child grouping、Query Parser 與 Storyteller prompt/schema 無需修改。
+- Embedding Template/Model/Dimension/Fingerprint、Persisted Domain Schema 與 SQL Schema 均不變，無 SQL Migration。
+
+## Step 8：既有測試維護
+
+更新 relations fixtures/mocks 的新欄位，保留既有 evidence、ACL/revoke、namespace、persistence、retry/failed lifecycle 檢查。原本依賴移除的字串語義門檻的測試，改為檢查合法的 semantic rewrite 或仍有效的 identity evidence / foreign reference / narrative membership 失敗；不再宣稱字串 heuristic 能證明 actor、方向或語義忠實度。
+
+在原有 ingest 測試檔補上兩個行為回歸案例，驗證新 mapping、self edge、unknown time、state aliases、certainty/status、assistant evidence 阻擋，以及 temporal/anchor 行為。既有 Net 測試另涵蓋 association self edge 發布與檢索，取消 event expansion 後只回傳三個 seed，而非原本包含 event siblings 的五筆。
+
+沒有建立 Semantic Evaluation Dataset、Baseline 或 A/B。
+
+## Step 1–3 修改檔案
 
 以下路徑除另註外以 `examples/copilotkit/` 為基準。
 
@@ -75,6 +130,21 @@
 | Repo 根目錄 contract / fixture | `hermes_agui/core/llm_task_contract.json`、`tests/fixtures/llm-control-golden.json` |
 | 報告 | `docs/GRAPH_MEMORY_INGEST_QUALITY_REPORT.md` |
 
+## Step 4–8 修改檔案
+
+以下除另註外以 `examples/copilotkit/` 為基準：
+
+| 類別 | 檔案 |
+| --- | --- |
+| Schema / Prompt / Validation | `server/llm/schema/relations.ts`、`server/llm/prompts/registry.ts`、`server/llm/validation/relation.ts` |
+| Normalization | `server/graph/relation-abstractor.ts` |
+| Temporal | `server/graph/temporal-view.ts`、`server/graph/query-temporal-resolver.ts` |
+| Retrieve / Net | `server/graph/v2-retrieval-store.ts`、`server/graph/structured-retriever.ts`、`server/graph/net-builder.ts` |
+| 管理介面既有 safety corpus | `server/llm/prompt-regression.ts`、`server/llm/prompts/regression-v1.json` |
+| 原有測試 / fixtures | `tests/graph-ingest-parser.test.ts`、`tests/document-retrieval.test.ts`、`tests/graph-v2.test.ts`、`tests/graph-v3-net.test.ts`、`tests/llm-validation.test.ts`、`tests/llm-validation-persistence.test.ts`、`tests/llm-validation-cloud.test.ts`、`tests/llm-review-contract.test.ts`、`tests/fixtures/graph-v2/model.ts`、`tests/fixtures/graph-v2/state-model.ts` |
+| Repo 根目錄 contract / fixture | `hermes_agui/core/llm_task_contract.json`、`tests/fixtures/llm-control-golden.json` |
+| 報告 | `docs/GRAPH_MEMORY_INGEST_QUALITY_REPORT.md` |
+
 ## Storage、Retrieve 與 LLM Management
 
 Persisted Subject/Evidence/Event/Edge/Attribute/GraphData Schema、SQL tables、Embedding Template/Model/Fingerprint 設計均未變更，無 SQL Migration。Wiki 與 Retrieve 沿用既有格式，沒有修改其語義、Query Parser 或 Storyteller。Parent/Child Wiki grouping 仍由既有 compiler 使用正規化 grouping 與 matched Subject 決定。
@@ -83,25 +153,22 @@ Registry、Provider schema projection、Runtime validation、Parser schema descr
 
 **部署須同步 Source 與 Python Host 的 code contract。** 舊 persisted managed release 會因新 baseline/schema fingerprint 不相容而被既有驗證拒絕，不能沿用舊 snapshot。依現有 fenced deployment 流程使用 `server/llm/control-cli.ts upgrade RUNTIME_CONFIG --apply` 升級 active release/draft。該流程保留 editable text；管理員須檢查並移除其中要求舊 position/grouping/timeExpression 或 literal semantic text 的自訂文字。Static mode 使用新 code baseline，不需額外選 Prompt。此 session 沒有執行任何部署或更新管理 DB。
 
-## 驗證結果
+## 最終驗證結果
 
-- `npx tsc --noEmit`：通過；`npm run build`（含 Typecheck + Vite production build）：通過，保留既有大型 bundle warning。
-- `HERMES_PYTHON=$(command -v python) npm test -- --reporter=dot`：52 個 test files，40 通過、1 失敗、11 skipped；281 個 tests，246 通過、1 失敗、34 skipped。
-- 唯一失敗為 `tests/llm-vertex-flow.test.ts` 的 native Python session → Vertex mock integration：系統 Python 缺少 `ruamel.yaml`（ModuleNotFoundError: ruamel），發生於 Graph Parser 執行前。預設 `.venv/bin/python` 也不存在；指定可用系統 Python 後，其餘跨語言 snapshot/runtime verifier 測試通過。沒有更動該測試或放寬 assertion。
-- 新增 6 個行為測試全數通過：optional/default 欄位、semantic text、UTF-16/ambiguous/overlapping quote、未知 identity 與同名衝突、semantic match ID/Wiki/alias 穩定性、foreign/duplicate/missing decisions、parent/type/anchor 完整性。
-- 將新增測試放到 main 基準 `29fc046` 的獨立檔案副本執行：6 項皆失敗，確認測試可辨識舊行為；回到實作後 6 項皆通過。沒有修改主要工作目錄來做 red check。
-- Parser / Prompt / Validation targeted run：30/30 通過；其餘既有 Graph、Wiki、ACL/revoke、temporal 與 persistence 測試包含在上述 full suite。
-- 額外嘗試 `scripts/run_tests.sh tests/hermes_agui/test_managed_llm.py` 未完成：沒有已配置且包含 pytest 的 Python test environment，runner 自動 provisioning 在唯讀預設 home 失敗。未繞過 runner 使用 bare pytest，也未修改 Python 依賴或使用者環境。下一個 Session 應以專案正式測試環境重跑 Python native / managed integration。
-- `git diff --check`：通過。PostgreSQL/Browser/live-provider 等需要外部配置的 skipped 測試未宣稱通過；本次未執行 Production 或 live LLM。
+- `npm run build`：通過，包含 `tsc --noEmit` 與 Vite production build；保留既有大型 bundle warning。
+- `HERMES_PYTHON=$(command -v python) npm test -- --reporter=dot`：52 files，40 passed / 1 failed / 11 skipped；283 tests，248 passed / 1 failed / 34 skipped。
+- 唯一失敗仍為交接報告記載的 `tests/llm-vertex-flow.test.ts`：native Python session 在 Graph Parser 執行前因缺少 `ruamel.yaml` 失敗（`ModuleNotFoundError: ruamel`）。預設 `.venv/bin/python` 不存在，改用系統 Python；沒有修改該測試或降低 assertion。
+- 最後一次 Parser/Abstractor/Validation targeted run：2 files / 28 tests 全數通過。完整 suite 也包含既有 Wiki、Browser、V2/V3 retrieval、temporal、namespace/ACL/revoke、persistence 與 TypeScript/Python managed snapshot verifier。
+- 兩個新增行為案例在 `fe58e39` 獨立 worktree 執行：2/2 失敗（舊 relation schema 拒絕新 contract；舊 temporal view 將 inferred 視為可比較），實作後 2/2 通過。
+- `scripts/run_tests.sh tests/hermes_agui/test_managed_llm.py`：未完成；正式 test environment 未配置，runner provisioning 嘗試建立唯讀預設 home 的 `.hermes` 時失敗。未使用 bare pytest，未修改 Python dependencies 或使用者環境。
+- `git diff --check`：通過。需要外部 PostgreSQL/GCS、Browser、live-provider 配置的 skipped tests 不宣稱通過；本次未做 live LLM、Production ingest、Baseline 或 A/B。
 
-## 已知限制與下一個 Session
+## 已知限制與部署後手動步驟
 
-1. Step 4–6 尚未做：`server/llm/schema/relations.ts` 與 `v2-relations` baseline/grounding 保持舊 contract。下一步先實作簡化 Abstractor output（free relationLabel、event/state/association），再做 prompt 與 persisted legacy relation/fact-kind mapping。
-2. Step 7 尚未做：`server/llm/validation/relation.ts` 仍有 description/relationLabel literal checks、動詞/方向 heuristic、certainty 限制等。Parser 已允許改寫，但整個 ingest 的關係抽取仍可能被舊 relation validation 擋下；本階段不代表端到端語義品質升級完成。
-3. Step 7 必須續查 self edge、association、state slot、inferred/disputed/planned state 的 Temporal View，以及必要的 Wiki/Retrieve/Browser 相容性；不得擴大 Query Parser/Storyteller 設計。
-4. Step 8 需依新 Abstractor contract 繼續更新原有 fixtures/mocks，重跑 Typecheck、相關測試與 Build，並重新產生跨語言 contract/golden snapshot；本次的 fingerprint 只涵蓋 Step 1–3。
-5. Quote 必須唯一定位，重複 quote 會 review。沒有新增訊息定位架構或多段 evidence schema。完整連續 quote 上限仍為 1000 字元，未加入 chunking。
-6. Missing identity 採保守 unresolved；名稱只有 alias 線索時仍依賴 LLM。Semantic identity 判斷與 semantic text 忠實度沒有 deterministic 字串證明，也沒有二次 LLM 驗證。
-7. 本次沒有執行真人模型語義品質評分、Baseline、A/B 或 Production re-ingest，符合規劃 non-goals。
-
-下一個 Session 應 checkout 交接分支，先閱讀本報告與原計畫第 12–18 節及 Step 4–8；保留已完成 Parser/Matcher contract，再從 Abstractor Schema 開始。不要把本階段判定為整份計畫已完成。
+1. Semantic text、relation direction、actor attribution 與 planned/event/state 分類依靠模型遵循 protected prompt；確定性 validation 只證明結構與來源完整性，無法證明每個語義判斷都正確。沒有新增 LLM Reviewer 或品質評估。
+2. 不會把既有 production memory 中已錯誤分類的 planned state 自動改寫。新資料由 prompt 將計畫分類為 event，保留原文證據。
+3. 自由描述或 label 的不同表述仍可能產生不同 semantic hash；未新增 semantic dedup。Legacy mapping 僅涵蓋少量明確標籤，其他使用 related_to，完整 label 保留。
+4. Quote 仍須唯一定位；重複/重疊 quote 會 review。Missing identity 仍採保守 unresolved，沒有向量 Subject Matcher 或多段 evidence 架構。
+5. 不新增 SQL Migration、不重建既有 embeddings、不重新抽取 Production Source；舊資料與新資料可共存。未知時間不補 ingest timestamp。
+6. 部署時同步 TypeScript Source、Python Host 的 code contract 與新 managed release。依既有 fenced 流程執行 `server/llm/control-cli.ts upgrade RUNTIME_CONFIG --apply`；此 session 未執行部署或管理 DB 更新。
+7. Upgrade 保留 editable text，管理員須移除要求舊 relation/relationType、literal description/label，以及先前 parser position/grouping/timeExpression 的自訂指令。舊 snapshot 會被既有 fingerprint 檢查拒絕。Static mode 直接使用新版 baseline；維持原 Task IDs、provider/model assignment 與既有版本管理機制。
