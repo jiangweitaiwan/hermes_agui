@@ -18,14 +18,20 @@ const configPath = join(root, 'scope.json');
 writeFileSync(configPath, JSON.stringify({ namespace: { principal: 'owner', projectId: 'project', botId: 'a', visibility: 'bot_private' } }));
 writeFileSync('node_modules/.cache/graph-fixture.json', JSON.stringify({ root: store.root, configPath }));
 const provider = new WikiGraphProvider(store);
+const documentFailures = new Map<string,number>();
 const finding = "Research finding: PostgreSQL write ahead logging provides durable database recovery after a crash.";
 const app = createApplication(Object.fromEntries(['a', 'b', 'c'].map(id => [id, {
   agentUrl: `http://127.0.0.1:8765/bots/${id}/agent`, token: `browser-test-${id}`,
   memory: { key: "fixture-key", principal: "owner", projectId: "project" },
 }])), {
   graph: { provider, authorize: () => true },
-  evolution: { provider, pollMs: 1000, compiler: { async json(stage) {
-    if (stage === 'analysis') return { claims: [{ text: finding, quote: finding, certainty: 'fact', conflict: false }] };
+  evolution: { provider, pollMs: 1000, compiler: { async json(stage,data:any) {
+    if (stage === "analysis" && data.text.includes("FAIL_DOCUMENT")) {
+      const count=documentFailures.get(data.text) ?? 0; documentFailures.set(data.text,count+1);
+      if(count<3) throw new Error("Fixture compiler unavailable");
+    }
+    const text = stage === "analysis" ? (data.text.includes(finding) ? finding : data.text) : finding;
+    if (stage === 'analysis') return { claims: [{ text, quote: text, certainty: 'fact', conflict: false }] };
     if (stage === 'generation') return { pages: [{ id: 'learned', title: 'Learned Alpha', type: 'finding', tags: [], related: ['same'], claims: [0] }] };
     return { claims: [0], conflict: false };
   } } },

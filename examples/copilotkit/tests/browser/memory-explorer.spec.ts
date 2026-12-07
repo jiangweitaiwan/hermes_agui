@@ -67,7 +67,7 @@ test('native run publishes durable compiled knowledge to the real explorer', asy
   await expect(page.getByRole('article', { name: 'Wiki Viewer' })).toContainText('A private');
   await page.getByRole('list', { name: 'Wiki pages', exact: true }).getByRole('button', { name: /Learned Alpha/ }).click();
   await page.getByRole('button', { name: 'Load neighbors', exact: true }).click();
-  await expect(page.getByRole('region', { name: 'Knowledge graph' })).toContainText('edges');
+  await expect(page.getByRole('region', { name: 'Knowledge graph' })).toContainText('links');
   await page.screenshot({ path: 'test-results/memory-explorer.png', fullPage: true });
   const fixture = JSON.parse(readFileSync('node_modules/.cache/graph-fixture.json', 'utf8'));
   const db = new DatabaseSync(`${fixture.root}/wiki.sqlite`);
@@ -92,7 +92,8 @@ test('UI clears delayed private responses, pages live windows and handles unavai
       const title = url.searchParams.has('cursor') ? 'Second' : url.searchParams.get('scope') === 'project_shared' ? 'Shared' : 'Private';
       if (delayed && title === 'Private' && url.pathname.endsWith('/network')) await new Promise<void>(resolve => { release = resolve; });
       await route.fulfill({ json: { nodes: [summary(title)], pages: [summary(title)], partial: false, edges: [], nextCursor: title === 'Private' ? 'next' : null, truncated: title === 'Private' } }).catch(() => undefined);
-    } else if (url.pathname.endsWith('/stats')) await route.fulfill({ json: { pages: 1, edges: 0, private: 1, shared: 0, partial: false } });
+    } else if (url.pathname.endsWith('/facts')) await route.fulfill({ json: { subjects: [], edges: [], nextCursor: null, partial: false } });
+    else if (url.pathname.endsWith('/stats')) await route.fulfill({ json: { pages: 1, edges: 0, private: 1, shared: 0, partial: false } });
     else await route.fulfill({ status: 503, json: { status: 'unavailable' } });
   });
   await page.goto('/'); await page.getByRole('button', { name: 'Graph Memory', exact: true }).click();

@@ -1,0 +1,9 @@
+.document-manager form { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; margin-bottom: 1rem; }
+.document-manager form label { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.document-manager form p { flex-basis: 100%; margin: 0; }
+.document-manager input[type="file"] { max-width: 100%; }
+.documents-table { max-width: 100%; overflow-x: auto; }
+.documents-table table { border-collapse: collapse; width: 100%; min-width: 42rem; }
+.documents-table th, .documents-table td { padding: .6rem; text-align: left; border-bottom: 1px solid #becdc5; }
+.documents-table td:first-child { overflow-wrap: anywhere; }
+.documents-table button { margin: .15rem; }

@@ -1,5 +1,5 @@
 /** Bound bytes while reading, including chunked requests without Content-Length. */
-export async function boundedText(request: Request, limit: number) {
+export async function boundedText(request: Request, limit: number, strictUtf8 = false) {
   if (Number(request.headers.get("content-length") ?? 0) > limit) return undefined;
   const reader = request.body?.getReader();
   if (!reader) return "";
@@ -14,5 +14,5 @@ export async function boundedText(request: Request, limit: number) {
       chunks.push(value);
     }
   } finally { reader.releaseLock(); }
-  return Buffer.concat(chunks).toString("utf8");
+  return new TextDecoder("utf-8", { fatal: strictUtf8 }).decode(Buffer.concat(chunks));
 }

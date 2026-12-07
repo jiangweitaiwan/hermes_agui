@@ -43,14 +43,17 @@ export class PostgresSourceStore implements SourceStore {
   }
 
   /** Object upload precedes this short transaction. The caller may enqueue a job on the same client. */
-  async publish(client: PoolClient, namespace: Namespace, input: SourceInput, object: GraphObject, origin?: SourceOrigin) {
+  async publish(client: PoolClient, namespace: Namespace, input: SourceInput, object: GraphObject, origin?: SourceOrigin, documentOnly = false) {
     const ns = namespaceKey(namespace);
+    if (documentOnly) await this.wiki.authorizePublication?.(client, namespace, [namespace.botId]);
     const duplicate = !input.sourceId && !origin ? await client.query<{ id: string }>(`SELECT s.id FROM ${schema}.graph_sources s
-      WHERE ns=$1 AND hash=$2 AND title=$3 AND NOT deleted AND NOT EXISTS (
-        SELECT 1 FROM ${schema}.graph_session_origins o WHERE o.ns=s.ns AND o.source=s.id) ORDER BY id LIMIT 1`, [ns, object.hash, input.title]) : undefined;
+      WHERE ns=$1 AND hash=$2 AND title=$3 AND bot=$4 AND NOT deleted AND NOT EXISTS (
+        SELECT 1 FROM hermes_agui_runtime.graph_sources v WHERE v.ns=s.ns AND v.id=s.id AND v.bot<>$4) AND NOT EXISTS (
+        SELECT 1 FROM ${schema}.graph_session_origins o WHERE o.ns=s.ns AND o.source=s.id) ORDER BY id LIMIT 1`, [ns, object.hash, input.title, namespace.botId]) : undefined;
     const id = input.sourceId ?? duplicate?.rows[0]?.id ?? randomUUID();
     const { rows } = await client.query<SourceRow>(`SELECT * FROM ${schema}.graph_sources WHERE ns=$1 AND id=$2 ORDER BY version DESC`, [ns, id]);
     if (input.sourceId) {
+      if (documentOnly) await this.assertDocumentOwner(client, namespace, id);
       if (!rows.length) throw new Error("Unknown source in namespace");
       if (namespace.visibility === "bot_private" && rows.some(row => row.bot !== namespace.botId)) throw new Error("Source outside owning scope");
       const session = await client.query(`SELECT 1 FROM ${schema}.graph_session_origins WHERE ns=$1 AND source=$2`, [ns, id]);
@@ -92,9 +95,21 @@ export class PostgresSourceStore implements SourceStore {
       ...(row.evidence ? { evidence: row.evidence } : {}) };
   }
 
-  async revoke(namespace: Namespace, id: string) {
+  async assertDocumentOwner(client: PoolClient, namespace: Namespace, id: string) {
+    const ns = namespaceKey(namespace);
+    const rows = await client.query<{bot:string}>(`SELECT bot FROM ${schema}.graph_sources WHERE ns=$1 AND id=$2`, [ns,id]);
+    const session = await client.query(`SELECT 1 FROM ${schema}.graph_session_origins WHERE ns=$1 AND source=$2`, [ns,id]);
+    if (session.rowCount) throw new Error("Session completion is immutable");
+    if (!rows.rows.length || rows.rows.some(row => row.bot !== namespace.botId)) throw new Error("Source outside owning scope");
+    await this.wiki.authorizePublication?.(client, namespace, [namespace.botId]);
+  }
+
+  async revoke(namespace: Namespace, id: string, documentOnly = false) {
     z.string().uuid().parse(id);
-    await this.wiki.transaction(namespace, client => this.withdraw(client, namespace, id));
+    await this.wiki.transaction(namespace, async client => {
+      if (documentOnly) await this.assertDocumentOwner(client, namespace, id);
+      await this.withdraw(client, namespace, id);
+    });
   }
 
   async revokeCopies(namespace: Namespace, id: string) {

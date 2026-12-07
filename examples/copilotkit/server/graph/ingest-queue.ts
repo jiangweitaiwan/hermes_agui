@@ -45,16 +45,17 @@ export class DocumentIngestor implements IngestStore {
   }
   graphSubjects(ns: Namespace) { return readSubjects(sqliteGraphConnection(this.store.db),namespaceKey(ns)); }
   graphAttributes(ns: Namespace, page: string) { return readAttributes(sqliteGraphConnection(this.store.db),namespaceKey(ns),page); }
-  enqueue(namespace: Namespace, value: unknown, origin?: { provenance: Provenance; classification: string; knowledgeHash?: string; referenceTime?: RawSource["referenceTime"]; evidence?: RawSource["evidence"] }): string {
+  enqueue(namespace: Namespace, value: unknown, origin?: { provenance: Provenance; classification: string; knowledgeHash?: string; referenceTime?: RawSource["referenceTime"]; evidence?: RawSource["evidence"] }, documentOnly = false): string {
     if (origin) SessionSourceSchema.parse(origin.provenance);
     const ns = namespaceKey(NamespaceSchema.parse(namespace));
     const input = UploadSchema.parse(value);
+    const requestKey = origin ? input.idempotencyKey : `document:${namespace.botId}:${input.idempotencyKey}`;
     if (Buffer.byteLength(input.content) > 1048576 || input.content.includes("\0")) throw new Error("Invalid document size/text");
     const hash = digest(input.content);
     const fingerprint = digest(JSON.stringify([input.sourceId ?? null, hash, input.title, input.mime, origin ? {...origin,referenceTime:undefined} : null]));
     return this.store.transaction(() => {
       this.store.db.prepare("INSERT OR IGNORE INTO namespaces VALUES (?,?)").run(ns,JSON.stringify(namespace));
-      const prior = this.store.db.prepare("SELECT * FROM ingest_keys WHERE ns=? AND key=?").get(ns, input.idempotencyKey);
+      const prior = this.store.db.prepare("SELECT * FROM ingest_keys WHERE ns=? AND key=?").get(ns, requestKey);
       if (prior) {
         if (prior.fingerprint !== fingerprint) throw new Error("Idempotency conflict");
         // A lost delivery acknowledgement must not reopen a revoked session source.
@@ -65,14 +66,13 @@ export class DocumentIngestor implements IngestStore {
       const known = origin?.knowledgeHash ? this.store.db.prepare("SELECT job FROM session_knowledge WHERE ns=? AND hash=?").get(ns, origin.knowledgeHash) : undefined;
       if (known) {
         this.source(this.status(namespace, String(known.job)));
-        this.store.db.prepare("INSERT INTO ingest_keys VALUES (?,?,?,?)").run(ns, input.idempotencyKey, fingerprint, known.job);
+        this.store.db.prepare("INSERT INTO ingest_keys VALUES (?,?,?,?)").run(ns, requestKey, fingerprint, known.job);
         return String(known.job);
       }
-      const duplicate = !input.sourceId && !origin ? this.store.db.prepare("SELECT id FROM document_sources s WHERE ns=? AND hash=? AND title=? AND deleted=0 AND NOT EXISTS (SELECT 1 FROM session_origins o WHERE o.ns=s.ns AND o.source=s.id) LIMIT 1").get(ns, hash, input.title) : undefined;
+      const duplicate = !input.sourceId && !origin ? this.store.db.prepare("SELECT id FROM document_sources s WHERE ns=? AND hash=? AND title=? AND deleted=0 AND EXISTS (SELECT 1 FROM source_versions v WHERE v.ns=s.ns AND v.source=s.id AND v.version=s.version AND v.bot=?) AND NOT EXISTS (SELECT 1 FROM session_origins o WHERE o.ns=s.ns AND o.source=s.id) LIMIT 1").get(ns, hash, input.title, namespace.botId) : undefined;
       const id = input.sourceId ?? (duplicate ? String(duplicate.id) : randomUUID());
       const versions = this.store.db.prepare("SELECT * FROM document_sources WHERE ns=? AND id=? ORDER BY version DESC").all(ns, id);
-      if (input.sourceId && this.store.db.prepare("SELECT 1 FROM session_origins WHERE ns=? AND source=?").get(ns, id)) throw new Error("Session completion is immutable");
-      if (input.sourceId && !versions.length) throw new Error("Unknown source in namespace");
+      if (input.sourceId) this.validateUpdate(namespace, id, versions, documentOnly);
       if (versions.some(v => v.deleted)) throw new Error("Source revoked");
       // Content repeats, even under another request key, never create another publication.
       const same = versions.find(v => v.hash === hash && v.title === input.title);
@@ -91,7 +91,7 @@ export class DocumentIngestor implements IngestStore {
       this.store.db.prepare("INSERT OR IGNORE INTO namespaces VALUES (?,?)").run(ns, JSON.stringify(namespace));
       if (origin?.knowledgeHash) this.store.db.prepare("INSERT INTO session_knowledge VALUES (?,?,?)").run(ns, origin.knowledgeHash, job);
       this.store.db.prepare("INSERT OR IGNORE INTO completion_times VALUES (?,?,?)").run(ns, job, Date.now());
-      this.store.db.prepare("INSERT INTO ingest_keys VALUES (?,?,?,?)").run(ns, input.idempotencyKey, fingerprint, job);
+      this.store.db.prepare("INSERT INTO ingest_keys VALUES (?,?,?,?)").run(ns, requestKey, fingerprint, job);
       return job;
     });
   }
@@ -197,11 +197,14 @@ export class DocumentIngestor implements IngestStore {
     this.status(ns, id);
     this.store.db.prepare("UPDATE ingest_jobs SET state='cancelled',token=NULL WHERE id=? AND state IN ('pending','running','failed')").run(id);
   }
-  retry(ns: Namespace, id: string) {
-    const job = this.status(ns, id);
-    this.source(job);
-    if (!["failed", "cancelled"].includes(job.state)) throw new Error("Job is not retryable");
-    this.store.db.prepare("UPDATE ingest_jobs SET state='pending',attempt=0,available=0,error=NULL WHERE id=?").run(id);
+  retry(ns: Namespace, id: string, documentOnly = false) {
+    return this.store.transaction(() => {
+      const job = this.status(ns, id);
+      if (documentOnly) this.assertDocumentOwner(ns, job.source);
+      this.source(job);
+      if (!["failed", "cancelled"].includes(job.state)) throw new Error("Job is not retryable");
+      this.store.db.prepare("UPDATE ingest_jobs SET state='pending',attempt=0,available=0,error=NULL WHERE id=?").run(id);
+    });
   }
   rebuild(ns: Namespace) {
     const key = namespaceKey(ns);
@@ -242,9 +245,23 @@ export class DocumentIngestor implements IngestStore {
       .get(ns, JSON.stringify(SessionSourceSchema.parse(provenance)));
     return row ? String(row.source) : undefined;
   }
-  revoke(ns: Namespace, sourceId: string) {
+  private validateUpdate(ns: Namespace, id: string, versions: Record<string, unknown>[], documentOnly: boolean) {
+    if (this.store.db.prepare("SELECT 1 FROM session_origins WHERE ns=? AND source=?").get(namespaceKey(ns), id)) throw new Error("Session completion is immutable");
+    if (!versions.length) throw new Error("Unknown source in namespace");
+    if (documentOnly) this.assertDocumentOwner(ns, id);
+  }
+  assertDocumentOwner(ns: Namespace, sourceId: string) {
+    const key = namespaceKey(ns);
+    if (this.store.db.prepare("SELECT 1 FROM session_origins WHERE ns=? AND source=?").get(key, sourceId)) throw new Error("Session completion is immutable");
+    const owners = this.store.db.prepare("SELECT bot FROM source_owners WHERE ns=? AND source=?").all(key, sourceId);
+    if (owners.length !== 1 || owners[0].bot !== ns.botId) throw new Error("Source outside owning scope");
+    const rows = this.store.db.prepare("SELECT bot FROM source_versions WHERE ns=? AND source=?").all(key, sourceId);
+    if (!rows.length || rows.some(row => row.bot !== ns.botId)) throw new Error("Source outside owning scope");
+  }
+  revoke(ns: Namespace, sourceId: string, documentOnly = false) {
     const key = namespaceKey(ns);
     this.store.transaction(() => {
+      if (documentOnly) this.assertDocumentOwner(ns, sourceId);
       if (!this.store.db.prepare("SELECT 1 FROM document_sources WHERE ns=? AND id=?").get(key, sourceId)) throw new Error("Unknown source in namespace");
       this.store.db.prepare("UPDATE document_sources SET deleted=1 WHERE ns=? AND id=?").run(key, sourceId);
       this.store.db.prepare("UPDATE ingest_jobs SET state='cancelled',token=NULL WHERE ns=? AND source=?").run(key, sourceId);

@@ -1,3 +1,4 @@
+import { createDocumentApi, isDocumentRoute } from "./document-api";
 import { V2Browser } from "./v2-browser";
 import { BotError } from "../bots/types";
 import { sameOrigin } from "../bots/api";
@@ -34,7 +35,8 @@ function resolveRoute(request: Request) {
 }
 /** Read-only surface, independent of GraphMemoryPort and agent run/thread scopes. */
 export function createGraphApi(options: BrowserOptions) {
-  return async (request: Request): Promise<Response> => {
+  const documents = createDocumentApi(options);
+  const read = async (request: Request): Promise<Response> => {
     try {
       const management = options.management;
       if (!management) return json({ status: "unavailable", error: "Managed authentication required" }, 503);
@@ -100,4 +102,5 @@ export function createGraphApi(options: BrowserOptions) {
         error: error instanceof BotError ? error.message : "Graph unavailable" }, status);
     }
   };
+  return (request: Request) => isDocumentRoute(new URL(request.url).pathname) ? documents(request) : read(request);
 }

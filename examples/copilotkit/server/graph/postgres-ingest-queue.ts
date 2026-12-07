@@ -46,11 +46,12 @@ export class PostgresDocumentIngestor implements IngestStore {
     await this.store.pool.query(`SELECT j.id,k.key,h.hash FROM ${schema}.graph_jobs j
       JOIN ${schema}.graph_ingest_keys k ON k.job=j.id JOIN ${schema}.graph_session_knowledge h ON h.job=j.id LIMIT 0`);
   }
-  async enqueue(namespace: Namespace, value: unknown, origin?: IngestOrigin) {
+  async enqueue(namespace: Namespace, value: unknown, origin?: IngestOrigin, documentOnly = false) {
     this.checkControlDatabase();
     const ns = NamespaceSchema.parse(namespace), key = namespaceKey(ns), input = UploadSchema.parse(value);
     if (origin && SessionSourceSchema.parse(origin.provenance).botId !== ns.botId) throw new Error("Source outside owning scope");
     if (Buffer.byteLength(input.content) > 1048576 || input.content.includes("\0")) throw new Error("Invalid document size/text");
+    const requestKey = origin ? input.idempotencyKey : `document:${ns.botId}:${input.idempotencyKey}`;
     const hash = digest(input.content);
     const fingerprint = digest(JSON.stringify([input.sourceId ?? null, hash, input.title, input.mime, origin ? {...origin,referenceTime:undefined} : null]));
     const object = await this.store.objects.create(`sources/${key}/${randomUUID()}.md`, Buffer.from(input.content));
@@ -64,7 +65,7 @@ export class PostgresDocumentIngestor implements IngestStore {
         if (!valid.rowCount) throw new Error("Original session source revoked");
       }
       const { rows: prior } = await client.query<{ fingerprint: string; job: string }>(
-        `SELECT fingerprint,job FROM ${schema}.graph_ingest_keys WHERE ns=$1 AND key=$2`, [key, input.idempotencyKey]);
+        `SELECT fingerprint,job FROM ${schema}.graph_ingest_keys WHERE ns=$1 AND key=$2`, [key, requestKey]);
       if (prior[0]) {
         if (prior[0].fingerprint !== fingerprint) throw new Error("Idempotency conflict");
         if (!origin?.knowledgeHash) {
@@ -82,7 +83,7 @@ export class PostgresDocumentIngestor implements IngestStore {
           ON s.ns=j.ns AND s.id=j.source AND s.version=j.version WHERE j.id=$1 AND NOT s.deleted`, [job]);
         if (!valid.rowCount) throw new Error("Source revoked");
       } else {
-        const source = await this.sources.publish(client, ns, input, object, origin);
+        const source = await this.sources.publish(client, ns, input, object, origin, documentOnly);
         const { rows } = this.releases
           ? await client.query<{id:string}>(`INSERT INTO ${schema}.graph_jobs (id,ns,source,version,state,llm_scope,llm_release_id)
               SELECT $1,$2,$3,$4,'pending',scope,release_id FROM ${schema}.llm_active_release WHERE scope=$5
@@ -95,7 +96,7 @@ export class PostgresDocumentIngestor implements IngestStore {
         job = rows[0].id;
         if (origin?.knowledgeHash) await client.query(`INSERT INTO ${schema}.graph_session_knowledge VALUES ($1,$2,$3)`, [key, origin.knowledgeHash, job]);
       }
-      await client.query(`INSERT INTO ${schema}.graph_ingest_keys VALUES ($1,$2,$3,$4)`, [key, input.idempotencyKey, fingerprint, job]);
+      await client.query(`INSERT INTO ${schema}.graph_ingest_keys VALUES ($1,$2,$3,$4)`, [key, requestKey, fingerprint, job]);
       return job;
     }, originalNs ? [originalNs] : []);
   }
@@ -217,8 +218,15 @@ export class PostgresDocumentIngestor implements IngestStore {
         WHERE ns=$1 AND id=$2 AND state IN ('pending','running','failed')`, [namespaceKey(ns), id]);
     });
   }
-  async retry(ns: Namespace, id: string) {
+  async retry(ns: Namespace, id: string, documentOnly = false) {
     await this.store.transaction(ns, async client => {
+      if (documentOnly) {
+        const job = await client.query<{source:string}>(`SELECT source FROM ${schema}.graph_jobs WHERE ns=$1 AND id=$2`, [namespaceKey(ns),id]);
+        if (!job.rows[0]) throw new Error("Unknown job in namespace");
+        await this.sources.assertDocumentOwner(client, ns, job.rows[0].source);
+        const fence = await client.query("SELECT hermes_agui_runtime.acquire_graph_delivery() AS allowed");
+        if (!fence.rows[0]?.allowed) throw new Error("Deployment maintenance");
+      }
       const result = await client.query(`UPDATE ${schema}.graph_jobs j SET state='pending',attempt=0,token=NULL,lease=NULL,error=NULL,available=clock_timestamp()
         WHERE ns=$1 AND id=$2 AND state IN ('failed','cancelled') AND EXISTS (
           SELECT 1 FROM ${schema}.graph_sources s WHERE s.ns=j.ns AND s.id=j.source AND s.version=j.version AND NOT s.deleted)`, [namespaceKey(ns), id]);
@@ -255,7 +263,7 @@ export class PostgresDocumentIngestor implements IngestStore {
       await client.query(`DELETE FROM ${schema}.graph_edges WHERE ns=$1 AND target=$2`, [namespaceKey(ns), page]);
     });
   }
-  revoke(ns: Namespace, source: string) { return this.sources.revoke(ns, source); }
+  revoke(ns: Namespace, source: string, documentOnly = false) { return this.sources.revoke(ns, source, documentOnly); }
   revokeCopies(ns: Namespace, source: string) { return this.sources.revokeCopies(ns, source); }
   async metrics() {
     const { rows } = await this.store.pool.query<{ state: string; n: number; lag: number }>(`SELECT state,count(*)::integer AS n,

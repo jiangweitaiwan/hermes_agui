@@ -1,3 +1,4 @@
+import { DocumentManager } from "./DocumentManager";
 import { FactTimeline } from "./FactTimeline";
 import { useEffect, useRef, useState } from "react";
 import { graph, type Scope, type NetworkResult, type PageDetail, type PageSummary } from "../api/graph";
@@ -9,6 +10,8 @@ import { MemoryDashboard } from "./MemoryDashboard";
 interface ExplorerProps { bots: BotItem[]; selected: string }
 export function MemoryExplorer({ bots, selected }: ExplorerProps) {
   const [bot, setBot] = useState(selected || bots[0]?.id || "");
+  const [documentRefresh,setDocumentRefresh] = useState(0);
+  const [tab,setTab] = useState("graph");
   const [scope, setScope] = useState<Scope>("all");
   const [query, setQuery] = useState("");
   const [type, setType] = useState("");
@@ -18,10 +21,13 @@ export function MemoryExplorer({ bots, selected }: ExplorerProps) {
     <label>Memory Bot<select value={bot} onChange={e => setBot(e.target.value)}>{bots.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
     <div role="group" aria-label="Memory scope">{([['all', 'All'], ['bot_private', 'Bot Private'], ['project_shared', 'Shared']] as const).map(([value, label]) =>
       <button key={value} aria-pressed={scope === value} onClick={() => setScope(value)}>{label}</button>)}</div>
-    <label>Memory Search<input type="search" maxLength={512} value={query} onChange={e => setQuery(e.target.value)} /></label>
+    <div role="group" aria-label="Memory view"><button aria-pressed={tab === "graph"} onClick={()=>setTab("graph")}>Graph Explorer</button><button aria-pressed={tab === "documents"} onClick={()=>setTab("documents")}>Documents</button></div>
+    {tab === "documents" && bot && bots.some(b=>b.id===bot) && <DocumentManager key={`${bot}/${scope}`} bot={bot} scope={scope} onChanged={resetScope=>{if(resetScope)setScope("all");setDocumentRefresh(n=>n+1);}} />}
+    {tab === "graph" && <><label>Memory Search<input type="search" maxLength={512} value={query} onChange={e => setQuery(e.target.value)} /></label>
     <label>Page type<select value={type} onChange={e => setType(e.target.value)}><option value="">All types</option>{['concept', 'entity', 'note', 'index', 'decision', 'finding', 'procedure', 'preference', 'task', 'source'].map(t => <option key={t}>{t}</option>)}</select></label>
     <label>Verification<select value={verification} onChange={e => setVerification(e.target.value)}><option value="">All verification</option>{['unverified', 'verified', 'disputed'].map(v => <option key={v}>{v}</option>)}</select></label>
-    {bot && bots.some(b => b.id === bot) ? <MemorySession key={key} bot={bot} scope={scope} query={query.trim()} type={type} verification={verification} /> : <p>請登入並選擇 Bot。</p>}
+    {bot && bots.some(b => b.id === bot) ? <MemorySession key={`${key}/${documentRefresh}`} bot={bot} scope={scope} query={query.trim()} type={type} verification={verification} /> : <p>請登入並選擇 Bot。</p>}
+    </>}
   </section>;
 }
 interface SessionProps { bot: string; scope: Scope; query: string; type: string; verification: string }
