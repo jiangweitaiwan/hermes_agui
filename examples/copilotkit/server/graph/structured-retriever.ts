@@ -65,7 +65,7 @@ export class StructuredRetriever {
     const selected=new Map<string,ReturnType<typeof queryTemporalView>[number]>();
     for(const narrative of plan.narratives){
       const seeds=edges.filter(e=>ids.get(narrative.ref)?.includes(e.edgeId));
-      const related=edges.filter(e=>seeds.some(s=>s.edgeId===e.edgeId || (s.factKind==="state" ? s.stateSlotKey===e.stateSlotKey : !!s.eventId && s.eventId===e.eventId)));
+      const related=edges.filter(e=>seeds.some(s=>s.edgeId===e.edgeId || (s.factKind==="state" ? s.stateSlotKey===e.stateSlotKey : s.relationType!=="association" && e.relationType!=="association" && !!s.eventId && s.eventId===e.eventId)));
       const anchors=edges.filter(e=>ids.get(narrative.time.anchorRef ?? "")?.includes(e.edgeId));
       const resolved=narrative.time.kind==="unspecified"?time:resolveQueryTime(narrative.time,reference,anchors);
       for(const row of queryTemporalView(related,resolved))selected.set(row.edge.edgeId,row);

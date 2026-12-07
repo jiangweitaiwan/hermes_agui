@@ -79,10 +79,11 @@ test("C: state slots retain both effective dates; repeated equivalent source att
  const f=fixture();try{
   const content="11/05 FeatureHub 目前部署 v1。11/12 FeatureHub 目前部署 v2。";
   const model={async json(stage:string,data:any){
-   if(stage==="v2-parser")return {subjects:[{ref:"hub",name:"FeatureHub",type:"system",identity:"FeatureHub",aliases:[],grouping:"independent",quote:"FeatureHub",position:content.indexOf("FeatureHub")},
-    ...["v1","v2"].map(ref=>({ref,name:ref,type:"value",identity:ref,aliases:[],grouping:"independent",quote:ref,position:content.indexOf(ref)}))],stableAttributes:[],
-    narratives:["v1","v2"].map((ref,i)=>{const quote=content.split("。")[i];return {ref,text:quote,quote,position:content.indexOf(quote),subjectRefs:["hub",ref],timeText:i?"11/12":"11/05",eventRef:ref};})};
-   return {edges:["v1","v2"].map(ref=>({narrativeRef:ref,fromRef:"hub",toRef:ref,relation:"deployed_version",description:`FeatureHub 目前部署 ${ref}`,factKind:"state",stateProperty:"deployed_version",certainty:"reported"}))};
+   if(stage==="v2-subject-disambiguation")return {decisions:data.subjects.map((s:any)=>{const e=data.candidates.find((e:any)=>e.name===s.name&&e.type===s.type);return e?{ref:s.ref,action:"matched",subjectId:e.subjectId}:{ref:s.ref,action:"create"};})};
+ if(stage==="v2-parser")return {subjects:[{ref:"hub",name:"FeatureHub",type:"system",identity:"FeatureHub",aliases:[],quote:content.split("。")[0]},
+    ...["v1","v2"].map(ref=>({ref,name:ref,type:"value",identity:ref,aliases:[],quote:ref}))],stableAttributes:[],
+    narratives:["v1","v2"].map((ref,i)=>{const quote=content.split("。")[i];return {ref,text:quote,quote,subjectRefs:["hub",ref],timeText:i?"11/12":"11/05",eventRef:ref};})};
+   return {edges:["v1","v2"].map(ref=>({narrativeRef:ref,fromRef:"hub",toRef:ref,relationLabel:"deployed_version",description:`FeatureHub 目前部署 ${ref}`,factKind:"state",stateProperty:"deployed_version",certainty:"reported"}))};
   }};
   const worker=new WikiCompiler(f.queue,model,120000,"v2");const a=f.add(content,"state-a");await worker.processJob(ns,a);const b=f.add(content,"state-b");await worker.processJob(ns,b);
   expect(f.queue.status(ns,b).state).toBe("completed");const hub=(await f.queue.graphSubjects(ns)).find(s=>s.canonicalName==="FeatureHub")!;

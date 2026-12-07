@@ -15,7 +15,7 @@ test("immutable execution selection preserves baseline bytes, protected rules an
   const empty=candidate(llm,policy,{});expect((empty.tasks["v2-parser"] as {prompt:string}).prompt).toBe(baselineSystemPrompt("v2-parser"));
   const [before,after]=await Promise.all([withRelease(pinned(old),async()=>{await Promise.resolve();return [systemPrompt("v2-parser"),taskFingerprint()];}),withRelease(pinned(fresh),async()=>{await Promise.resolve();return [systemPrompt("v2-parser"),taskFingerprint()];})]);
   expect(before).toEqual([baselineSystemPrompt("v2-parser"),old.taskFingerprint]);
-  expect(after[0]).toContain("{{SECRET}}");expect(after[0]).toContain("No inferred actors.");expect(after[0]).toContain("Preserve negation");
+  expect(after[0]).toContain("{{SECRET}}");expect(after[0]).toContain("never invent identities, aliases or actors");expect(after[0]).toContain("negation, uncertainty");
   expect(after[1]).toBe(fresh.taskFingerprint);expect(after[1]).not.toBe(before[1]);
   expect(withRelease(pinned(old),()=>promptFor("v2-parser").version)).toBe((old.tasks["v2-parser"] as {promptVersion:string}).promptVersion);
   expect(verifySnapshot(fresh,hash(fresh),policy)).toEqual(fresh);

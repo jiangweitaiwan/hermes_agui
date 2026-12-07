@@ -14,8 +14,8 @@ export function temporalIntent(text: string): TemporalIntent {
 }
 export interface TemporalRow { edge: FactEdge; view: "event" | "history" | "latest" | "uncertain"; changes: FactEdge[] }
 function comparable(edge: FactEdge) {
-  return edge.time.confidence === "certain" && !!edge.time.occurredFrom &&
-    !["unknown","relative"].includes(edge.time.timePrecision) && edge.certainty !== "disputed" && edge.status !== "disputed";
+  return edge.relationType !== "association" && edge.time.confidence === "certain" && !!edge.time.occurredFrom &&
+    !["unknown","relative"].includes(edge.time.timePrecision) && edge.certainty === "reported" && edge.attribution !== "assistant_unverified" && edge.status !== "disputed";
 }
 function end(edge: FactEdge) { return edge.time.occurredTo ?? edge.time.occurredFrom!; }
 /** Latest is a view over valid time, never an update to stored facts or an assertion of objective truth. */
@@ -27,7 +27,7 @@ export function temporalView(edges: FactEdge[], intent: TemporalIntent): Tempora
   if (intent.mode === "history") return eligible.map(edge => ({edge,view: comparable(edge) ? "history" as const : "uncertain" as const,changes:[]})).sort(order);
   const rows: TemporalRow[] = [], slots = new Map<string, FactEdge[]>();
   for (const edge of eligible) {
-    if (edge.factKind === "event") { rows.push({edge,view:comparable(edge) ? "event" : "uncertain",changes:[]}); continue; }
+    if (edge.factKind === "event" || edge.relationType === "association") { rows.push({edge,view:comparable(edge) ? "event" : "uncertain",changes:[]}); continue; }
     const key = edge.stateSlotKey!; slots.set(key,[...(slots.get(key) ?? []),edge]);
   }
   for (const group of slots.values()) {

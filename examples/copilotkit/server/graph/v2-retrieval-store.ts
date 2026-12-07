@@ -67,12 +67,13 @@ export class V2RetrievalStore {
       return rows.map(r=>String(r.edge_id));
     });
   }
-  async related(ns: Namespace, edge: Pick<FactEdge,"factKind"|"stateSlotKey"|"eventId">) {
+  async related(ns: Namespace, edge: Pick<FactEdge,"factKind"|"stateSlotKey"|"eventId"|"relationType">) {
+    if (edge.relationType === "association") return [];
     return this.connection(async db => {
       const rows = edge.factKind === "state" ? await db.rows("SELECT edge_id FROM graph_fact_edges WHERE ns=$1 AND state_slot_key=$2 ORDER BY edge_id LIMIT 129", [namespaceKey(ns), edge.stateSlotKey])
-        : edge.eventId ? await db.rows("SELECT edge_id FROM graph_fact_edges WHERE ns=$1 AND event_id=$2 ORDER BY edge_id LIMIT 129", [namespaceKey(ns), edge.eventId]) : [];
+        : edge.eventId ? await db.rows("SELECT edge_id,data FROM graph_fact_edges WHERE ns=$1 AND event_id=$2 ORDER BY edge_id LIMIT 129", [namespaceKey(ns), edge.eventId]) : [];
       if (rows.length > 128) throw new Error("Event/slot expansion budget exceeded");
-      return rows.map(r => String(r.edge_id));
+      return rows.filter(r => !r.data || decode(r.data).relationType !== "association").map(r => String(r.edge_id));
     });
   }
   async source(ns: Namespace, id: string, version: number): Promise<RawSource> {

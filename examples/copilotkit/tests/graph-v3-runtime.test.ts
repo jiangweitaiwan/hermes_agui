@@ -160,7 +160,7 @@ test("two independent incident events retain distinct references in a larger bou
  const dated={async json(stage:string,data:any,signal:AbortSignal){
  if(stage!=="v2-parser")return model.json(stage,data,signal);
  const output:any=await model.json(stage,{...data,content:meeting},signal);
- for(const item of [...output.subjects,...output.narratives,...output.stableAttributes]){item.quote=item.quote.replace("11/3","11/13");item.position=actual.indexOf(item.quote);if(item.text)item.text=item.text.replace("11/3","11/13");if(item.timeText==="11/3")item.timeText="11/13";}
+ for(const item of [...output.subjects,...output.narratives,...output.stableAttributes]){item.quote=item.quote.replace("11/3","11/13");if(item.text)item.text=item.text.replace("11/3","11/13");if(item.timeText==="11/3")item.timeText="11/13";}
  return output;
  }};
  const job=f.queue.enqueue(ns,{title:"second",content:actual,mime:"text/plain",idempotencyKey:"second"},{provenance:{botId:"a",threadId:"other-source-thread",runId:"second"},classification:"user-stated",referenceTime:{instant:"2026-11-13T08:00:00.000Z",timezone:"Asia/Taipei"},evidence:{user:actual,confirmed:false,assistants:[]}});

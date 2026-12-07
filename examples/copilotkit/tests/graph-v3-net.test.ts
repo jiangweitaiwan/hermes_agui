@@ -87,8 +87,8 @@ test("I: V3 vectors coexist, resume, mismatch/failure lexical fallback and revok
 });
 test("G/J: custom relation labels publish evidence-backed JSON, invalid quote never publishes",async()=>{
  const f=fixture();try{
- const model=fixtureModel();const custom={async json(stage:string,data:any,abort:AbortSignal){const output:any=await model.json(stage,data,abort);if(stage==="v2-relations")output.edges=output.edges.map((e:any)=>({...e,relation:"related_to",relationType:"association",relationLabel:({rolled_back:"回滾",reported_issue:"報告",caused_degradation:"原因是",drafted:"草擬",delivered_to:"交給"} as Record<string,string>)[e.relation]}));return output;}};
- await new WikiCompiler(f.queue,custom,120000,"v2").processJob(ns,f.add(meeting,"custom"));const result=await net(f);expect(result.edges).toHaveLength(5);expect(result.edges.some(e=>e.relationLabel==="回滾")).toBe(true);expect(result.edges.every(e=>e.relation==="related_to"&&e.evidenceRefs.length)).toBe(true);artifact("relation-new.json",result.edges);
+ const model=fixtureModel();const custom={async json(stage:string,data:any,abort:AbortSignal){const output:any=await model.json(stage,data,abort);if(stage==="v2-relations")output.edges=output.edges.map((e:any)=>({...e,fromRef:e.toRef,factKind:"association",relationLabel:"技術關聯："+e.relationLabel}));return output;}};
+ await new WikiCompiler(f.queue,custom,120000,"v2").processJob(ns,f.add(meeting,"custom"));const result=await net(f);expect(result.edges).toHaveLength(3);expect(result.edges.some(e=>e.relationLabel==="技術關聯：rolled_back")).toBe(true);expect(result.edges.every(e=>e.relation==="related_to"&&e.relationType==="association"&&e.fromSubjectId===e.toSubjectId&&!e.stateSlotKey&&e.evidenceRefs.length)).toBe(true);expect(result.events).toEqual([]);artifact("relation-new.json",result.edges);
  const source={id:"00000000-0000-4000-8000-000000000001",version:1,content:meeting,hash:"a".repeat(64),title:"test"};
  await expect(parseSource({json:async(stage,data,abort)=>{const parsed:any=await model.json(stage,data,abort);parsed.subjects[0].quote="invented";return parsed;}},source as any,signal())).rejects.toThrow("Invalid source span");
  }finally{f.close();}
@@ -137,7 +137,7 @@ test("F: two source-supported incidents ten calendar days apart retain distinct 
    const actual:string=data.content,canonical=actual.replace("11/13","11/3");
    const output:any=await model.json(stage,{...data,content:canonical},abort);
    for(const item of [...output.subjects,...output.narratives,...output.stableAttributes]){
-     item.quote=item.quote.replace("11/3","11/13");item.position=actual.indexOf(item.quote);
+     item.quote=item.quote.replace("11/3","11/13");
      if(item.text)item.text=item.text.replace("11/3","11/13");
      if(item.timeText==="11/3")item.timeText="11/13";
    }

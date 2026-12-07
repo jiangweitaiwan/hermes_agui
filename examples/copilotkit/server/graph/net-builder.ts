@@ -21,12 +21,12 @@ export function pruneNet(net:MemoryNet, maxBytes=65536):MemoryNet {
     net.provenance=net.provenance.filter(p=>used.has(p.ref));
     net.subjects=net.subjects.filter(s=>net.edges.some(e=>namespaceKey(e.namespace)===namespaceKey(s.namespace) && [e.fromSubjectId,e.toSubjectId].includes(s.subjectId)) || net.wikiSections.some(w=>namespaceKey(w.namespace)===namespaceKey(s.namespace) && w.pageId===s.wikiPageId));
     const events=new Map<string,MemoryNet["events"][number]>();
-    for (const e of net.edges) if(e.eventId){const key=JSON.stringify([namespaceKey(e.namespace),e.eventId]);const group=events.get(key) ?? {eventId:e.eventId,namespace:e.namespace,edgeIds:[]};group.edgeIds.push(e.edgeId);events.set(key,group);}
+    for (const e of net.edges) if(e.eventId && e.relationType!=="association"){const key=JSON.stringify([namespaceKey(e.namespace),e.eventId]);const group=events.get(key) ?? {eventId:e.eventId,namespace:e.namespace,edgeIds:[]};group.edgeIds.push(e.edgeId);events.set(key,group);}
     net.events=[...events.values()];
   };
   const support=new Map<string,number>();
   net.edges=net.edges.filter(e=>{
-    if(e.role!=="supporting" || !e.eventId || e.factKind==="state")return true;
+    if(e.role!=="supporting" || !e.eventId || e.factKind==="state" || e.relationType==="association")return true;
     const key=JSON.stringify([namespaceKey(e.namespace),e.eventId]);
     const count=(support.get(key) ?? 0)+1;support.set(key,count);
     if(count<=8)return true;
