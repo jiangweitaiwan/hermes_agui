@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ParsedSchema } from "./parser";
+import { ParserLLMOutputSchema } from "./parser";
 import { MatcherDecisionSchema } from "./matcher";
 import { RelationOutputSchema } from "./relations";
 import { QueryPlanSchema } from "./query";
@@ -7,7 +7,7 @@ import { StorySchema } from "./story";
 import { Analysis, Generation, Merge } from "./legacy";
 export const schemas: Record<string,z.ZodTypeAny> = {
   analysis: Analysis, generation: Generation, merge: Merge,
-  "v2-parser": ParsedSchema, "v2-subject-disambiguation": MatcherDecisionSchema,
+  "v2-parser": ParserLLMOutputSchema, "v2-subject-disambiguation": MatcherDecisionSchema,
   "v2-relations": RelationOutputSchema, "v3-query": QueryPlanSchema, "v3-story": StorySchema,
 };
 /** Explicit subset; unsupported types fail at startup. Refinements remain server-side. */

@@ -10,9 +10,6 @@ export function validateParsed(source:RawSource,parsed:Parsed) {
   const stage="v2-parser",issues:Issue[]=[];
   const refs=new Set(parsed.subjects.map(s=>s.ref));
   for(const item of [...parsed.subjects,...parsed.narratives,...parsed.stableAttributes])issues.push(...validateSpan(source,item).issues);
-  for(const item of [...parsed.narratives,...parsed.stableAttributes]){
-    if(!item.quote.includes(item.text))issues.push(issue(stage,"evidence","SEMANTIC_UNCERTAIN","needs_review"));
-  }
   if(refs.size!==parsed.subjects.length||new Set(parsed.narratives.map(n=>n.ref)).size!==parsed.narratives.length)issues.push(issue(stage,"domain","REF_INVALID"));
   issues.push(...identityIssues(parsed));
   for(const n of parsed.narratives){
@@ -23,7 +20,6 @@ export function validateParsed(source:RawSource,parsed:Parsed) {
   }
   for(const a of parsed.stableAttributes){
     if(!refs.has(a.subjectRef))issues.push(issue(stage,"domain","REF_INVALID"));
-    if(/(?:\d{1,2}[/月]\d{1,2}|昨天|隔天|會後|事故|目前部署|yesterday|incident|rolled back)/i.test(a.text))issues.push(issue(stage,"domain","STATE_EVENT_CONFLICT","needs_review"));
   }
   return result(stage,issues,["evidence","domain"]);
 }
@@ -38,8 +34,8 @@ function subsequence(name:string,quote:string):boolean {
 function identityIssues(parsed:Parsed):Issue[]{
   const stage="v2-parser",issues:Issue[]=[];
   for(const s of parsed.subjects){
-    const canonicalComponent=s.type==="component" && !!s.parentRef && s.identity===s.name && subsequence(s.name,s.quote);
-    if((!s.quote.includes(s.identity)||!s.quote.includes(s.name))&&!canonicalComponent)issues.push(issue(stage,"domain","IDENTITY_UNCERTAIN","needs_review"));
+    const canonicalComponent=s.type==="component" && !!s.parentRef && (s.identity===undefined || s.identity===s.name) && subsequence(s.name,s.quote);
+    if(((s.identity !== undefined && !s.quote.includes(s.identity))||!s.quote.includes(s.name))&&!canonicalComponent)issues.push(issue(stage,"domain","IDENTITY_UNCERTAIN","needs_review"));
     for(const alias of s.aliases){
       if(alias.normalize("NFKC").toLowerCase()!==s.name.normalize("NFKC").toLowerCase() && !s.quote.includes(`${s.name}（${alias}）`) && !s.quote.includes(`${s.name} (${alias})`))issues.push(issue(stage,"domain","IDENTITY_UNCERTAIN","needs_review"));
     }

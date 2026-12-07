@@ -13,9 +13,10 @@ import { WikiGraphProvider } from "../server/graph/provider";
 import { ContextAssembler } from "../server/memory/assembler";
 const database=process.env.HERMES_AGUI_TEST_RUNTIME_DATABASE_URL;
 const model:CompilerLLM={async json(stage,data:any){
-  if(stage==="v2-parser") {
+  if(stage==="v2-subject-disambiguation")return {decisions:data.subjects.map((s:any)=>{const e=data.candidates.find((e:any)=>e.name===s.name&&e.type===s.type);return e?{ref:s.ref,action:"matched",subjectId:e.subjectId}:{ref:s.ref,action:"create"};})};
+ if(stage==="v2-parser") {
     const raw:string=data.content,v=raw.includes("v2")?"v2":"v1",quote=raw.slice(0,-1);
-    return {subjects:[{ref:"hub",name:"FeatureHub",type:"system",identity:"FeatureHub",aliases:[],grouping:"independent",quote:"FeatureHub",position:raw.indexOf("FeatureHub")},{ref:v,name:v,type:"value",identity:v,aliases:[],grouping:"independent",quote:v,position:raw.indexOf(v)}],stableAttributes:[],narratives:[{ref:"state",text:quote,quote,position:raw.indexOf(quote),subjectRefs:["hub",v],timeText:v==="v1"?"2026-11-05":"2026-11-12",eventRef:"deployment"}]};
+    return {subjects:[{ref:"hub",name:"FeatureHub",type:"system",identity:"FeatureHub",aliases:[],quote},{ref:v,name:v,type:"value",identity:v,aliases:[],quote:v}],stableAttributes:[],narratives:[{ref:"state",text:quote,quote,subjectRefs:["hub",v],timeText:v==="v1"?"2026-11-05":"2026-11-12",eventRef:"deployment"}]};
   }
   return {edges:[{narrativeRef:"state",fromRef:"hub",toRef:data.narratives[0].subjectRefs[1],relation:"deployed_version",description:data.narratives[0].text.slice(11),factKind:"state",stateProperty:"deployed_version",certainty:"reported"}]};
 }};

@@ -137,7 +137,7 @@ test("F: two source-supported incidents ten calendar days apart retain distinct 
    const actual:string=data.content,canonical=actual.replace("11/13","11/3");
    const output:any=await model.json(stage,{...data,content:canonical},abort);
    for(const item of [...output.subjects,...output.narratives,...output.stableAttributes]){
-     item.quote=item.quote.replace("11/3","11/13");item.position=actual.indexOf(item.quote);
+     item.quote=item.quote.replace("11/3","11/13");
      if(item.text)item.text=item.text.replace("11/3","11/13");
      if(item.timeText==="11/3")item.timeText="11/13";
    }

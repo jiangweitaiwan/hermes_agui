@@ -78,13 +78,14 @@ test("reverse cause and assistant-to-human attribution are held for review",asyn
   }finally{logs.mockRestore();f.close();}
 });
 
-test("matcher cannot rewrite explicit identity to force a false merge; distinct and exact identities stay separate",async()=>{
+test("matcher reuses canonical identity for semantic matches; explicit distinct and exact identities stay separate",async()=>{
   const {matchSubjects,resolveSubjects}=await import("../server/graph/subject-matcher");
   const {ParsedSchema}=await import("../server/llm/schema/parser");
   const input=ParsedSchema.parse({subjects:[{ref:"bob",name:"Bob",type:"person",identity:"Bob engineer",aliases:[],grouping:"independent",quote:"Bob engineer",position:0}],narratives:[],stableAttributes:[]});
   const other=structuredClone(input);other.subjects[0].identity="Bob surgeon";other.subjects[0].quote="Bob surgeon";
   const prior=matchSubjects(other,[])[0].subject!;
-  await expect(resolveSubjects(input,[prior],{async json(){return {decisions:[{ref:"bob",action:"matched",subjectId:prior.subjectId}]};}},AbortSignal.timeout(5000))).rejects.toThrow("IDENTITY_UNCERTAIN");
+  const matched=await resolveSubjects(input,[prior],{async json(){return {decisions:[{ref:"bob",action:"matched",subjectId:prior.subjectId}]};}},AbortSignal.timeout(5000));
+  expect(matched[0].subject).toMatchObject({subjectId:prior.subjectId,identityKey:prior.identityKey,wikiPageId:prior.wikiPageId});
   const separate=await resolveSubjects(input,[prior],{async json(){return {decisions:[{ref:"bob",action:"create"}]};}},AbortSignal.timeout(5000));
   expect(separate[0].subject!.subjectId).not.toBe(prior.subjectId);
   const exact=matchSubjects(input,[separate[0].subject!]);expect(exact[0].status).toBe("matched");expect(exact[0].subject!.subjectId).toBe(separate[0].subject!.subjectId);

@@ -9,7 +9,6 @@ import type { Match } from "./subject-matcher";
 import { EdgeSchema, type FactEdge, type MemoryEvent } from "./v2-types";
 import { resolveTime, type ReferenceTime } from "./temporal-resolver";
 import { digest } from "./wiki-store";
-import { resolveQueryTime } from "./query-temporal-resolver";
 import { RelationOutputSchema as Output } from "../llm/schema/relations";
 export async function abstractRelations(llm: CompilerLLM, parsed: Parsed, matches: Match[], source: RawSource, reference: ReferenceTime | undefined, signal: AbortSignal) {
   const output = Output.parse(await llm.json("v2-relations", { schema:'{edges:[{narrativeRef,fromRef,toRef,relation,relationType?,relationLabel?,description,factKind,stateProperty?,certainty}]}',
@@ -47,13 +46,7 @@ function narrativeTimes(parsed:Parsed,reference:ReferenceTime|undefined) {
     if (narrative.anchorRef && !times.get(narrative.anchorRef)?.occurredFrom) {
       times.set(narrative.ref,{timePrecision:"relative",originalTimeText:narrative.timeText,confidence:"uncertain"}); continue;
     }
-    const expression = narrative.timeExpression;
-    if (expression) {
-      if (expression.originalText && !narrative.quote.includes(expression.originalText)) throw new Error("Unsupported time expression");
-      const resolved = resolveQueryTime(expression,reference);
-      times.set(narrative.ref,{originalTimeText:expression.originalText ?? narrative.timeText,timezone:resolved.timezone,
-        occurredFrom:resolved.from,occurredTo:resolved.to,timePrecision:resolved.from ? "day":"unknown",confidence:resolved.confidence ?? "uncertain"});
-    } else times.set(narrative.ref, resolveTime(narrative.timeText,reference,narrative.anchorRef ? times.get(narrative.anchorRef)?.occurredFrom : undefined));
+    times.set(narrative.ref, resolveTime(narrative.timeText,reference,narrative.anchorRef ? times.get(narrative.anchorRef)?.occurredFrom : undefined));
   }
   return times;
 }

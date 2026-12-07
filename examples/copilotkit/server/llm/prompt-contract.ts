@@ -23,8 +23,8 @@ export function promptManifest(baseline:Record<string,unknown>,edits:PromptEdits
 export function schemaView(stage:string){
   if(!Object.hasOwn(schemas,stage))throw new Error("Unknown schema task");
   const schema=outputSchema(schemas[stage]);
-  return {task:stage,schemaVersion:1,validatorVersion:"1",schema,examples:stage==="v2-parser"?[golden.parsed]:stage==="v2-relations"?[{edges:[golden.relation]}]:[],schemaHash:textHash(JSON.stringify(schema)),
+  return {task:stage,schemaVersion:1,validatorVersion:"1",schema,examples:stage==="v2-parser"?[{subjects:golden.parsed.subjects.map(({position,grouping,...s})=>({...s,quote:golden.source})),narratives:golden.parsed.narratives.map(({position,...n})=>({...n,quote:golden.source})),stableAttributes:[]}]:stage==="v2-relations"?[{edges:[golden.relation]}]:[],schemaHash:textHash(JSON.stringify(schema)),
     projectionWarning:"Provider projection omits Zod refinements and semantic constraints. Code-defined; readonly.",
-    checks:{output:"Deployed Zod schema",evidence:"Literal UTF-16 spans, negation, identity and attribution",
+    checks:{output:"Deployed Zod schema",evidence:"Exact source quotes and UTF-16 positions, identity and attribution; semantic rewriting is prompt-constrained",
       domain:"References, direction, time/state/event and exact story claims",persistence:"ACL, active source revision, revocation and transaction fencing"}};
 }
