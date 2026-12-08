@@ -110,6 +110,9 @@ export class WikiCompiler {
         const publication = await compileV2(this.queue, scoped, ns,source,combined);
         await validatePersistence(this.queue,ns,job,source);
         await domainStage("v2-relations","PERSISTENCE_CONFLICT",()=>Promise.resolve(this.queue.publish(ns,job,publication,() => combined.throwIfAborted())),"persistence");
+        if (!publication.subjects.length && !publication.attributes.length && !publication.edges.length && !publication.events.length) {
+          console.error(JSON.stringify({event:"graph_ingest",outcome:"completed_no_knowledge",jobId:job.id}));
+        }
         observe(execution("v2-relations",started,result("v2-relations",[],["output","evidence","domain","persistence"]),{phase:"publication",jobId:job.id,attempt:job.attempt,sourceVersion:job.version}));
         return job.id;
       }

@@ -64,7 +64,7 @@ test("successful run persists only this turn, multiple final messages, true sess
   expect(page.body).toContain("[assistant-unverified]");
   expect((await hits(store)).status).toBe("ok");
 });
-test.each(["interrupt", "error", "cancel", "disconnect", "mismatch", "open-message", "bad-start", "no-start", "resume", "secret", "chitchat", "late-error"])("%s never learns", mode => {
+test.each(["interrupt", "error", "cancel", "disconnect", "mismatch", "open-message", "bad-start", "no-start", "resume", "secret", "late-error"])("%s never learns", mode => {
   const { store, sessions } = setup();
   let stream: any[] = events(), value = input();
   if (mode === "interrupt") stream.at(-1).outcome = { type: "interrupt" };
@@ -75,7 +75,6 @@ test.each(["interrupt", "error", "cancel", "disconnect", "mismatch", "open-messa
   if (mode === "open-message") stream.splice(3, 1);
   if (mode === "resume") value = { ...value, resume: [{ interruptId: "i", status: "resolved", payload: "yes" }] };
   if (mode === "secret") stream = events("run", "Research api_key=do-not-store database secret credential output");
-  if (mode === "chitchat") { stream = events("run", "hello").filter(e => e.messageId !== "second"); value.messages = [{ id: "u", role: "user", content: "hi" }]; }
   if (mode === "late-error") stream.push({ type: "RUN_ERROR" });
   observe(sessions, "run", stream, value, !["cancel", "disconnect"].includes(mode));
   expect(store.db.prepare("SELECT count(*) AS n FROM ingest_jobs").get()!.n).toBe(0);
@@ -189,4 +188,11 @@ test("an unavailable authorization service cannot turn a completed run into an e
   expect(() => observe(sessions)).not.toThrow();
   expect(sessions.metrics.errors).toBe(1);
   expect(store.db.prepare("SELECT count(*) AS n FROM ingest_jobs").get()!.n).toBe(0);
+});
+
+test("chitchat reaches the parser instead of being rejected by admission", () => {
+  const {store,sessions}=setup(),value=input();
+  value.messages=[{id:"u",role:"user",content:"hi"}];
+  observe(sessions,"run",events("run","hello").filter(e=>e.messageId!=="second"),value);
+  expect(store.db.prepare("SELECT count(*) AS n FROM ingest_jobs").get()!.n).toBe(1);
 });

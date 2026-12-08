@@ -1,3 +1,5 @@
+import { PostgresDocumentIngestor } from "./graph/postgres-ingest-queue";
+import { bindTaskDispatch } from "./graph/task-dispatch";
 import { configureLLMDeployment } from "./llm/deployment";
 import { CloudTasksDelivery, TasksSchema } from "./graph/tasks";
 import { PostgresWikiStore } from "./graph/postgres-wiki-store";
@@ -91,12 +93,7 @@ export async function bootstrap(registry: any, execution: { evolutionTimer?: boo
     await tasks?.ready();
     if (tasks && application.evolution) {
       const queue = application.evolution.queue;
-      const enqueue = queue.enqueue.bind(queue);
-      queue.enqueue = async (ns, value, origin) => {
-        const id = await enqueue(ns, value, origin);
-        try { await tasks.enqueue(id); } catch { /* Durable delivery row is retried by Scheduler. */ }
-        return id;
-      };
+      if (queue instanceof PostgresDocumentIngestor) bindTaskDispatch(queue,tasks);
     }
     const llmAdmin=adminControl(application,adminStore);
     return { application, wiki, threadMappings, settings, tasks,llmAdmin,releases,adminStore };

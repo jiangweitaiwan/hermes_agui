@@ -15,7 +15,7 @@ export interface Completion {
   referenceTime?: RawSource["referenceTime"]; user: string; assistants: { id: string; text: string }[];
 }
 export class SessionIngestor<Q extends IngestStore = DocumentIngestor> {
-  readonly metrics = { accepted: 0, skipped: 0, errors: 0, resumeSkipped: 0 };
+  readonly metrics = { accepted: 0, skipped: 0, errors: 0, resumeSkipped: 0, skipped_empty: 0, skipped_sensitive: 0, skipped_unauthorized: 0 };
   constructor(readonly queue: Q, readonly authorized: (ns: Namespace) => boolean = () => true) {}
   ingest(value: Completion): ReturnType<Q["enqueue"]> | undefined {
     try {
@@ -27,10 +27,10 @@ export class SessionIngestor<Q extends IngestStore = DocumentIngestor> {
   }
   enqueue(value: Completion): ReturnType<Q["enqueue"]> | undefined {
     const { namespace: ns, user, assistants } = value;
-    if (ns.visibility !== "bot_private" || !this.authorized(ns)) return this.skip();
+    if (ns.visibility !== "bot_private" || !this.authorized(ns)) return this.skip("skipped_unauthorized");
     const answer = assistants.map(a => a.text).join("\n\n");
-    if (!user.trim() || answer.trim().length < 40 || sensitive(user + "\n" + answer) ||
-      !/(?:decid|confirm|research|because|implement|procedure|finding|configure|database|決定|確認|研究|因為|實作|步驟|發現|設定|資料庫)/i.test(user + "\n" + answer)) return this.skip();
+    if (!user.trim() || !answer.trim()) return this.skip("skipped_empty");
+    if (sensitive(user + "\n" + answer)) return this.skip("skipped_sensitive");
     const confirmed = /(?:\bI (?:confirm|decide|choose)\b|我確認|我決定|決定採用)/i.test(user);
     const content = `${confirmed ? "User-confirmed decision" : "User-stated request"} (not independently verified), message ${value.messageId}:\n${user}\n\n` +
       assistants.map(a => `Assistant-unverified finding, message ${a.id}:\n${a.text}`).join("\n\n");
@@ -40,7 +40,7 @@ export class SessionIngestor<Q extends IngestStore = DocumentIngestor> {
         { provenance, ...(value.referenceTime ? {referenceTime:value.referenceTime} : {}), classification: "user-stated / assistant-unverified", knowledgeHash: digest(JSON.stringify([user.trim(), answer.trim()])), evidence: { user, confirmed, assistants: assistants.map(a => a.text) } });
     this.metrics.accepted++; return id as ReturnType<Q["enqueue"]>;
   }
-  private skip(): undefined { this.metrics.skipped++; return undefined; }
+  private skip(reason: "skipped_empty" | "skipped_sensitive" | "skipped_unauthorized"): undefined { this.metrics.skipped++; this.metrics[reason]++; return undefined; }
   /** Trusted local administrator operation: copy only the original source, never a mixed private wiki page. */
   share(ns: Namespace, sourceId: string): ReturnType<Q["enqueue"]> {
     if (ns.visibility !== "bot_private" || !this.authorized(ns)) throw new Error("Share denied");

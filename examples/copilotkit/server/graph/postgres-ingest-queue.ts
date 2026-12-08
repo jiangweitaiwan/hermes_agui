@@ -73,12 +73,14 @@ export class PostgresDocumentIngestor implements IngestStore {
             ON s.ns=j.ns AND s.id=j.source AND s.version=j.version WHERE j.id=$1 AND NOT s.deleted`, [prior[0].job]);
           if (!valid.rowCount) throw new Error("Source revoked");
         }
+        console.error(JSON.stringify({event:"graph_ingest",outcome:"skipped_duplicate",jobId:prior[0].job}));
         return prior[0].job;
       }
       const { rows: known } = await client.query<{ job: string }>(
         `SELECT job FROM ${schema}.graph_session_knowledge WHERE ns=$1 AND hash=$2`, [key, origin?.knowledgeHash ?? null]);
       let job = known[0]?.job;
       if (job) {
+        console.error(JSON.stringify({event:"graph_ingest",outcome:"skipped_duplicate",jobId:job}));
         const valid = await client.query(`SELECT 1 FROM ${schema}.graph_jobs j JOIN ${schema}.graph_sources s
           ON s.ns=j.ns AND s.id=j.source AND s.version=j.version WHERE j.id=$1 AND NOT s.deleted`, [job]);
         if (!valid.rowCount) throw new Error("Source revoked");

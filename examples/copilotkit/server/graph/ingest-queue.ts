@@ -61,12 +61,14 @@ export class DocumentIngestor implements IngestStore {
         // A lost delivery acknowledgement must not reopen a revoked session source.
         const job = this.status(namespace, String(prior.job));
         if (!origin?.knowledgeHash) this.source(job);
+        console.error(JSON.stringify({event:"graph_ingest",outcome:"skipped_duplicate",jobId:String(prior.job)}));
         return String(prior.job);
       }
       const known = origin?.knowledgeHash ? this.store.db.prepare("SELECT job FROM session_knowledge WHERE ns=? AND hash=?").get(ns, origin.knowledgeHash) : undefined;
       if (known) {
         this.source(this.status(namespace, String(known.job)));
         this.store.db.prepare("INSERT INTO ingest_keys VALUES (?,?,?,?)").run(ns, requestKey, fingerprint, known.job);
+        console.error(JSON.stringify({event:"graph_ingest",outcome:"skipped_duplicate",jobId:String(known.job)}));
         return String(known.job);
       }
       const duplicate = !input.sourceId && !origin ? this.store.db.prepare("SELECT id FROM document_sources s WHERE ns=? AND hash=? AND title=? AND deleted=0 AND EXISTS (SELECT 1 FROM source_versions v WHERE v.ns=s.ns AND v.source=s.id AND v.version=s.version AND v.bot=?) AND NOT EXISTS (SELECT 1 FROM session_origins o WHERE o.ns=s.ns AND o.source=s.id) LIMIT 1").get(ns, hash, input.title, namespace.botId) : undefined;

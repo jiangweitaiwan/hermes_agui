@@ -29,7 +29,8 @@ test.skipIf(!database)("committed jobs survive task enqueue failure and duplicat
     expect((await queue.status(ns, id)).state).toBe("pending");
     const pending = await store.pool.query("SELECT deliveries FROM hermes_agui_runtime.task_deliveries WHERE job=$1", [id]);
     expect(Number(pending.rows[0].deliveries)).toBe(0);
-    await tasks.enqueue(id); await tasks.enqueue(id);
+    expect(await tasks.reconcile()).toMatchObject({failed:0});
+    await tasks.enqueue(id);
     const delivered = await store.pool.query("SELECT deliveries FROM hermes_agui_runtime.task_deliveries WHERE job=$1", [id]);
     expect(Number(delivered.rows[0].deliveries)).toBe(2);
     const task = request.mock.calls.at(-1)![0].data.task;

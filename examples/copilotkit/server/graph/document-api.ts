@@ -1,3 +1,4 @@
+import { sensitive } from "./session-ingestor";
 import { z } from "zod";
 import { BotError } from "../bots/types";
 import { sameOrigin } from "../bots/api";
@@ -85,6 +86,7 @@ async function uploadInput(request: Request) {
     const input = Upload.parse(await body(request));
     if (!input.content.trim() || input.content.includes("\0") || /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(input.content)) throw new BotError(400,"Invalid UTF-8 document text");
     if (Buffer.byteLength(input.content)>1048576) throw new BotError(413,"Document exceeds 1 MiB");
+    if (sensitive(input.title + "\n" + input.content)) throw new BotError(400,"Sensitive document rejected");
     if (!/\.(txt|md|markdown)$/i.test(input.title)) throw new BotError(400,"Unsupported file type");
   return input;
 }

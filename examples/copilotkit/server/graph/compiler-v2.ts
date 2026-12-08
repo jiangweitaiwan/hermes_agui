@@ -14,6 +14,9 @@ import type { Attribute, GraphPublication } from "./v2-types";
 export async function compileV2(queue: IngestStore, llm: CompilerLLM, ns: Namespace, source: RawSource, signal: AbortSignal): Promise<GraphPublication> {
   if (!queue.graphSubjects || !queue.graphAttributes) throw new Error("V2 persistence unavailable");
   const parsed = await domainStage("v2-parser","REF_INVALID",()=>parseSource(llm,source,signal));
+  if (!parsed.subjects.length && !parsed.narratives.length && !parsed.stableAttributes.length) {
+    return {compilerVersion:"v2",pages:[],subjects:[],attributes:[],events:[],edges:[]};
+  }
   const existing = await queue.graphSubjects(ns);
   const matches = await domainStage("v2-subject-disambiguation","IDENTITY_UNCERTAIN",()=>resolveSubjects(parsed,existing,llm,signal));
   if (matches.some(m => m.status === "unresolved")) throw new ValidationError(result("v2-subject-disambiguation",[issue("v2-subject-disambiguation","domain","IDENTITY_UNCERTAIN","needs_review")]));

@@ -1,7 +1,8 @@
 import { PostgresWikiStore } from "../server/graph/postgres-wiki-store";
 import { PostgresDocumentIngestor } from "../server/graph/postgres-ingest-queue";
 import { FilesystemGraphObjects } from "../server/graph/objects";
-import { afterEach, expect, test } from "vitest";
+import { bindTaskDispatch } from "../server/graph/task-dispatch";
+import { afterEach, expect, test, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,7 +33,7 @@ async function fixture(postgres=false) {
 }
 test("document upload validates text, MIME, size, extension, server-owned scope and request bounds",async()=>{
   const f=await fixture();
-  for(const extra of [{content:" "},{content:"a\0b"},{content:"\ud800"},{mime:"application/pdf"},{title:"a.pdf"},{principal:"evil"},{projectId:"evil"},{ownerBotId:"b"},{threadId:"t"}]) expect((await f.call("a/documents","POST",f.input(extra))).status).toBe(400);
+  for(const extra of [{content:"api_key=real-secret-value"},{title:"api_key=real-secret-value.md"},{content:" "},{content:"a\0b"},{content:"\ud800"},{mime:"application/pdf"},{title:"a.pdf"},{principal:"evil"},{projectId:"evil"},{ownerBotId:"b"},{threadId:"t"}]) expect((await f.call("a/documents","POST",f.input(extra))).status).toBe(400);
   expect((await f.call("a/documents","POST",f.input({content:"x".repeat(1048577)}))).status).toBe(413);
   expect((await f.call("a/documents","POST",f.input(),"token",{"Content-Length":"7000000"})).status).toBe(413);
   expect((await f.call("a/documents","POST",f.input(),"token",{"Content-Type":"text/plain"})).status).toBe(415);
@@ -111,4 +112,27 @@ test.skipIf(!database)("PostgreSQL HTTP documents persist versions/owners/jobs; 
   await expect(queue.publish({...ns,visibility:"project_shared"},claim,[],()=>{})).rejects.toThrow();
   expect((await f.call(`a/jobs/${updated.jobId}/retry`,"POST",{visibility:"project_shared"})).status).toBe(409);
   expect((await(await f.call("a/documents")).json()).documents.some((d:any)=>d.sourceId===first.sourceId)).toBe(false);
+});
+
+
+test.skipIf(!database)("PostgreSQL document API dispatches committed uploads, updates and retries; failures retain outbox",async()=>{
+  const f=await fixture(true),queue=f.queue as PostgresDocumentIngestor,store=f.store as PostgresWikiStore;
+  const send=vi.fn(async(id:string)=>{
+    const row=await store.pool.query("SELECT j.state,d.job FROM hermes_agui_runtime.graph_jobs j JOIN hermes_agui_runtime.task_deliveries d ON d.job=j.id WHERE j.id=$1",[id]);
+    expect(row.rows[0]).toMatchObject({state:"pending",job:id});
+  });
+  bindTaskDispatch(queue,{enqueue:send});
+  const first=await f.upload(),updated=await f.upload({sourceId:first.sourceId,content:"Updated durable evidence"});
+  expect(send.mock.calls.map(c=>c[0])).toEqual([first.jobId,updated.jobId]);
+  await queue.cancel(ns,updated.jobId);
+  expect((await f.call(`a/jobs/${updated.jobId}/retry`,"POST",{visibility:"bot_private"})).status).toBe(202);
+  expect(send).toHaveBeenLastCalledWith(updated.jobId);
+  const count=send.mock.calls.length;
+  await queue.cancel(ns,updated.jobId);
+  await f.upload({sourceId:first.sourceId,content:"Updated durable evidence"});
+  expect(send).toHaveBeenCalledTimes(count);
+  send.mockRejectedValueOnce(new Error("transport unavailable"));
+  const accepted=await f.upload({content:"Retained on dispatch failure"});
+  expect((await queue.status(ns,accepted.jobId)).state).toBe("pending");
+  expect((await store.pool.query("SELECT deliveries FROM hermes_agui_runtime.task_deliveries WHERE job=$1",[accepted.jobId])).rows[0].deliveries).toBe("0");
 });

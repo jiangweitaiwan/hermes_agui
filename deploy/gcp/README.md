@@ -69,3 +69,23 @@ per consumer; only the admin Runtime/CLI receives `AGUI_LLM_ADMIN_DATABASE_URL`.
 See [automatic initialization, deployment budgets and rollback](../../docs/llm-management-console-operations.md).
 The existing Vercel public variables, Provider Adapters, native loop and Tasks topology remain in use.
 日常 image-only CI/CD 使用 disposable PG 與 Cloud Run no-traffic readonly smoke；live Vertex/GCS/Tasks/full Graph acceptance 另行執行，不是所有 push 的必要條件。啟用與限制見 [CI/CD 手冊](cicd/README.md)。
+
+## Graph Memory Admission / Document dispatch MVP (Phase 1–2)
+
+此變更需重建並部署 CopilotKit **Runtime、Graph Worker** image。不修改 Python Host 程式，
+但 Parser protected prompt 改變了 code task fingerprint，managed 部署必須依
+[既有 prompt maintenance rollout](../../docs/llm-management-console-operations.md#console-part-2promptschemaplayground)
+的相容版本／release 更新流程，同步 Host policy.taskFingerprint、Runtime、Worker 與 active release；
+不要把舊 release 的 fingerprint 原地改掉或讓新舊 contract 混跑。新的 code fingerprint 可由新 image 的
+`taskFingerprint()` 取得。既有 pending jobs 的 release pinning 仍有效，依 maintenance 流程排空／處理。
+
+沒有新增 migration、資料表、DB grant 或 IAM 權限。部署仍須具備既有 migrations（包含 008 outbox、
+015 consumer fence）及 grants。Runtime 使用現有 Cloud Tasks queue 設定、ADC、enqueue 權限與
+對 Tasks OIDC service account 的 actAs 權限；Tasks OIDC identity 仍需能呼叫既有 Worker。
+
+Upload／Update enqueue 和 Retry 在 DB commit 後等待派送嘗試，再回覆 accepted；不等待 LLM。
+派送錯誤只記錄 Job ID，資料與 outbox 保留，既有 Scheduler reconciliation 必須繼續運作。
+Revoke 仍會撤銷來源並取消其 Job；由撤銷衍生的其他重建 Job 沿用 Scheduler 補派。
+SQLite local timer 不變。不需重建 embedding index，也不做歷史 re-ingest。
+部署前應使用 disposable PostgreSQL 執行 document-api、cloud-tasks、event-driven-postgres 測試，
+並在 staging 驗證 Runtime 即時派送失敗時的 Scheduler 補派；本輪未執行真實雲端部署。

@@ -12,6 +12,7 @@ import { digest } from "./wiki-store";
 import { outputSchema } from "../llm/schema/registry";
 import { RelationOutputSchema as Output } from "../llm/schema/relations";
 export async function abstractRelations(llm: CompilerLLM, parsed: Parsed, matches: Match[], source: RawSource, reference: ReferenceTime | undefined, signal: AbortSignal) {
+  if (!parsed.narratives.length) return {events:[],edges:[]};
   const output = Output.parse(await llm.json("v2-relations", { schema:outputSchema(Output),
     subjects:parsed.subjects,narratives:parsed.narratives,
     rule: promptFor("v2-relations").rule },signal));

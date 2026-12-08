@@ -1072,3 +1072,9 @@ docs/GRAPH_MEMORY_INGEST_PROVENANCE_MVP_REPORT.md
 - 不過度設計。
 
 完成上述範圍即可結束本次 MVP，不自行擴充 Graph Memory 的其他功能。
+
+## 40. Phase 1–2 階段狀態（2026-12-08）
+
+本輪以 `195170616de3bc63a913561779c56b3a1b96f98c` 為實作基準，只交付 Phase 1 Admission 與 Phase 2 Document Event-driven 的 MVP。
+實作、驗證限制及下一輪入口見 [階段報告](GRAPH_MEMORY_INGEST_PROVENANCE_MVP_REPORT.md)。
+Phase 3 的跨 Run knowledgeHash 去重調整、Event membership／來源查詢與 Phase 4 UI 尚未實作。
