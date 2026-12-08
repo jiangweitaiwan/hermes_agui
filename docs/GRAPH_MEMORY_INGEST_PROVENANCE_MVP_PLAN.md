@@ -1078,3 +1078,20 @@ docs/GRAPH_MEMORY_INGEST_PROVENANCE_MVP_REPORT.md
 本輪以 `195170616de3bc63a913561779c56b3a1b96f98c` 為實作基準，只交付 Phase 1 Admission 與 Phase 2 Document Event-driven 的 MVP。
 實作、驗證限制及下一輪入口見 [階段報告](GRAPH_MEMORY_INGEST_PROVENANCE_MVP_REPORT.md)。
 Phase 3 的跨 Run knowledgeHash 去重調整、Event membership／來源查詢與 Phase 4 UI 尚未實作。
+
+
+## 41. Phase 3–5 MVP 實作狀態（2026-12-08）
+
+接續基準：`5cb7abb3e790eed2d0f5c17818af1142c6f24533`；工作分支：`codex/graph-memory-phase3-5`。
+
+- Phase 3：SQLite／PostgreSQL 不再使用 knowledgeHash 重用其他 Run 的 Job；保留原 Run key、fingerprint、claim／lease／publication fences。
+- 共用 semantic Edge 的雙 Event 測試證實舊 `event_id` first-write 行為會遺失 membership。依第 24 節例外，新增最小的 `graph_event_edge_evidence`：Event + Edge + 既有 Evidence 完整 key，不保存 Session Origin 副本。
+- 新的 metadata-only `events`／`sources` Browser API 實作 Event 精確 evidence、Edge sources、Subject → Events sources 與 attribute sources，具來源有效性、ownership、namespace 隔離、有界 cursor 分頁與回應前重驗。
+- Phase 4：Subject Related Events、Event summary／time／member edges／subjects／Sources、Edge Sources、Thread 去重／Run 集合、Open Session 已串接既有 Bot／Thread UI。
+- Host thread ID 透過既有 mappings 批次反查 browser thread ID；沒有 mapping 時不開啟。點擊時經原 history API 驗證；失敗顯示不可用，不建立新 mapping 或繞過授權。
+- Phase 5：報告第 7 節及 `deploy/gcp/README.md` 記錄 migration 017、Runtime grants、image rebuild 與既有 maintenance／Scheduler 要求。
+
+歷史多來源 Edge 的精確 Event membership 無法確定，不猜測回填。僅回填單一 Source/version 的既有 Edge；
+混合歷史來源仍可從 Edge Evidence／Attribute Evidence 查詢。沒有全量 re-ingest 或新增 LLM 階段。
+Thread 聚合以每個來源分頁為界；翻頁會取代視窗並保留其他 Run 可供繼續查詢。
+完整驗證結果與環境限制以報告第 7 節為準；未執行部署。

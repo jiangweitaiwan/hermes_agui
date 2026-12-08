@@ -89,3 +89,44 @@ Revoke 仍會撤銷來源並取消其 Job；由撤銷衍生的其他重建 Job �
 SQLite local timer 不變。不需重建 embedding index，也不做歷史 re-ingest。
 部署前應使用 disposable PostgreSQL 執行 document-api、cloud-tasks、event-driven-postgres 測試，
 並在 staging 驗證 Runtime 即時派送失敗時的 Scheduler 補派；本輪未執行真實雲端部署。
+
+
+## Graph Memory Event Provenance MVP (Phase 3–5)
+
+此段接續上述 Phase 1–2，基準 `5cb7abb`。需要重新 build／部署 **CopilotKit Runtime（含前端 assets）、Graph Worker**。
+Python Host 沒有程式變更；沒有新增 LLM stage、protected prompt 或 schema contract，沿用 Phase 1–2 fingerprint。
+不建立新 Queue、Worker service、Scheduler 或部署 workflow。
+
+部署沿用既有 maintenance drain／admission 與 consumer fences：停止接收新工作並排空／凍結 consumers，
+由 schema owner 執行 Runtime migration `017_event_edge_evidence.sql`，再套用更新的 `database-grants.sql`。
+新增的 Runtime 權限為 `SELECT, INSERT ON hermes_agui_runtime.graph_event_edge_evidence`；
+該表保存不可變的 Event–Edge–Evidence membership，撤銷只改既有 Source validity，不刪歷史 evidence。
+新 Runtime readiness 會 probe 此表；migration／grants 必須先於新 Runtime／Worker 啟用。
+不要讓舊 Worker 在正常 ingest 時與新 Worker 混跑，舊 writer 無法保存新 membership。
+完成既有 release／fence 相容性檢查後再恢復 admission／consumers。
+
+017 包含 Event membership PK／Edge lookup 與 Subject Attribute lookup index。
+歷史資料只回填單一 Source/version Edge 的既有 event pointer；多來源 Edge 的歷史歸屬不猜測，
+仍可從 Edge Sources 查詢有效 evidence。`graph_session_knowledge` 不再參與新 Job 去重，但不刪表或歷史 key。
+SQLite 在初始化時以 transaction 建立相同結構，並只在第一次建表時做保守回填，不依賴 Cloud Tasks。
+
+Runtime 繼續使用原 queue、ADC、Tasks enqueue／OIDC service-account actAs 權限；
+Tasks identity 的 Worker invoker 權限及既有 Scheduler reconciliation 必須保留，沒有新增 IAM 權限。
+文件即時派送、失敗 outbox 補派、source revoke 衍生重建與 indexing 補償機制不變。
+
+新 Browser 路徑（GET；沿用 bot-session／identity、no-store、scope 與 cursor）：
+
+- `/api/graph/:bot/events?subjectId=...` 或 `edgeId=...`：Related Events。
+- `/api/graph/:bot/sources?eventId=...`、`edgeId=...` 或 `subjectId=...`：有效來源；必須選一種 target。
+- `/api/graph/:bot/facts?eventId=...&view=history`：Event member Subjects／Edges；只帶該 Event 的 evidence。
+
+來源 metadata 需該 Bot ownership；維持既有共享記憶 namespace 授權，另外排除無權存取的私人 Thread／Run metadata。
+既有 project 內不同 owner 的 principal 隔離不變。
+Open Session 透過既有 thread_mappings 批次反查 browser ID，不新增 mapping；找不到時顯示不可用。
+實際 history 仍由原 `/api/threads/:bot/:thread/history` 授權；改以 scope＋browserThread 精確查 mapping，
+不受最近 100 筆 Thread list 限制。刪除／撤權時停止導航並顯示不可用。
+來源清單不下載 Raw Source，只有使用者開啟 Session 才載入該 Thread 歷史。
+
+驗證：disposable PostgreSQL 執行 migration 001–017、相關 Vitest DB／API contracts；
+`npm run build`；`PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/path/to/chromium npm exec playwright -- test --config playwright.provenance.config.ts`。
+真實 GCS／Cloud Tasks IAM 與完整 Host DB 交付仍須在既有 staging 流程驗證；本輪未部署。

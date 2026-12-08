@@ -68,7 +68,7 @@ export class PostgresDocumentIngestor implements IngestStore {
         `SELECT fingerprint,job FROM ${schema}.graph_ingest_keys WHERE ns=$1 AND key=$2`, [key, requestKey]);
       if (prior[0]) {
         if (prior[0].fingerprint !== fingerprint) throw new Error("Idempotency conflict");
-        if (!origin?.knowledgeHash) {
+        if (!origin) {
           const valid = await client.query(`SELECT 1 FROM ${schema}.graph_jobs j JOIN ${schema}.graph_sources s
             ON s.ns=j.ns AND s.id=j.source AND s.version=j.version WHERE j.id=$1 AND NOT s.deleted`, [prior[0].job]);
           if (!valid.rowCount) throw new Error("Source revoked");
@@ -76,28 +76,18 @@ export class PostgresDocumentIngestor implements IngestStore {
         console.error(JSON.stringify({event:"graph_ingest",outcome:"skipped_duplicate",jobId:prior[0].job}));
         return prior[0].job;
       }
-      const { rows: known } = await client.query<{ job: string }>(
-        `SELECT job FROM ${schema}.graph_session_knowledge WHERE ns=$1 AND hash=$2`, [key, origin?.knowledgeHash ?? null]);
-      let job = known[0]?.job;
-      if (job) {
-        console.error(JSON.stringify({event:"graph_ingest",outcome:"skipped_duplicate",jobId:job}));
-        const valid = await client.query(`SELECT 1 FROM ${schema}.graph_jobs j JOIN ${schema}.graph_sources s
-          ON s.ns=j.ns AND s.id=j.source AND s.version=j.version WHERE j.id=$1 AND NOT s.deleted`, [job]);
-        if (!valid.rowCount) throw new Error("Source revoked");
-      } else {
-        const source = await this.sources.publish(client, ns, input, object, origin, documentOnly);
-        const { rows } = this.releases
-          ? await client.query<{id:string}>(`INSERT INTO ${schema}.graph_jobs (id,ns,source,version,state,llm_scope,llm_release_id)
-              SELECT $1,$2,$3,$4,'pending',scope,release_id FROM ${schema}.llm_active_release WHERE scope=$5
-              ON CONFLICT (ns,source,version) DO UPDATE SET source=excluded.source RETURNING id`,
-            [randomUUID(),key,source.id,source.version,this.releases.policy.scope])
-          : await client.query<{ id: string }>(`INSERT INTO ${schema}.graph_jobs (id,ns,source,version,state)
-              VALUES ($1,$2,$3,$4,'pending') ON CONFLICT (ns,source,version) DO UPDATE SET source=excluded.source RETURNING id`,
-            [randomUUID(), key, source.id, source.version]);
-        if(!rows[0])throw new Error("Active LLM release unavailable");
-        job = rows[0].id;
-        if (origin?.knowledgeHash) await client.query(`INSERT INTO ${schema}.graph_session_knowledge VALUES ($1,$2,$3)`, [key, origin.knowledgeHash, job]);
-      }
+      const source = await this.sources.publish(client, ns, input, object, origin, documentOnly);
+      const { rows } = this.releases
+        ? await client.query<{id:string}>(`INSERT INTO ${schema}.graph_jobs (id,ns,source,version,state,llm_scope,llm_release_id)
+            SELECT $1,$2,$3,$4,'pending',scope,release_id FROM ${schema}.llm_active_release WHERE scope=$5
+            ON CONFLICT (ns,source,version) DO UPDATE SET source=excluded.source RETURNING id`,
+          [randomUUID(),key,source.id,source.version,this.releases.policy.scope])
+        : await client.query<{ id: string }>(`INSERT INTO ${schema}.graph_jobs (id,ns,source,version,state)
+            VALUES ($1,$2,$3,$4,'pending') ON CONFLICT (ns,source,version) DO UPDATE SET source=excluded.source RETURNING id`,
+          [randomUUID(), key, source.id, source.version]);
+      if(!rows[0])throw new Error("Active LLM release unavailable");
+      const job = rows[0].id;
+
       await client.query(`INSERT INTO ${schema}.graph_ingest_keys VALUES ($1,$2,$3,$4)`, [key, requestKey, fingerprint, job]);
       return job;
     }, originalNs ? [originalNs] : []);

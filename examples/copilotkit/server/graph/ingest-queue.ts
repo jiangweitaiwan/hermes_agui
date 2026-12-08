@@ -1,4 +1,4 @@
-import { v2SqliteSchema } from "./v2-sqlite-schema";
+import { eventMembershipBackfill, v2SqliteSchema } from "./v2-sqlite-schema";
 import { readSubjects, readAttributes, sqliteGraphConnection, writeGraphSqlite } from "./v2-store";
 import type { GraphPublication } from "./v2-types";
 import type { IngestStore, IngestOrigin, Publication } from "./ingest-store";
@@ -41,7 +41,11 @@ export class DocumentIngestor implements IngestStore {
       provenance TEXT NOT NULL, classification TEXT NOT NULL, PRIMARY KEY(ns,source));
       CREATE TABLE IF NOT EXISTS ingest_keys (ns TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL,
       job TEXT NOT NULL REFERENCES ingest_jobs(id), PRIMARY KEY(ns,key));`);
-    store.db.exec(v2SqliteSchema);
+    store.transaction(()=>{
+      const membership=store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_event_edge_evidence'").get();
+      store.db.exec(v2SqliteSchema);
+      if(!membership)store.db.exec(eventMembershipBackfill);
+    });
   }
   graphSubjects(ns: Namespace) { return readSubjects(sqliteGraphConnection(this.store.db),namespaceKey(ns)); }
   graphAttributes(ns: Namespace, page: string) { return readAttributes(sqliteGraphConnection(this.store.db),namespaceKey(ns),page); }
@@ -60,16 +64,9 @@ export class DocumentIngestor implements IngestStore {
         if (prior.fingerprint !== fingerprint) throw new Error("Idempotency conflict");
         // A lost delivery acknowledgement must not reopen a revoked session source.
         const job = this.status(namespace, String(prior.job));
-        if (!origin?.knowledgeHash) this.source(job);
+        if (!origin) this.source(job);
         console.error(JSON.stringify({event:"graph_ingest",outcome:"skipped_duplicate",jobId:String(prior.job)}));
         return String(prior.job);
-      }
-      const known = origin?.knowledgeHash ? this.store.db.prepare("SELECT job FROM session_knowledge WHERE ns=? AND hash=?").get(ns, origin.knowledgeHash) : undefined;
-      if (known) {
-        this.source(this.status(namespace, String(known.job)));
-        this.store.db.prepare("INSERT INTO ingest_keys VALUES (?,?,?,?)").run(ns, requestKey, fingerprint, known.job);
-        console.error(JSON.stringify({event:"graph_ingest",outcome:"skipped_duplicate",jobId:String(known.job)}));
-        return String(known.job);
       }
       const duplicate = !input.sourceId && !origin ? this.store.db.prepare("SELECT id FROM document_sources s WHERE ns=? AND hash=? AND title=? AND deleted=0 AND EXISTS (SELECT 1 FROM source_versions v WHERE v.ns=s.ns AND v.source=s.id AND v.version=s.version AND v.bot=?) AND NOT EXISTS (SELECT 1 FROM session_origins o WHERE o.ns=s.ns AND o.source=s.id) LIMIT 1").get(ns, hash, input.title, namespace.botId) : undefined;
       const id = input.sourceId ?? (duplicate ? String(duplicate.id) : randomUUID());
@@ -91,7 +88,6 @@ export class DocumentIngestor implements IngestStore {
         this.store.db.prepare("INSERT INTO ingest_jobs(id,ns,source,version,state) VALUES (?,?,?,?, 'pending')").run(job, ns, id, version);
       }
       this.store.db.prepare("INSERT OR IGNORE INTO namespaces VALUES (?,?)").run(ns, JSON.stringify(namespace));
-      if (origin?.knowledgeHash) this.store.db.prepare("INSERT INTO session_knowledge VALUES (?,?,?)").run(ns, origin.knowledgeHash, job);
       this.store.db.prepare("INSERT OR IGNORE INTO completion_times VALUES (?,?,?)").run(ns, job, Date.now());
       this.store.db.prepare("INSERT INTO ingest_keys VALUES (?,?,?,?)").run(ns, requestKey, fingerprint, job);
       return job;

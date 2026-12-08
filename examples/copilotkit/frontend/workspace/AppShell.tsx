@@ -1,3 +1,4 @@
+import {SessionNavigation} from "../memory/SourcePanel";
 import { MemoryExplorer } from "../memory/MemoryExplorer";
 import { useState } from "react";
 import { BotManagement, type BotItem } from "../BotManagement";
@@ -6,6 +7,7 @@ import { LLMManagement } from "../LLMManagement";
 
 type Page = "Chat" | "Bot Manager" | "Graph Memory" | "LLM Management";
 export function AppShell() {
+  const [session,setSession]=useState<{bot:string;thread:string}>();
   const [bots, setBots] = useState<BotItem[]>([]);
   const [selected, setSelected] = useState("");
   const [page, setPage] = useState<Page>("Chat");
@@ -17,7 +19,7 @@ export function AppShell() {
       ? current : values.find(bot => bot.status === "active")?.id ?? "");
   }
   function open(id: string) { setSelected(id); setPage("Chat"); setExpanded(false); }
-  return <div className="app-shell">
+  return <SessionNavigation.Provider value={(bot,thread)=>{setSession({bot,thread});open(bot);}}><div className="app-shell">
     <button className="menu-toggle" aria-expanded={expanded} aria-controls="workspace-sidebar"
       onClick={() => setExpanded(!expanded)}>工作空間導覽</button>
     <aside id="workspace-sidebar" className={`sidebar ${expanded ? "expanded" : ""}`}>
@@ -39,7 +41,7 @@ export function AppShell() {
       {page === "LLM Management" && <LLMManagement />}
       {page === "Chat" && !selected && <p role="status">請登入或在 Bot Manager 建立並啟用 Bot 後開始對話。</p>}
       {bots.filter(bot => bot.status === "active").map(bot =>
-        <BotThreads key={bot.id} botId={bot.id} visible={page === "Chat" && selected === bot.id} />)}
+        <BotThreads key={bot.id} botId={bot.id} requestedSession={session?.bot===bot.id ? session:undefined} visible={page === "Chat" && selected === bot.id} />)}
     </main>
-  </div>;
+  </div></SessionNavigation.Provider>;
 }

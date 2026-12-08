@@ -1,4 +1,5 @@
 import { createDocumentApi, isDocumentRoute } from "./document-api";
+import { ProvenanceBrowser } from "./provenance-browser";
 import { V2Browser } from "./v2-browser";
 import { BotError } from "../bots/types";
 import { sameOrigin } from "../bots/api";
@@ -12,6 +13,7 @@ import type { MemoryEvolution } from "./evolution";
 
 interface BrowserOptions {
   management?: ReturnType<typeof createBotManagement>; provider?: unknown; evolution?: MemoryEvolution;
+  session?: import("./provenance-browser").SessionAccess;
   retained: (ns: Namespace, bot: string) => boolean;
 }
 const json = (value: unknown, status = 200) => {
@@ -21,7 +23,7 @@ const json = (value: unknown, status = 200) => {
 };
 function resolveRoute(request: Request) {
   const url = new URL(request.url);
-  const match = url.pathname.match(/^\/api\/graph\/([a-z][a-z0-9_-]{0,63})\/(stats|network|pages|search|health|jobs|facts)(?:\/(bot_private|project_shared)\/([^/]+))?$/);
+  const match = url.pathname.match(/^\/api\/graph\/([a-z][a-z0-9_-]{0,63})\/(stats|network|pages|search|health|jobs|facts|events|sources)(?:\/(bot_private|project_shared)\/([^/]+))?$/);
   if (!match) throw new BotError(400, "Invalid graph route");
   const [, botId, route, visibility, encodedId] = match;
   if (visibility && route !== "pages") throw new BotError(400, "Invalid graph route");
@@ -59,16 +61,32 @@ export function createGraphApi(options: BrowserOptions) {
       const provider = options.provider;
       const store = provider.store;
       {
-        const browser = new GraphBrowser(store as BrowserStore<BrowserRevision>, namespace, query, options.retained);
-        const facts = new V2Browser(options.provider.facts,browser.namespaces,{...query,view:endpoint === "health" ? "history":query.view},options.retained);
+        const metadataAllowed = (ns:Namespace,id:string)=>{
+          if(!options.retained(ns,id))return false;
+          try {
+            const owner=management.manager.owned(id,identity);
+            return owner.runtime.memory?.principal===ns.principal && owner.runtime.memory?.projectId===ns.projectId &&
+              (ns.visibility!=="bot_private" || id===ns.botId);
+          } catch(error) {
+            if(error instanceof BotError && error.status===404)return false;
+            throw error;
+          }
+        };
+        const browser = new GraphBrowser(store as BrowserStore<BrowserRevision>, namespace, query, options.retained,metadataAllowed);
+        const facts = new V2Browser(options.provider.facts,browser.namespaces,{...query,view:endpoint === "health" ? "history":query.view},options.retained,metadataAllowed);
         const binding = JSON.stringify([identity.ownerId, namespace, endpoint]);
         const overlays: V2Browser[] = [];
+        const provenance = new ProvenanceBrowser(provider.facts,browser.namespaces,query,metadataAllowed, async(ns,sources)=>{
+          for(const source of sources)management.manager.owned(source.botId,identity);
+          return await options.session?.(ns,sources) ?? sources.map(()=>undefined);
+        });
         const actions: Record<string, () => unknown> = {
           facts: () => facts.list(binding),
+          sources: () => provenance.sources(binding), events: () => provenance.events(binding),
           stats: () => browser.stats(), network: async () => {
             const network = await browser.network(binding);
             const overlay = new V2Browser(provider.facts,
-              browser.namespaces,{...query,cursor:undefined,limit:100},options.retained);
+              browser.namespaces,{...query,cursor:undefined,limit:100},options.retained,metadataAllowed);
             overlays.push(overlay);
             const values = await overlay.list(`${binding}:facts`);
             const nodes = new Set(network.nodes.map(n=>n.id));
@@ -93,6 +111,7 @@ export function createGraphApi(options: BrowserOptions) {
         if (!options.retained({ ...namespace, visibility: "bot_private" }, botId)) throw new BotError(404, "Unknown Bot");
         await browser.revalidate();
         await facts.revalidate();
+        await provenance.revalidate();
         for (const overlay of overlays) await overlay.revalidate();
         return json(value);
       }

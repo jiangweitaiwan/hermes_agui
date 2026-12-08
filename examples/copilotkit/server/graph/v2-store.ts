@@ -10,9 +10,10 @@ export interface GraphConnection {
 }
 export function sqliteGraphConnection(db: DatabaseSync): GraphConnection {
   return { async rows(sql, args = []) {
-    const statement = db.prepare(sql.replace(/\$\d+/g, "?"));
-    if (/^SELECT/i.test(sql)) return statement.all(...args as SQLInputValue[]);
-    statement.run(...args as SQLInputValue[]); return [];
+    const ordered:SQLInputValue[]=[];
+    const statement = db.prepare(sql.replace(/\$(\d+)/g, (_,n) => {ordered.push(args[Number(n)-1] as SQLInputValue);return "?";}));
+    if (/^SELECT/i.test(sql)) return statement.all(...ordered);
+    statement.run(...ordered); return [];
   } };
 }
 export function postgresGraphConnection(client: PoolClient): GraphConnection {
@@ -73,6 +74,9 @@ function* graphStatements(ns: string, input: GraphData, source: RawSource): Gene
     (yield { sql: "INSERT INTO graph_fact_edges VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING", args: [ns,edge.edgeId,edge.eventId ?? null,edge.fromSubjectId,edge.toSubjectId,edge.relation,edge.factKind,edge.stateSlotKey ?? null,edge.time.occurredFrom ?? null,edge.semanticHash,JSON.stringify(record)] });
     yield* lexicalStatements(ns,edge);
     for (const e of edge.evidence) (yield { sql: "INSERT INTO graph_edge_evidence VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING", args: [ns,edge.edgeId,e.sourceId,e.sourceVersion,e.quoteHash,JSON.stringify(e)] });
+    if (edge.eventId) for (const e of edge.evidence)
+      yield {sql:"INSERT INTO graph_event_edge_evidence VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
+        args:[ns,edge.eventId,edge.edgeId,e.sourceId,e.sourceVersion,e.quoteHash]};
   }
   for (const a of data.attributes) {
     check(a.evidence);

@@ -7,21 +7,27 @@ import { ThreadChat } from "./ThreadChat";
 interface BotThreadsProps {
   botId: string;
   visible: boolean;
+  requestedSession?:{thread:string};
 }
 
-export function BotThreads({ botId, visible }: BotThreadsProps) {
+export function BotThreads({ botId, visible, requestedSession }: BotThreadsProps) {
+  const requestedThread=requestedSession?.thread;
   const [threads, setThreads] = useState<string[]>(() => [crypto.randomUUID()]);
   const [selected, setSelected] = useState(0);
   const [connectionError, setConnectionError] = useState(false);
 
   useEffect(() => {
+    let active=true;
+    if(requestedThread){setThreads(current=>{const next=current.includes(requestedThread)?current:[...current,requestedThread];setSelected(next.indexOf(requestedThread));return next;});}
     if (!cloudEnabled) return;
     void fetch(`/api/threads/${botId}`).then(async response => {
       if (!response.ok) throw new Error("History unavailable");
       const values = await response.json() as { threadId: string }[];
-      if (values.length) { setThreads(values.map(value => value.threadId)); setSelected(0); }
-    }).catch(() => setConnectionError(true));
-  }, [botId]);
+      if (!active)return;
+      if (values.length) {const ids=values.map(value=>value.threadId);if(requestedThread && !ids.includes(requestedThread))ids.push(requestedThread);setThreads(ids);setSelected(requestedThread ? ids.indexOf(requestedThread):0); }
+    }).catch(() => {if(active)setConnectionError(true);});
+    return()=>{active=false;};
+  }, [botId,requestedSession]);
 
   function newThread() {
     setThreads([...threads, crypto.randomUUID()]);
@@ -56,7 +62,7 @@ export function BotThreads({ botId, visible }: BotThreadsProps) {
             ))}
           </nav>, document.getElementById("thread-navigation")!)}
           <div className="chat">
-            {threads.map((id, index) => <ThreadChat key={id} botId={botId} threadId={id} visible={selected === index} />)}
+            {threads.map((id, index) => <ThreadChat key={id} botId={botId} threadId={id} loadHistory={requestedThread===id} visible={selected === index} />)}
           </div>
         </div>
         <footer>工具由 Hermes 執行；內容依後端公開投影顯示。已提交的對話可從伺服器重新載入。</footer>

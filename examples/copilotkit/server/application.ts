@@ -112,7 +112,11 @@ export function createApplication(initialBots: Record<string, RuntimeSettings>, 
       return dispatchRuntime(request);
     },
     graph, management, evolution, graphCompletion: receiveCompletion && refresh(receiveCompletion),
-    graphApi: createGraphApi({ management, provider: options.graph?.provider, evolution, retained: (ns, id) => retained(ns, id) &&
+    graphApi: createGraphApi({ management, session: async(ns,sources)=> {
+      const sessions=sources.flatMap(source=>"kind" in source ? []:[source]);
+      const mapped=await options.threadMappings?.browserThreads?.(ns,sessions) ?? sessions.map(()=>undefined);
+      let index=0;return sources.map(source=>"kind" in source ? undefined:mapped[index++]);
+    }, provider: options.graph?.provider, evolution, retained: (ns, id) => retained(ns, id) &&
       (!options.graph || options.graph.authorize({ principal: ns.principal, projectId: ns.projectId, botId: id }, "query")) }),
     ready: (management ? management.restore() : Promise.resolve()).then(async () => { await evolution?.ready(); if (options.evolutionTimer !== false) evolution?.start(); }),
     close: () => {

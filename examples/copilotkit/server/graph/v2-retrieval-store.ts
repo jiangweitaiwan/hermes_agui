@@ -67,13 +67,13 @@ export class V2RetrievalStore {
       return rows.map(r=>String(r.edge_id));
     });
   }
-  async related(ns: Namespace, edge: Pick<FactEdge,"factKind"|"stateSlotKey"|"eventId"|"relationType">) {
-    if (edge.relationType === "association") return [];
+  async related(ns: Namespace, edge: Pick<FactEdge,"factKind"|"stateSlotKey"|"eventId"|"relationType">, includeAssociations=false) {
+    if (edge.relationType === "association" && !includeAssociations) return [];
     return this.connection(async db => {
       const rows = edge.factKind === "state" ? await db.rows("SELECT edge_id FROM graph_fact_edges WHERE ns=$1 AND state_slot_key=$2 ORDER BY edge_id LIMIT 129", [namespaceKey(ns), edge.stateSlotKey])
-        : edge.eventId ? await db.rows("SELECT edge_id,data FROM graph_fact_edges WHERE ns=$1 AND event_id=$2 ORDER BY edge_id LIMIT 129", [namespaceKey(ns), edge.eventId]) : [];
+        : edge.eventId ? await db.rows("SELECT DISTINCT m.edge_id,f.data FROM graph_event_edge_evidence m JOIN graph_fact_edges f ON f.ns=m.ns AND f.edge_id=m.edge_id WHERE m.ns=$1 AND m.event_id=$2 ORDER BY m.edge_id LIMIT 129", [namespaceKey(ns), edge.eventId]) : [];
       if (rows.length > 128) throw new Error("Event/slot expansion budget exceeded");
-      return rows.filter(r => !r.data || decode(r.data).relationType !== "association").map(r => String(r.edge_id));
+      return rows.filter(r => includeAssociations || !r.data || decode(r.data).relationType !== "association").map(r => String(r.edge_id));
     });
   }
   async source(ns: Namespace, id: string, version: number): Promise<RawSource> {
@@ -101,15 +101,17 @@ export class V2RetrievalStore {
     }
     return true;
   }
-  async read(ns: Namespace, id: string): Promise<ReadEdge | undefined> {
+  async read(ns: Namespace, id: string, eventId?:string): Promise<ReadEdge | undefined> {
     const record = await this.connection(async db => {
       const rows = await db.rows("SELECT data FROM graph_fact_edges WHERE ns=$1 AND edge_id=$2", [namespaceKey(ns), id]);
       if (!rows.length) return;
       const evidence = await db.rows(`SELECT e.data FROM graph_edge_evidence e JOIN document_sources d ON d.ns=e.ns AND d.id=e.source_id AND d.version=e.source_version
-        WHERE e.ns=$1 AND e.edge_id=$2 AND NOT d.deleted ORDER BY e.source_id,e.source_version,e.quote_hash LIMIT 97`, [namespaceKey(ns),id]);
+        WHERE e.ns=$1 AND e.edge_id=$2 AND NOT d.deleted ${eventId ? `AND EXISTS (SELECT 1 FROM graph_event_edge_evidence m
+          WHERE m.ns=e.ns AND m.edge_id=e.edge_id AND m.source_id=e.source_id AND m.source_version=e.source_version AND m.quote_hash=e.quote_hash AND m.event_id=$3)` : ""}
+        ORDER BY e.source_id,e.source_version,e.quote_hash LIMIT 97`, eventId ? [namespaceKey(ns),id,eventId]:[namespaceKey(ns),id]);
       if (evidence.length > 96) throw new Error("Edge evidence budget exceeded");
       if (!evidence.length) return;
-      return EdgeSchema.parse({...decode(rows[0].data), evidence: evidence.map(e => EvidenceSchema.parse(decode(e.data)))});
+      return EdgeSchema.parse({...decode(rows[0].data), ...(eventId?{eventId}:{}), evidence: evidence.map(e => EvidenceSchema.parse(decode(e.data)))});
     });
     if (!record || record.status === "retracted") return;
     const sources: Provenance[] = [];

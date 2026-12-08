@@ -12,18 +12,20 @@ interface Window {
   last:string; scanned:number; partial:boolean;
 }
 export class V2Browser {
+  private metadataReads:{ns:Namespace;bot:string}[]=[];
   private subjectReads: {ns:Namespace;id:string;snapshot:string}[] = [];
   private reads: {ns:Namespace;id:string;snapshot:string}[] = [];
   constructor(readonly store:V2RetrievalStore,readonly namespaces:Namespace[],readonly query:BrowserQuery,
-    readonly retained:(ns:Namespace,bot:string)=>boolean) {}
+    readonly retained:(ns:Namespace,bot:string)=>boolean,readonly metadataAllowed:(ns:Namespace,bot:string)=>boolean=retained) {}
   async revalidate() {
+    if(this.metadataReads.some(row=>!this.metadataAllowed(row.ns,row.bot)))throw new BotError(404,"Source access changed");
     for (const row of this.subjectReads) {
       const subject=await this.store.subject(row.ns,row.id);
       if (!subject || JSON.stringify(subject)!==row.snapshot) throw new BotError(503,"Subject evidence changed");
     }
     for (const row of this.reads) {
       if (!this.retained(row.ns,row.ns.botId)) throw new BotError(404,"Memory access changed");
-      const current=await this.store.read(row.ns,row.id);
+      const current=await this.store.read(row.ns,row.id,this.query.eventId);
       if (!current || current.sources.some(s=>!this.retained(row.ns,s.botId)) || JSON.stringify(current)!==row.snapshot)
         throw new BotError(503,"Fact evidence or authorization changed");
     }
@@ -49,7 +51,7 @@ export class V2Browser {
       window.subjects.set(`${ns.visibility}:${subject.subjectId}`,{...publicSubject(subject),visibility:ns.visibility});
     }
     if (this.query.edgeId) return [this.query.edgeId];
-    if (this.query.eventId) return this.store.related(ns,{factKind:"event",eventId:this.query.eventId});
+    if (this.query.eventId) return this.store.related(ns,{factKind:"event",eventId:this.query.eventId},true);
     const nsAfter=after.startsWith(`${ns.visibility}:`) ? after.slice(ns.visibility.length+1):"";
     return this.store.candidates(ns,this.query.q ? terms(this.query.q):[],
       this.query.subjectId ? [this.query.subjectId]:matched.map(s=>s.subjectId),nsAfter,301,
@@ -61,7 +63,7 @@ export class V2Browser {
       if (visited.has(id)) return;
       if (visited.size>=512) throw new BotError(503,"Fact browser scan budget exceeded");
       visited.add(id);
-      const row=await this.store.read(ns,id);
+      const row=await this.store.read(ns,id,this.query.eventId);
       if (!row || row.sources.some(s=>!this.retained(ns,s.botId))) return;
       reads.set(id,row);this.reads.push({ns,id,snapshot:JSON.stringify(row)});
     };
@@ -90,8 +92,12 @@ export class V2Browser {
     for (const subject of [row.from,row.to].filter(s=>!this.query.pageId || s.wikiPageId===this.query.pageId))
       window.subjects.set(`${ns.visibility}:${subject.subjectId}`,{...publicSubject(subject),visibility:ns.visibility});
     const start=this.query.evidenceStart;
+    const provenance=row.sources.filter(source=>{
+      if(!this.metadataAllowed(ns,source.botId))return false;
+      this.metadataReads.push({ns,bot:source.botId});return true;
+    });
     window.rows.push({...edgeDisplay(row,item),visibility:ns.visibility,evidence:row.edge.evidence.slice(start,start+4),
-      evidenceStart:start,evidenceTotal:row.edge.evidence.length,provenance:row.sources.slice(start,start+20),provenanceTotal:row.sources.length,
+      evidenceStart:start,evidenceTotal:row.edge.evidence.length,provenance:provenance.slice(start,start+20),provenanceTotal:provenance.length,
       changes:item.changes.map(e=>({edgeId:e.edgeId,description:e.description,time:e.time}))});
   }
 }

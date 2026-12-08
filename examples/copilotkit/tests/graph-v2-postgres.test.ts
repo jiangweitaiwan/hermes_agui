@@ -87,3 +87,51 @@ test.skipIf(!url)("Cloud Tasks reconciliation retries completed jobs with missin
   await tasks.reconcile(vectors.key);expect(queued).not.toContain(id);
  }finally{delete process.env[env];await f.close();}
 });
+test.skipIf(!url)("PG provenance: separate runs, event membership, scoped evidence, bounded metadata and revoke",async()=>{
+ const f=await fixture();try {
+  const {writeGraph}=await import("../server/graph/v2-store");
+  const {V2RetrievalStore}=await import("../server/graph/v2-retrieval-store");
+  const {ProvenanceBrowser}=await import("../server/graph/provenance-browser");
+  const {parseQuery}=await import("../server/graph/browser-query");
+  const retrieval=new V2RetrievalStore(f.store),jobs:string[]=[];
+  for(const run of ["a","b"]) {
+   const input={title:"Session",content:meeting,mime:"text/plain",idempotencyKey:run};
+   const origin={provenance:{botId:"a",threadId:"thread",runId:run},classification:"user-stated",knowledgeHash:"same",
+    referenceTime:{instant:"2026-11-03T08:00:00.000Z",timezone:"Asia/Taipei"},evidence:{user:meeting,confirmed:false,assistants:[]}};
+   const id=await f.queue.enqueue(f.ns,input,origin);jobs.push(id);expect(await f.queue.enqueue(f.ns,input,origin)).toBe(id);
+   const source=await f.queue.source(await f.queue.status(f.ns,id));
+   const pub=await compileV2(f.queue,fixtureModel(),f.ns,source,new AbortController().signal),eventId=`event_${run}`;
+   await f.store.transaction(f.ns,client=>writeGraph(postgresGraphConnection(client),namespaceKey(f.ns),
+    {...pub,events:pub.events.map(e=>({...e,eventId})),edges:pub.edges.map(e=>({...e,eventId}))},source));
+  }
+  expect(jobs[0]).not.toBe(jobs[1]);
+  const a=await retrieval.related(f.ns,{factKind:"event",eventId:"event_a"}),b=await retrieval.related(f.ns,{factKind:"event",eventId:"event_b"});
+  const edge=a.find(id=>b.includes(id))!;expect(edge).toBeTruthy();
+  expect((await retrieval.read(f.ns,edge,"event_b"))?.sources).toEqual([{botId:"a",threadId:"thread",runId:"b"}]);
+  const browser=(endpoint:string,params:string)=>new ProvenanceBrowser(retrieval,[f.ns],parseQuery(new URL(`http://local/?${params}`),endpoint),()=>true,async(_,sources)=>sources.map(()=>"browser-thread"));
+  const first=await browser("sources",`edgeId=${edge}&limit=1`).sources("pg");expect(first.nextCursor).toBeTruthy();
+  const second=await browser("sources",`edgeId=${edge}&limit=1&cursor=${first.nextCursor}`).sources("pg");
+  expect(second.sources[0].sourceId).not.toBe(first.sources[0].sourceId);
+  expect((await browser("sources","eventId=event_a").sources("event")).sources[0].provenance).toMatchObject({runId:"a"});
+  expect((await browser("events",`edgeId=${edge}`).events("events")).events).toHaveLength(2);
+  await f.queue.revoke(f.ns,(await f.queue.status(f.ns,jobs[0])).source);
+  expect((await browser("sources","eventId=event_a").sources("revoked")).sources).toEqual([]);
+  expect(await f.queue.enqueue(f.ns,{title:"Session",content:meeting,mime:"text/plain",idempotencyKey:"a"},
+   {provenance:{botId:"a",threadId:"thread",runId:"a"},classification:"user-stated",knowledgeHash:"same",referenceTime:{instant:"2026-11-03T08:00:00.000Z",timezone:"Asia/Taipei"},evidence:{user:meeting,confirmed:false,assistants:[]}})).toBe(jobs[0]);
+ }finally{await f.close();}
+});
+
+test.skipIf(!url)("PG thread mapping batch translates host IDs without creating or crossing tenant mappings",async()=>{
+ const f=await fixture();const {PostgresThreadMappings}=await import("../server/storage/thread-mappings");
+ const mapping=new PostgresThreadMappings(url!);
+ try {
+  await f.store.pool.query(`INSERT INTO hermes_agui_runtime.thread_mappings(project,principal,bot,browser_thread,host_thread)
+   VALUES ($1,$2,'a','browser-a','host-a'),($3,$4,'b','browser-b','host-b')`,[f.ns.projectId,f.ns.principal,f.ns.projectId,f.ns.principal]);
+  const requested=[{botId:"a",threadId:"host-a"},{botId:"b",threadId:"host-b"},{botId:"a",threadId:"host-b"},{botId:"b",threadId:"missing"}];
+  expect(await mapping.hostThread(f.ns,"browser-a")).toBe("host-a");
+  expect(await mapping.hostThread({...f.ns,principal:"other"},"browser-a")).toBeUndefined();
+  expect(await mapping.hostThread(f.ns,"missing")).toBeUndefined();
+  expect(await mapping.browserThreads(f.ns,requested)).toEqual(["browser-a","browser-b",undefined,undefined]);
+  expect(await mapping.browserThreads({...f.ns,principal:"other"},requested)).toEqual([undefined,undefined,undefined,undefined]);
+ }finally{await mapping.close();await f.close();}
+});

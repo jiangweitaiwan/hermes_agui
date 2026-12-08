@@ -12,6 +12,7 @@ interface VisiblePage { ns: Namespace; key: string; revision: string; page: Page
 const MAX_SCAN = 300, MAX_BYTES = 8 * 1024 * 1024;
 /** Bounded immutable reads; revalidate pointers, provenance and ACL after every asynchronous assembly. */
 export class GraphBrowser<R extends BrowserRevision> {
+  private metadataReads:{ns:Namespace;bot:string}[]=[];
   private bytes = 0;
   private parsed = 0;
   private jobsPartial = false;
@@ -19,7 +20,8 @@ export class GraphBrowser<R extends BrowserRevision> {
   private owners = new Map<string, { ns: Namespace; bot: string }>();
   readonly namespaces: Namespace[];
   constructor(readonly store: BrowserStore<R>, namespace: Omit<Namespace, "visibility">, readonly query: BrowserQuery,
-    readonly retained: (ns: Namespace, bot: string) => boolean) {
+    readonly retained: (ns: Namespace, bot: string) => boolean,
+    readonly metadataAllowed: (ns:Namespace,bot:string)=>boolean = retained) {
     this.namespaces = (["bot_private", "project_shared"] as Visibility[])
       .filter(v => query.scope === "all" || query.scope === v).map(visibility => ({ ...namespace, visibility }));
   }
@@ -29,6 +31,7 @@ export class GraphBrowser<R extends BrowserRevision> {
     return true;
   }
   async revalidate() {
+    if(this.metadataReads.some(row=>!this.metadataAllowed(row.ns,row.bot)))throw new BotError(404,"Source access changed");
     for (const { ns, bot } of this.owners.values()) {
       if (!this.retained(ns, bot)) throw new BotError(404, "Memory access changed");
     }
@@ -105,7 +108,10 @@ export class GraphBrowser<R extends BrowserRevision> {
     if (!row) throw new BotError(404, "Unknown page");
     const related = (await Promise.all(row.page.links.map(target => this.read(ns!, target)))).filter((r): r is VisiblePage => !!r).map(r => r.summary);
     return { ...row.summary, revisionId: row.revision, tags: row.page.tags, body: row.page.body,
-      related, provenance: row.page.sources };
+      related, provenance: row.page.sources.filter(source=>{
+        if(!this.metadataAllowed(ns!,source.botId))return false;
+        this.metadataReads.push({ns:ns!,bot:source.botId});return true;
+      }) };
   }
   private async readCandidates(candidates: { ns: Namespace; id: string }[]) {
     const rows = [];

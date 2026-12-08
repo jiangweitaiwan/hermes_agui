@@ -53,4 +53,17 @@ CREATE TABLE IF NOT EXISTS graph_source_times (
 CREATE TABLE IF NOT EXISTS graph_fact_tokens (
  ns text NOT NULL,edge_id text NOT NULL,token text NOT NULL CHECK(length(token) BETWEEN 1 AND 1000),
  PRIMARY KEY(ns,token,edge_id),FOREIGN KEY(ns,edge_id) REFERENCES graph_fact_edges(ns,edge_id));
+CREATE TABLE IF NOT EXISTS graph_event_edge_evidence (
+ ns text NOT NULL,event_id text NOT NULL,edge_id text NOT NULL,source_id text NOT NULL,source_version integer NOT NULL,quote_hash text NOT NULL,
+ PRIMARY KEY(ns,event_id,edge_id,source_id,source_version,quote_hash),
+ FOREIGN KEY(ns,event_id) REFERENCES graph_events(ns,event_id),
+ FOREIGN KEY(ns,edge_id,source_id,source_version,quote_hash) REFERENCES graph_edge_evidence(ns,edge_id,source_id,source_version,quote_hash));
+CREATE INDEX IF NOT EXISTS graph_event_edge_lookup ON graph_event_edge_evidence(ns,edge_id,event_id);
+CREATE INDEX IF NOT EXISTS graph_attribute_subject ON graph_subject_attribute_evidence(ns,subject_id,source_id,source_version);
+`;
+export const eventMembershipBackfill = `INSERT OR IGNORE INTO graph_event_edge_evidence
+ SELECT e.ns,f.event_id,e.edge_id,e.source_id,e.source_version,e.quote_hash FROM graph_edge_evidence e
+ JOIN graph_fact_edges f ON f.ns=e.ns AND f.edge_id=e.edge_id
+ WHERE f.event_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM graph_edge_evidence other
+   WHERE other.ns=e.ns AND other.edge_id=e.edge_id AND (other.source_id<>e.source_id OR other.source_version<>e.source_version)) AND NOT EXISTS (SELECT 1 FROM graph_event_edge_evidence m WHERE m.ns=e.ns AND m.edge_id=e.edge_id);
 `;

@@ -249,3 +249,42 @@ test("V2 facts API: grouped subject detail, evidence windows, current/history, c
  const bot=f.registry.get("a")!;bot.record.status="disabled";f.registry.put(bot);
  expect((await (await f.request("a/facts")).json()).edges).toEqual([]);
 });
+test("provenance endpoints apply ownership, input validation, source validity and metadata-only responses",async()=>{
+ const f=await fixture();const {WikiCompiler}=await import("../server/graph/compiler"),{meeting,fixtureModel}=await import("./fixtures/graph-v2/model");
+ const job=f.queue.enqueue(ns,{title:"meeting",content:meeting,mime:"text/plain",idempotencyKey:"provenance"},
+  {provenance:{botId:"a",threadId:"private-thread",runId:"run"},classification:"user-stated",referenceTime:{instant:"2026-11-03T08:00:00.000Z",timezone:"Asia/Taipei"},evidence:{user:meeting,confirmed:false,assistants:[]}});
+ await new WikiCompiler(f.queue,fixtureModel(),120000,"v2").processJob(ns,job);
+ const events=await (await f.request("a/events")).json();expect(events.events).toHaveLength(1);
+ const path=`a/sources?eventId=${events.events[0].eventId}`;
+ expect((await f.request(path,"")).status).toBe(401);expect((await f.request(path,"other")).status).toBe(404);
+ const response=await f.request(path);expect(response.headers.get("cache-control")).toBe("no-store");
+ const sources=await response.json();expect(sources.sources).toHaveLength(1);expect(sources.sources[0]).toMatchObject({availability:"unavailable",provenance:{threadId:"private-thread"}});
+ expect(JSON.stringify(sources)).not.toMatch(/quote|content|object_key|lease|token/);
+ for(const query of ["","?eventId=x&edgeId=y","?eventId=x&limit=9999","?eventId=x&cursor=bad"])expect((await f.request(`a/sources${query}`)).status).toBe(400);
+ f.queue.revoke(ns,f.queue.status(ns,job).source);
+ expect((await (await f.request(path)).json()).sources).toEqual([]);
+ expect((await (await f.request("a/events")).json()).events).toEqual([]);
+});
+test("ownership loss never exposes private session metadata",async()=>{
+ const f=await fixture();const {WikiCompiler}=await import("../server/graph/compiler"),{meeting,fixtureModel}=await import("./fixtures/graph-v2/model");
+ const shared={...ns,botId:"b",visibility:"project_shared" as const};
+ const job=f.queue.enqueue(shared,{title:"meeting",content:meeting,mime:"text/plain",idempotencyKey:"other-owner"},
+  {provenance:{botId:"b",threadId:"OWNER-B-PRIVATE-THREAD",runId:"OWNER-B-RUN"},classification:"user-stated",referenceTime:{instant:"2026-11-03T08:00:00.000Z",timezone:"Asia/Taipei"},evidence:{user:meeting,confirmed:false,assistants:[]}});
+ await new WikiCompiler(f.queue,fixtureModel(),120000,"v2").processJob(shared,job);
+ const subject=(await f.queue.graphSubjects(shared))[0];
+ const b=f.registry.get("b")!;b.record.ownerId="separate-owner";f.registry.put(b);
+ for(const path of [`a/pages/project_shared/${subject.wikiPageId}`,"a/facts?scope=project_shared&view=history","a/network?scope=project_shared"]){
+  const response=await f.request(path);expect(response.status).toBe(path.includes("/pages/")?404:200);expect(await response.text()).not.toMatch(/OWNER-B-PRIVATE-THREAD|OWNER-B-RUN/);
+ }
+ expect((await(await f.request("a/events?scope=project_shared")).json()).events).toEqual([]);
+ expect((await(await f.request(`a/sources?scope=project_shared&subjectId=${subject.subjectId}`)).json()).sources).toEqual([]);
+});
+
+test("shared Wiki knowledge and private Session metadata have separate read permissions",async()=>{
+ const f=await fixture(false);
+ const {GraphBrowser}=await import("../server/graph/browser");
+ const {parseQuery}=await import("../server/graph/browser-query");
+ const browser=new GraphBrowser(f.store,ns,parseQuery(new URL("http://local/?scope=project_shared"),"detail"),()=>true,()=>false);
+ const detail=await browser.detail("project_shared","same");expect(detail.body).toContain("shared");expect(detail.provenance).toEqual([]);
+ await browser.revalidate();
+});

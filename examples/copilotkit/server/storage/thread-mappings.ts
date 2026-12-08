@@ -28,6 +28,7 @@ export type DelegationAdmission =
 export interface ThreadMappings {
   admitDelegation(scope: ThreadScope, call: DelegationMapping): Promise<DelegationAdmission>;
   resolve(scope: ThreadScope, browserThread: string, legacyHostThread: string): Promise<string>;
+  browserThreads?(scope:ThreadScope,sources:{botId:string;threadId:string}[]):Promise<(string|undefined)[]>;
 }
 
 export class PostgresThreadMappings implements ThreadMappings {
@@ -75,6 +76,20 @@ export class PostgresThreadMappings implements ThreadMappings {
     return matches ? { status: "existing", ids: existingIds } : { status: "conflict" };
   }
 
+  async hostThread(scope:ThreadScope,browserThread:string) {
+    const {rows}=await this.pool.query<{host_thread:string}>(`SELECT host_thread FROM hermes_agui_runtime.thread_mappings
+      WHERE project=$1 AND principal=$2 AND bot=$3 AND browser_thread=$4`,[scope.projectId,scope.principal,scope.botId,browserThread]);
+    return rows[0]?.host_thread;
+  }
+  async browserThreads(scope:ThreadScope,sources:{botId:string;threadId:string}[]) {
+    if(!sources.length)return [];
+    const {rows}=await this.pool.query<{bot:string;host_thread:string;browser_thread:string}>(`SELECT bot,host_thread,browser_thread
+      FROM hermes_agui_runtime.thread_mappings WHERE project=$1 AND principal=$2
+      AND (bot,host_thread) IN (SELECT * FROM unnest($3::text[],$4::text[]))`,
+      [scope.projectId,scope.principal,sources.map(s=>s.botId),sources.map(s=>s.threadId)]);
+    const mapping=new Map(rows.map(row=>[JSON.stringify([row.bot,row.host_thread]),row.browser_thread]));
+    return sources.map(source=>mapping.get(JSON.stringify([source.botId,source.threadId])));
+  }
   async list(scope: ThreadScope) {
     const { rows } = await this.pool.query<{ threadId: string }>(`SELECT browser_thread AS "threadId" FROM hermes_agui_runtime.thread_mappings
       WHERE (project,principal,bot)=($1,$2,$3) ORDER BY created_at DESC LIMIT 100`, [scope.projectId, scope.principal, scope.botId]);

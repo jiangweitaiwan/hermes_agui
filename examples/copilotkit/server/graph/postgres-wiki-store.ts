@@ -38,6 +38,7 @@ export class PostgresWikiStore implements RetrievalStore, EmbeddingStore {
     // Readiness checks schema/grants, not relationships between stored rows.
     // A large LIMIT 0 join can exhaust the statement budget during planning.
     const probes = {
+      graph_event_edge_evidence: "ns,event_id,edge_id,source_id,source_version,quote_hash",
       graph_fact_tokens: "ns,edge_id,token",
       graph_revisions: "ns,page,revision,generation",
       graph_pages: "ns,page,revision",

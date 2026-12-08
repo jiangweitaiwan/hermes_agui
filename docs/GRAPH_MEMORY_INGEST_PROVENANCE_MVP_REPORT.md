@@ -1,8 +1,8 @@
-# Graph Memory MVP：Phase 1–2 階段報告
+# Graph Memory MVP：Phase 1–5 實作報告
 
 日期：2026-12-08（Asia/Taipei）。基準：`195170616de3bc63a913561779c56b3a1b96f98c`。
 分支：`codex/graph-memory-phase1-2`；工作目錄：`/workspace/work/hermes-memory-mvp`。
-本輪只實作 Admission 與 Document Event-driven，沒有實作 Phase 3／4，沒有部署或 push。
+以下第 1–6 節保留 Phase 1–2 的階段記錄；本輪接續的 Phase 3–5 結果見第 7 節。兩輪均未部署或 push。
 
 ## 1. 實作範圍與檔案
 
@@ -118,3 +118,123 @@ protected prompt 改變 code task fingerprint，managed release 與 Host policy 
 3. 實作雙 Event 共 Edge 的最小測試，確認 membership 與 evidence 歸屬後才決定是否加最小關聯結構。
 4. 同步取消 PostgreSQL／SQLite 跨 Run knowledgeHash Job 重用，保留 Run idempotency。
 5. 實作 provenance query、來源有效性／ACL／分頁，再進入 UI；不要將本輪範圍擴成全量 re-ingest。
+
+
+## 7. Phase 3–5 MVP（2026-12-08，Asia/Taipei）
+
+基準：`5cb7abb3e790eed2d0f5c17818af1142c6f24533`；分支：`codex/graph-memory-phase3-5`。
+遠端指定分支已確認正好指向此基準；保留 Phase 1–2 實作。沒有新增 LLM 呼叫階段、Secret service、Cloud infrastructure 或全量 re-ingest。
+
+### 7.1 修改檔案
+
+除部署／計畫／本報告外，以下路徑相對 `examples/copilotkit/`：
+
+| 檔案 | 變更 |
+| --- | --- |
+| server/graph/ingest-queue.ts、postgres-ingest-queue.ts | 移除跨 Run knowledgeHash Job 重用／寫入；保留 Run key、衝突檢查及 revoked replay acknowledgement |
+| server/graph/v2-store.ts | 同一 publication transaction 寫 Event–Edge–Evidence membership；SQLite numbered placeholder 正確映射到參數 |
+| server/graph/v2-sqlite-schema.ts | 最小 membership、必要索引及一次性保守回填 |
+| server/storage/migrations/017_event_edge_evidence.sql | PostgreSQL 相同結構與保守歷史回填 |
+| server/graph/v2-retrieval-store.ts | Event expansion 使用完整 membership；Event-scoped read 只取精確 evidence |
+| server/graph/provenance-browser.ts（新增） | metadata-only Edge／Event／Subject＋Attribute sources、Related Events、ACL、分頁與回應前重驗 |
+| server/graph/browser-query.ts、browser-types.ts、api.ts | events／sources GET 契約、輸入驗證與 ownership 檢查 |
+| server/graph/browser.ts、v2-browser.ts | 現有 Wiki／facts／network response 的私人 Session metadata 同步套用 owner ACL；Event browser 維持正確 eventId |
+| server/graph/postgres-wiki-store.ts | readiness probe 新 membership 表 |
+| server/storage/thread-mappings.ts、server/thread-api.ts、server/application.ts | 批次 Host → browser Thread mapping；不建立 mapping，不改原 history 授權 |
+| frontend/memory/SourcePanel.tsx（新增） | Related Events、Event details／members、分頁 Sources、Thread／Run 聚合、Open Session、不可用狀態 |
+| frontend/memory/FactTimeline.tsx、frontend/api/graph.ts | Subject／Edge 接入來源與事件，展開時才查詢 |
+| frontend/workspace/AppShell.tsx、frontend/BotThreads.tsx、frontend/ThreadChat.tsx | 沿用 Bot／Thread 選擇與 history 載入；保留既有對話操作 |
+| tests/graph-provenance-mvp.test.ts（新增） | SQLite Run 冪等、membership、精確 evidence、歷史回填限制、來源分頁／ACL／撤銷／Attribute／Thread 聚合 |
+| tests/graph-v2-postgres.test.ts | 同步 PostgreSQL contracts 與批次 Thread mapping 隔離 |
+| tests/graph-browser.test.ts | 真實 Application API 輸入／ownership／no-store／revocation，以及跨 owner 私人 metadata 隔離 |
+| tests/wiki-evolution.test.ts | 舊跨 Run 去重預期改成保留兩筆 Job；原 revoked replay 行為保留 |
+| tests/browser/graph-provenance.spec.ts、playwright.provenance.config.ts（新增） | 真實 Browser API 與 Open Session／deleted history UI contracts |
+| repository deploy/gcp/database-grants.sql、deploy/gcp/README.md | 新 membership grants、migration／image／maintenance 與 Scheduler 文件 |
+
+### 7.2 Membership 檢查與最小結構例外
+
+舊 writer 以 semantic hash 去重 Edge，`INSERT ... ON CONFLICT DO NOTHING` 只保留第一筆 `event_id`。
+雙 Event 共用已知時間、相同語意 Edge 的實驗證實：第二個 Event 雖存在，無法由 `graph_fact_edges.event_id` 找到該 Edge；
+`graph_edge_evidence` 則保留不同 Run 的 evidence。直接將全部 evidence 當成任一 Event 的來源會錯誤混合。
+
+因此依計畫第 24 節允許的 integrity 例外，新增 `graph_event_edge_evidence`：
+`(ns,event_id,edge_id,source_id,source_version,quote_hash)`。
+它只連接 Event 與既有 Evidence 的完整主鍵，具有 Event FK 與 Evidence FK，沒有 Session／Thread／Run 欄位，
+不是 `graph_event_sources` 或 `graph_node_evidence`。與 Source、Graph publication、Wiki CAS、Job lease completion 共用 transaction。
+原 edge.event_id 留作既有相容欄位，Event Browser 查詢改用完整 membership；不重構 Retriever／Storyteller。
+
+索引：membership PK 覆蓋 namespace＋event；反向 index 覆蓋 namespace＋edge；新增 Attribute subject index。
+原 from／to、edge evidence、source version 索引保留。沒有 materialized view、cache service 或 source 副本。
+
+歷史只有單一 Source/version 的 Edge 可從儲存的 event pointer 確定回填。
+混合多來源 Edge 不回填未知 Event 歸屬，其 Edge Sources 仍可查詢；已遺失的 membership 不猜測復原。
+SQLite 初次建立 membership 時才回填，與建表同 transaction，不在每次 Browser 請求掃描歷史。
+
+### 7.3 去重與查詢契約
+
+SQLite／PostgreSQL 新 Session 都只由原 Run idempotency key 決定重送；相同內容的不同 Run 建立各自 Source／Job。
+`knowledgeHash` 保留作既有 fingerprint 相容輸入，但不再讀寫 knowledge Job mapping；不刪既有資料表／keys。
+舊版已因 knowledgeHash 合併的歷史 Run 不能憑空還原。已撤銷 Run 重送只 acknowledge 原 Job，不重新發佈。
+文件 content／version／idempotency 去重契約維持原狀。
+
+- Edge Sources：Edge → 有效 Evidence → Source/version → Session Origin。
+- Event Sources：Event → 精確 membership → 有效 Edge／Source/version → Session Origin，distinct Source/version。
+- Subject Sources：相關 Edge 的 Events → 全 Event Sources，再 union 該 Subject Attribute Evidence；不追蹤所有 mention。
+- Attribute-only Subject 不需 Event／Edge 即可有來源。
+
+來源與事件皆有 filter-bound cursor、最多 300 candidates／request、nextCursor／partial。
+Event metadata 批次查 owner；Source metadata 以 JOIN／UNION 批次讀取，Thread mapping 批次反查，均不下載 Raw Source。
+Source validity 沿用 deleted／version 語意，撤銷後立即從有效查詢消失；metadata／mapping／ownership 在回應前再驗一次。
+來源列表僅回傳有權擁有該 Bot 的 Session metadata；既有 Shared Wiki／facts namespace 授權不變，另外過濾無權擁有的 Bot 之私人 Thread／Run metadata；
+原有 composition 仍要求 project 內各 owner 使用不同 principal，不放寬跨 principal 存取。
+既有 `ProvenanceSchema` 不變，新的 SourceReference 包裝 sourceId／version、visibility 與 availability，避免要求 LLM 產生來源欄位。
+
+### 7.4 前端與 Session navigation
+
+Subject Detail 顯示 Wiki／Relations、Related Events、Sources；Event 顯示 title／summary／time、member Subjects／Edges 及 Sources。
+Edge Detail 保留 evidence 並增加來源操作。查詢依展開動作發生，來源清單每頁依 `(botId,threadId)` 去重，保留 Run 集合；
+下一頁取代視窗，不預載所有歷史 Session。MVP 不新增 Run message 定位或 LLM Thread title。
+
+Open Session 使用 server-resolved browserThreadId，先 GET 原 history API 成功才選 Bot／Thread 並載入該對話。
+原 history API 仍檢查 Bot ownership，改用 scope＋browserThread 的精確 mapping 查詢，不受最近 100 筆 list 視窗限制、不建立 mapping。
+無 mapping 時不提供開啟按鈕；history 刪除／撤權／讀取失敗時不導航，顯示不可用。
+Local Mode 未保存 history mapping 時維持不可用，不假造新 Thread。其他 Thread 操作與原 history API 授權保留。
+
+### 7.5 驗證
+
+在獨立 `5cb7abb` worktree 執行最小基準 probe，兩項契約都失敗：不同 Run 重用同一 Job、共用 Edge 只保存一個 event pointer；修改後由 SQLite／PostgreSQL regression 覆蓋。
+
+| 最終檢查 | 結果 |
+| --- | --- |
+| 基準 `5cb7abb` 最小 probe | 兩項預期失敗：跨 Run 合併 Job、共用 Edge 喪失第二個 Event pointer |
+| disposable PostgreSQL migration 001–017 | 全部成功；新表 SELECT／INSERT 最小角色 smoke 成功 |
+| 相關 11 個 Vitest files（含 Phase 1–2／SQLite／PG／Browser API／Thread mappings） | **78 passed**，沒有 skipped |
+| Event member association 相容性與最後 storage 變更（4 files） | **25 passed** |
+| 其餘全量：`npm test -- --exclude tests/llm-vertex-flow.test.ts`，使用全新 PostgreSQL DB 與可用 HERMES_PYTHON | **290 passed、8 skipped**；50 passed files、4 skipped files，沒有失敗／未處理 error |
+| `llm-vertex-flow.test.ts` 單獨執行（包含未修改基準） | 1 failed、1 skipped；native fixture 缺 `ruamel.yaml`，基準相同，未宣稱完整 suite 全綠 |
+| `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium npm exec playwright -- test --config playwright.provenance.config.ts` | **2 passed**；Subject／Event／Edge UI、Open Session 與 deleted history |
+| `npm run build` | 通過；保留既有 Vite 大型 chunk warning |
+| `npm exec tsc -- --noEmit` | 通過 |
+| `python scripts/check --base 5cb7abb` | 缺 ruff 0.15.22，ruff／health 無法執行 |
+| 其餘 15 個 guards | 14 通過；no-tmp 為基準既有 host-config.yaml／artifacts 共 6 處 literal，未改相關檔案 |
+| `git diff --check` | 通過 |
+
+8 skipped 分別為：event-driven-postgres 2（缺 AGUI_LLM_TEST_HOST_PYTHON）、llm-embedding-durable 1、
+llm-validation-cloud 2、migrations 3（未配置各自的 Host／cloud 整合環境）。Runtime migration 另以本輪 disposable DB 實際執行。
+Cloud Tasks tests 使用 mock transport；沒有用 mock 結果宣稱真實 IAM／Cloud delivery 已通過。
+沒有安裝大型 Python runtime、變更 lockfile 或修改非本次範圍的失敗來掩蓋環境限制。
+
+Browser 第一個測試使用真實 Application／Graph API／SQLite 與 fixture LLM。
+Open Session 測試沿用真實 Graph 回應，但以明確 route fixtures 提供 availability、browser Thread mapping 與 Host history，
+驗證 UI 導航／內容載入／刪除處理；不是 live GCP 或完整 Host end-to-end。
+PostgreSQL 使用 disposable local PostgreSQL 16 與 FilesystemGraphObjects（mock GCS），沒有接觸遠端資料庫或真實 Tasks。
+
+### 7.6 部署與限制
+
+需重新 build Runtime（含前端）與 Graph Worker；先由 schema owner 執行 migration 017，再套用新增 membership `SELECT,INSERT` grants，
+依既有 maintenance／consumer fences 排空／凍結及恢復，避免舊 writer 混跑。
+Python Host、IAM、Cloud Tasks queue、OIDC、Scheduler 維持既有設定；Scheduler 繼續補派 outbox、撤銷衍生重建與 indexing。
+完整步驟見 `deploy/gcp/README.md`。本輪沒有部署、push、新 GitHub Actions 或 Recovery 設施。
+
+剩餘限制：歷史漏 ingest／跨 Run 舊 Job 重用／多來源已遺失 membership 不可還原；Thread 在各來源分頁內聚合；
+沒有可用 mapping／history 的來源只顯示不可用；真實 GCS、Cloud Tasks IAM、staging rollout 需沿原部署流程驗證。

@@ -27,3 +27,6 @@ GRANT SELECT,INSERT ON hermes_agui_runtime.graph_subjects,hermes_agui_runtime.gr
 GRANT SELECT,INSERT,UPDATE,DELETE ON hermes_agui_runtime.graph_edge_embeddings TO hermes_runtime;
 -- Runtime 010: derived lexical index; rebuildable independently of immutable facts.
 GRANT SELECT,INSERT,DELETE ON hermes_agui_runtime.graph_fact_tokens TO hermes_runtime;
+
+-- Runtime 017: immutable event membership bound to an exact evidence key.
+GRANT SELECT,INSERT ON hermes_agui_runtime.graph_event_edge_evidence TO hermes_runtime;

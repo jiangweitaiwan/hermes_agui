@@ -15,9 +15,8 @@ export function threadApi(application: ReturnType<typeof createApplication>, map
     const scope = { botId: match[1], principal: identity.principal, projectId: identity.projectId };
     if (!match[2]) return request.method === "GET" ? Response.json(await mappings.list(scope)) : new Response(null, { status: 405 });
     const thread = decodeURIComponent(match[2]);
-    const existing = await mappings.list(scope);
-    if (!existing.some(value => value.threadId === thread)) return new Response(null, { status: 404 });
-    const hostThread = await mappings.resolve(scope, thread, thread);
+    const hostThread = await mappings.hostThread(scope, thread);
+    if (!hostThread) return new Response(null, { status: 404 });
     const action = match[3];
     if ((action === "cancel" ? "POST" : "GET") !== request.method) return new Response(null, { status: 405 });
     const suffix = action.startsWith("runs/") ? `runs/${encodeURIComponent(decodeURIComponent(match[4]))}/events${new URL(request.url).search}` : action;

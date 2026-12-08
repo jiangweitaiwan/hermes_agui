@@ -80,18 +80,18 @@ test.each(["interrupt", "error", "cancel", "disconnect", "mismatch", "open-messa
   expect(store.db.prepare("SELECT count(*) AS n FROM ingest_jobs").get()!.n).toBe(0);
   if (mode === "resume") expect(sessions.metrics.resumeSkipped).toBe(1);
 });
-test("reasoning and unapproved tool output are excluded; repeated completion, repeated knowledge and restart deduplicate", () => {
+test("reasoning and unapproved tool output are excluded; repeated completion and restart deduplicate while separate runs retain sources", () => {
   const { store, sessions, root } = setup();
   const stream = events();
   stream.splice(2, 0, { type: "REASONING_MESSAGE_CONTENT", delta: "hidden reasoning" } as any,
     { type: "TOOL_CALL_RESULT", content: "tool secret" } as any);
   observe(sessions, "run", stream); observe(sessions); observe(sessions, "another");
-  expect(store.db.prepare("SELECT count(*) AS n FROM ingest_jobs").get()!.n).toBe(1);
+  expect(store.db.prepare("SELECT count(*) AS n FROM ingest_jobs").get()!.n).toBe(2);
   expect(String(store.db.prepare("SELECT content FROM document_sources").get()!.content)).not.toMatch(/hidden reasoning|tool secret/);
   store.close(); stores.splice(stores.indexOf(store), 1);
   const reopened = new WikiStore(root); stores.push(reopened);
   observe(new SessionIngestor(new DocumentIngestor(reopened)));
-  expect(reopened.db.prepare("SELECT count(*) AS n FROM ingest_jobs").get()!.n).toBe(1);
+  expect(reopened.db.prepare("SELECT count(*) AS n FROM ingest_jobs").get()!.n).toBe(2);
 });
 test("a completion retries after storage failure and cannot republish after revocation", async () => {
   const { store, queue, sessions } = setup();

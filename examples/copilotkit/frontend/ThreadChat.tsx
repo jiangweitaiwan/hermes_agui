@@ -9,9 +9,10 @@ interface ThreadChatProps {
   botId: string;
   threadId: string;
   visible: boolean;
+  loadHistory?:boolean;
 }
 
-export function ThreadChat({ botId, threadId, visible }: ThreadChatProps) {
+export function ThreadChat({ botId, threadId, visible, loadHistory }: ThreadChatProps) {
   const { agent, isReady } = useAgent({ agentId: `chat-${botId}-${threadId}`, runtimeAgentId: botId, threadId });
   const { copilotkit } = useCopilotKit();
   const [draft, setDraft] = useState("");
@@ -50,8 +51,8 @@ export function ThreadChat({ botId, threadId, visible }: ThreadChatProps) {
     agent.setMessages(messages);
   }
   useEffect(() => {
-    if (cloudEnabled && isReady) void reload().catch(() => setError("無法載入歷史，請重新連線"));
-  }, [isReady, botId, threadId]);
+    if ((cloudEnabled || loadHistory) && isReady) void reload().catch(() => setError("無法載入歷史，請重新連線"));
+  }, [isReady, botId, threadId, loadHistory]);
 
   async function send(text: string) {
     if (!isReady || agent.isRunning || waiting || submitting.current || !text.trim()) return;

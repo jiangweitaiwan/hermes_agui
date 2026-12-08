@@ -36,3 +36,10 @@ export interface FactsResult {
   })[];
   nextCursor:string|null; partial:boolean;
 }
+
+export interface SourceReference {
+  sourceId:string; sourceVersion:number; visibility:Visibility; provenance:Provenance;
+  availability:"available"|"unavailable"; openThreadId?:string;
+}
+export interface SourcesResult { sources:SourceReference[]; nextCursor:string|null; partial:boolean }
+export interface EventsResult { events:(import("./v2-types").MemoryEvent & {visibility:Visibility})[]; nextCursor:string|null; partial:boolean }
