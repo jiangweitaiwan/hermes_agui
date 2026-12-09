@@ -1,3 +1,4 @@
+import { environmentCredentials, managedCredentials } from "./credentials";
 import { z } from "zod";
 import { candidate, hash, ControlError, type Snapshot } from "./control-contract";
 import type { ControlStore, Release } from "./control-store";
@@ -63,6 +64,6 @@ export async function playground(store:ControlStore,body:unknown,signal:AbortSig
   if(input.draftRevision!==draft.revision)throw new ControlError(409,"Draft changed; reload");
   const active=await store.active(),snapshot=candidate(draft.config,store.policy,draft.prompts??undefined);
   // Sequential arms bound total inference concurrency. Both use the identical input and synthetic context.
-  return {baseline:await playgroundSnapshot(active.snapshot,input,signal,{transport: (await import("./managed-transport")).managedTransport,...deps}),
-    candidate:await playgroundSnapshot(snapshot,input,signal,{transport:(await import("./managed-transport")).managedTransport,...deps})};
+  return {baseline:await playgroundSnapshot(active.snapshot,input,signal,{credential:store.policy.mode==="managed"?managedCredentials(store.policy.credentialSecret):environmentCredentials,transport: (await import("./managed-transport")).managedTransport,...deps}),
+    candidate:await playgroundSnapshot(snapshot,input,signal,{credential:store.policy.mode==="managed"?managedCredentials(store.policy.credentialSecret):environmentCredentials,transport:(await import("./managed-transport")).managedTransport,...deps})};
 }

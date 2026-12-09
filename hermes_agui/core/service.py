@@ -111,6 +111,16 @@ class HermesAgentService:
         from hermes_agui.core.managed_llm import primary_route_key
         from hermes_agui.core.managed_llm import canonical_hash
         primary_key = canonical_hash([primary_route_key(registry, config.model_role), instruction]) if registry else None
+        if registry and config.llm_control is not None:
+            from hermes_agui.core.llm_registry import agent_route, is_openrouter
+            from hermes_agui.core.llm_credentials import read_openrouter
+
+            _, provider = agent_route(registry, config.model_role)
+            if is_openrouter(provider):
+                key, version = read_openrouter(config.llm_control.get("credentialSecret"))
+                config = replace(config, llm_credentials={**(config.llm_credentials or {}), provider.keyEnv: key})
+                # A secret version changes client identity, never the release fingerprint.
+                primary_key = canonical_hash([primary_key, version])
         if registry:
             import logging
             import json

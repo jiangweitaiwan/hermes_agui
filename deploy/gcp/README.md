@@ -130,3 +130,42 @@ Open Session 透過既有 thread_mappings 批次反查 browser ID，不新增 ma
 驗證：disposable PostgreSQL 執行 migration 001–017、相關 Vitest DB／API contracts；
 `npm run build`；`PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/path/to/chromium npm exec playwright -- test --config playwright.provenance.config.ts`。
 真實 GCS／Cloud Tasks IAM 與完整 Host DB 交付仍須在既有 staging 流程驗證；本輪未部署。
+
+## OpenRouter LLM Management MVP
+
+Managed Runtime、Host、Worker 必須部署本次相容版本後，才能 Publish OpenRouter release。
+沿用現有 maintenance drain／consumer fence／image rollout，不清除 DB、不重做 bootstrap，
+不新增服務或 SQL migration。既有 active release 保持原 fingerprint；Draft 會自動帶入新增的 approved provider。
+
+兩份 managed examples 在 `llmControl.approved.providers` 加入固定 OpenRouter provider，
+並以 `llmControl.credentialSecret` 指向同一個 Secret Manager resource
+`projects/PROJECT/secrets/hermes-llm-openrouter-api-key`。這是部署設定，不接受瀏覽器覆寫。
+Runtime 與 Worker 使用同份 Runtime policy；Host 使用相同 approved provider 和 credentialSecret。
+不必把 OpenRouter models 加進 approved models。Embedding 設定維持原值。
+
+由部署管理員建立專用空 Secret（不沿用其他功能共用的 Secret）：
+
+```sh
+gcloud secrets create hermes-llm-openrouter-api-key --project="$PROJECT" --replication-policy=automatic
+# 對實際 Runtime、Host、Worker Service Account 分別執行：
+gcloud secrets add-iam-policy-binding hermes-llm-openrouter-api-key --project="$PROJECT" \
+  --member="serviceAccount:$EXECUTION_SA" --role=roles/secretmanager.secretAccessor
+# 僅管理 API 所在 Runtime：
+gcloud secrets add-iam-policy-binding hermes-llm-openrouter-api-key --project="$PROJECT" \
+  --member="serviceAccount:$RUNTIME_SA" --role=roles/secretmanager.secretVersionAdder
+```
+
+若服務共用 Service Account，寫入權限也會共用；MVP 不重構現有身分架構。
+沿用既有 `google-auth-library`／Python `google-auth`（GCP extra）與 ADC，直接呼叫 Secret Manager REST，
+不增加 SDK 依賴。不將 Secret 值掛載到環境變數，不快取 key。
+未設定 key 不影響 Vertex 啟動及執行；Managed OpenRouter 讀取失敗會拒絕執行，不使用環境變數備援。
+
+完成 images／policy 更新並確認各服務 ready 後，部署管理員可於 Providers 儲存金鑰；
+API 先呼叫官方 `/api/v1/key`，成功才新增 Secret version。Tasks 選 OpenRouter、填入完整 Model Name、
+儲存 Draft、Validate、Publish。Validate 以 synthetic JSON 與 streamed tool-call probes 驗證能力；
+更新金鑰後須重新 Validate 才能 Publish。已有 release 與 rollback 使用最新 key，不固定 secret version。
+Host 下一個 Run 讀取最新 version，必要時重建 client，既有 Run 可使用原 key 完成。
+
+上線前在 staging 使用非私人測試資料驗證：Agent streaming／tool call、Graph Parser JSON、
+Runtime／Worker Secret 存取、同 Session 金鑰輪替、Vertex 混用、Publish／Rollback 與既有 run pins。
+Mock 結果不代表 GCP IAM 或真實模型驗收；本輪未執行正式部署。

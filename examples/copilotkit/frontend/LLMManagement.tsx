@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 interface Model { alias: string; provider: string; model: string; timeoutMs: number; retries: number; maxTokens: number; fallback: string[]; dimension?: number; version?: string }
 interface Registry { version: number; providers: unknown[]; models: Model[] }
 interface Draft { config: Registry; revision: number; generation: number; release_id: string }
-interface Provider { id: string; driver: string; models: string[]; modelsByRole:Record<string,string[]>;credentialAvailable: boolean | null }
+interface Provider { baseUrl?:string;modelInputMode?:"manual"|"select";supportedRoles?:string[];id: string; driver: string; models: string[]; modelsByRole:Record<string,string[]>;credentialAvailable: boolean | null }
 interface Release { release_id: string; release_fingerprint: string; created_by: string; created_at: string; reason: string }
 interface Validation { promptDiff?:unknown; regression?:unknown; candidateHash: string; revision: number; generation: number; diff: Model[]; issues: string[] }
 interface Audit { request_id:string;action:string;actor:string;created_at:string;old_release:string|null;new_release:string|null }
@@ -36,6 +36,7 @@ export function LLMManagement() {
   const [validation, setValidation] = useState<Validation>(), [error, setError] = useState("");
   const [status, setStatus] = useState(""), [busy, setBusy] = useState(false), [reason, setReason] = useState("");
   const [confirmation, setConfirmation] = useState<{ action: "publish" | "rollback"; target?: string }>();
+  const [apiKey,setApiKey]=useState("");
   const [next, setNext] = useState<string | null>(null);
   const [events,setEvents]=useState<Audit[]>([]);
   const load = useCallback(async () => {
@@ -74,11 +75,14 @@ export function LLMManagement() {
           <fieldset key={model.alias} disabled={name === "Embedding"}><legend>{model.alias}</legend>
             <label>Provider<select value={model.provider} onChange={e => {
               const provider = providers.find(p => p.id === e.target.value)!;
-              change(model.alias, { provider: provider.id, model: provider.modelsByRole[model.alias][0] });
-            }}>{providers.filter(p=>p.modelsByRole[model.alias]?.length).map(p => <option key={p.id}>{p.id}</option>)}</select></label>
-            <label>Model<select value={model.model} onChange={e => change(model.alias, { model: e.target.value })}>
+              change(model.alias, { provider: provider.id, model: provider.modelInputMode==="manual"?"":provider.modelsByRole[model.alias][0] });
+            }}>{providers.filter(p=>p.modelsByRole[model.alias]?.length || (p.modelInputMode==="manual" && p.supportedRoles?.includes(model.alias))).map(p => <option key={p.id}>{p.id}</option>)}</select></label>
+            {providers.find(p=>p.id===model.provider)?.modelInputMode==="manual" ? <>
+              <label>Model Name<input value={model.model} maxLength={200} placeholder="vendor/model" onChange={e=>change(model.alias,{model:e.target.value})}/></label>
+              {!providers.find(p=>p.id===model.provider)?.credentialAvailable && <p>請先至 Providers 設定 OpenRouter API Key。</p>}
+            </> : <label>Model<select value={model.model} onChange={e => change(model.alias, { model: e.target.value })}>
               {(providers.find(p => p.id === model.provider)?.modelsByRole[model.alias] ?? []).map(m => <option key={m}>{m}</option>)}
-            </select></label>
+            </select></label>}
             {(["timeoutMs", "retries", "maxTokens"] as const).map(key => <label key={key}>{key}<input type="number" value={model[key]}
               onChange={e => change(model.alias, { [key]: Number(e.target.value) })} /></label>)}
             <label>Fallback（逗號分隔 alias）<input value={model.fallback.join(",")} disabled={name === "Agent"}
@@ -101,6 +105,14 @@ export function LLMManagement() {
     {tab==="Embedding Migration"&&<LLMEmbedding/>}
     {tab === "Providers" && <>{providers.map(provider => <article key={provider.id}><h3>{provider.id}</h3>
       <p>{provider.driver} · Credential：{provider.credentialAvailable === null ? "ADC（需真實驗收）" : provider.credentialAvailable ? "已掛載" : "尚未掛載"}</p>
+      {provider.id==="openrouter" && <>
+        <p>Base URL（唯讀）：{provider.baseUrl}</p>
+        <label>OpenRouter API Key<input type="password" autoComplete="off" maxLength={4096} value={apiKey} onChange={e=>setApiKey(e.target.value)}/></label>
+        <button disabled={busy || !apiKey || active?.mode!=="managed"} onClick={()=>void perform(async()=>{
+          await api("providers/openrouter/credential","PUT",{apiKey});
+          setApiKey("");setValidation(undefined);setProviders(await api("providers"));setStatus("OpenRouter API Key 已儲存；新工作使用最新金鑰。");
+        })}>Save API Key</button>
+      </>}
       <p>{[...new Set(provider.models)].join(", ")}</p><button disabled={busy || !draft} onClick={() => void perform(async () => {
         const result = await api("providers/test", "POST", { providerId: provider.id, draftRevision: draft!.revision });
         setStatus(`${provider.id}: ${result.status}, ${result.latencyMs} ms`);

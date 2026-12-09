@@ -1,3 +1,4 @@
+import type { CredentialResolver } from "./credentials";
 import { execution, observe, type Observer } from "./observability";
 import { executionRelease } from "./execution-release";
 import { managedTransport } from "./managed-transport";
@@ -17,7 +18,7 @@ export const LegacyChatConfig=z.object({baseUrl:z.string().url(),model:z.string(
 export const RoleConfig=z.object({registry:RegistryConfig,role:z.string().min(1),managed:z.boolean().optional()}).strict();
 export const ChatConfig=z.union([LegacyChatConfig,RoleConfig]);
 export const EncoderConfig=z.union([EmbeddingConfig,RoleConfig]);
-export interface ClientDependencies {transport?:typeof fetch;token?:TokenSource;observe?:Observer}
+export interface ClientDependencies {credential?:CredentialResolver;transport?:typeof fetch;token?:TokenSource;observe?:Observer}
 export class RegistryLLM implements CompilerLLM {
   readonly registry:ModelRegistry;
   constructor(config:unknown,readonly role:string,readonly deps:ClientDependencies={},readonly managed=false){this.registry=new ModelRegistry(config);this.registry.model(role);}
@@ -42,7 +43,7 @@ export class RegistryLLM implements CompilerLLM {
           const started=Date.now();
           try{
             const attemptSignal=AbortSignal.any([deadline,AbortSignal.timeout(model.timeoutMs)]);
-            const client=provider.driver==="vertex"?new VertexStructuredLLMClient(provider,model,this.deps.transport,this.deps.token):new OpenAICompatibleClient(provider,model,this.deps.transport);
+            const client=provider.driver==="vertex"?new VertexStructuredLLMClient(provider,model,this.deps.transport,this.deps.token):new OpenAICompatibleClient(provider,model,this.deps.transport,this.deps.credential);
             const output=await bounded(attemptSignal,()=>client.generate(systemPrompt(stage),data,outputSchema(schema),attemptSignal));
             const parsed=validateOutput(stage,output);
             (this.deps.observe??observe)(execution(stage,started,result(stage),{phase:"provider_attempt",provider:provider.id,model:model.model,configHash:this.registry.fingerprint,...client.usage}));

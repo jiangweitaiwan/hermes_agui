@@ -9,15 +9,18 @@ import time
 import asyncio
 from pathlib import Path
 
-from hermes_agui.core.llm_registry import agent_route, fingerprint, parse_registry
+from hermes_agui.core.llm_registry import agent_route, fingerprint, is_openrouter, parse_registry
 
 
 def source_control_policy(raw):
     """The deployed Source owns task compatibility; YAML only owns approval policy."""
     if raw is None:
         return None
-    if not isinstance(raw, dict) or set(raw) - {"mode", "approved", "taskFingerprint"}:
+    if not isinstance(raw, dict) or set(raw) - {"mode", "approved", "taskFingerprint", "credentialSecret"}:
         raise ValueError("Invalid Host managed LLM policy")
+    secret = raw.get("credentialSecret")
+    if secret is not None and (not isinstance(secret, str) or not re.fullmatch(r"projects/[a-zA-Z0-9-]+/secrets/[a-zA-Z0-9_-]+", secret)):
+        raise ValueError("Invalid credential secret")
     contract = json.loads(Path(__file__).with_name("llm_task_contract.json").read_text())
     return {**raw, "taskFingerprint": contract["taskFingerprint"]}
 
@@ -86,7 +89,11 @@ def validate_snapshot(snapshot, expected_hash, policy):
         if provider not in approved.providers:
             raise ValueError("Unapproved provider")
     for model in registry.models:
-        if not any(m.provider == model.provider and m.model == model.model for m in approved.models):
+        provider = next(p for p in registry.providers if p.id == model.provider)
+        if not is_openrouter(provider) and not any(
+                m.provider == model.provider and m.model == model.model
+                and (m.alias == model.alias or (m.alias != "graph_embedding" and model.alias != "graph_embedding"))
+                for m in approved.models):
             raise ValueError("Unapproved model")
     embedding = next(m for m in registry.models if m.alias == "graph_embedding")
     if embedding != next(m for m in approved.models if m.alias == "graph_embedding"):

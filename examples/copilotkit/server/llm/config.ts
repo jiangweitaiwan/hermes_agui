@@ -14,6 +14,10 @@ const Model=z.object({alias:name,provider:name,model:z.string().min(1).max(200),
   dimension:z.number().int().min(1).max(4096).optional(),version:z.string().min(1).max(100).optional(),
 }).strict();
 export const RegistryConfig=z.object({version:z.literal(1),providers:z.array(Provider).min(1),models:z.array(Model).min(1)}).strict();
+export const OPENROUTER_URL="https://openrouter.ai/api/v1";
+export function isOpenRouter(provider:ProviderConfig):boolean {
+  return provider.id==="openrouter" && provider.driver==="openai-compatible" && provider.baseUrl===OPENROUTER_URL;
+}
 export type ModelConfig=z.infer<typeof Model>;
 export type ProviderConfig=z.infer<typeof Provider>;
 export type RegistrySettings=z.infer<typeof RegistryConfig>;
@@ -40,6 +44,7 @@ export class ModelRegistry {
 }
 function validateEndpoint(provider:ProviderConfig){
   if(provider.driver!=="openai-compatible")return;
+  if(provider.id==="openrouter" && !isOpenRouter(provider))throw new Error("Invalid OpenRouter endpoint");
   const u=new URL(provider.baseUrl);
   if(!["https:","http:"].includes(u.protocol)||u.username||u.password||u.search||u.hash)throw new Error("Invalid provider endpoint");
 }
@@ -71,6 +76,7 @@ function validateModel(registry:ModelRegistry,model:ModelConfig,roles:Set<string
   const capability=embedding?"embedding":model.alias==="agent_primary"?"chat":"structured_output";
   if(!provider.capabilities.includes(capability))throw new Error("Incompatible model capability");
   if(embedding && (!model.dimension||!model.version))throw new Error("Embedding dimension/version required");
+  if(provider.id==="openrouter" && (!isOpenRouter(provider) || embedding || model.dimension!==undefined || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(model.model)))throw new Error("Invalid OpenRouter model");
   if(provider.driver==="vertex")validateVertex(model,provider,embedding);
   for(const target of model.fallback){
     const fallback=registry.model(target);

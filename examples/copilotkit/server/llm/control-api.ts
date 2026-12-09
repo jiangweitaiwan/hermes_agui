@@ -1,3 +1,5 @@
+import { environmentCredentials, managedCredentials, secretCredentials, updateCredential, verifyCredential } from "./credentials";
+import { isOpenRouter } from "./config";
 import type { ClientDependencies } from "./client";
 import { migrationStatus, planMigration } from "./embedding-migration";
 import { playground } from "./playground";
@@ -55,16 +57,29 @@ async function readControl(store:ControlStore,path:string,url:URL){
   if(!reader)throw new ControlError(404,"Unknown route");
   return reader();
 }
-function providerOptions(store:ControlStore){
+async function providerOptions(store:ControlStore){
+  let configured=false;
+  if(store.policy.mode==="managed" && store.policy.approved.providers.some(isOpenRouter))try{await secretCredentials(store.policy.credentialSecret).read();configured=true;}catch{/* Unset credentials must not block Vertex management. */}
   return store.policy.approved.providers.map(provider=>({...provider,
+    modelInputMode:isOpenRouter(provider)?"manual":"select",
+    supportedRoles:roles.filter(role=>role!=="graph_embedding" && provider.capabilities.includes(role==="agent_primary"?"chat":"structured_output")),
     models:store.policy.approved.models.filter(m=>m.provider===provider.id).map(m=>m.model),
     modelsByRole:Object.fromEntries(roles.map(role=>[role,provider.capabilities.includes(role==="graph_embedding"?"embedding":role==="agent_primary"?"chat":"structured_output")
       ? [...new Set(store.policy.approved.models.filter(m=>m.provider===provider.id && (role==="graph_embedding"?m.alias===role:m.alias!=="graph_embedding")).map(m=>m.model))] : []])),
-    credentialAvailable:provider.driver==="vertex"?null:!!process.env[provider.keyEnv],
+    credentialAvailable:isOpenRouter(provider) && store.policy.mode==="managed"?configured:provider.driver==="vertex"?null:!!process.env[provider.keyEnv],
   }));
 }
 function mutations(store:ControlStore,probe:(input:z.infer<typeof shapes.probe>,actor:string)=>Promise<unknown>){
   return new Map<string,(body:unknown,actor:string)=>Promise<unknown>>([
+    ["PUT providers/openrouter/credential",async(body,actor)=>{
+      if(store.policy.mode!=="managed" || !store.policy.approved.providers.some(isOpenRouter))throw new ControlError(422,"Managed OpenRouter provider is not approved");
+      const input=z.object({apiKey:z.string().min(1).max(4096)}).strict().parse(body);
+      try{
+        const result=await updateCredential(input.apiKey,secretCredentials(store.policy.credentialSecret));
+        await store.audit(store.pool,"probe",actor,"credential_update openrouter: succeeded");
+        return result;
+      }catch(error){await store.audit(store.pool,"probe",actor,"credential_update openrouter: failed");throw error;}
+    }],
     ["PATCH draft",async(body,actor)=>{const v=shapes.draft.parse(body);return store.update(v.config,v.expectedRevision,actor,v.prompts);}],
     ["POST embedding/migrations",async(body,actor)=>planMigration(store,body,actor)],
     ["POST validate",async(body,actor)=>{z.object({}).strict().parse(body);return store.validate(actor);}],
@@ -93,12 +108,18 @@ export function controlApi(store: ControlStore, auth: Pick<BotAuthentication, "a
     if (draft.revision !== input.draftRevision) throw new ControlError(409, "Draft changed; reload");
     const registry = new ModelRegistry(draft.config), provider = registry.provider(input.providerId);
     const model = registry.config.models.find(m => m.provider === provider.id && m.alias !== "graph_embedding");
+    if(isOpenRouter(provider) && !model){
+      const started=Date.now();
+      await store.audit(store.pool,"probe",actor);
+      try{await verifyCredential(await (store.policy.mode==="managed"?managedCredentials(store.policy.credentialSecret):environmentCredentials)(provider));return {status:"ok",latencyMs:Date.now()-started};}
+      catch{return {status:"failed",latencyMs:Date.now()-started};}
+    }
     if (!model) throw new ControlError(422, "No synthetic chat probe for this provider");
     const started = Date.now();
     try {
       await store.audit(store.pool, "probe", actor);
       const bounded = { ...model, timeoutMs: Math.min(model.timeoutMs, 5000), retries: 0, maxTokens: 32, fallback: [] };
-      const client = provider.driver === "vertex" ? new VertexStructuredLLMClient(provider, bounded,managedTransport) : new OpenAICompatibleClient(provider, bounded,managedTransport);
+      const client = provider.driver === "vertex" ? new VertexStructuredLLMClient(provider, bounded,managedTransport) : new OpenAICompatibleClient(provider, bounded,managedTransport,(store.policy.mode==="managed"?managedCredentials(store.policy.credentialSecret):environmentCredentials));
       const output = await client.generate("Return the JSON object {\"ok\":true}.", { synthetic: true },
         { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"], additionalProperties: false }, AbortSignal.timeout(5000));
       return { status: z.object({ ok: z.literal(true) }).strict().safeParse(output).success ? "ok" : "invalid_output", latencyMs: Date.now() - started };

@@ -190,6 +190,16 @@
             "structured_output",
             "embedding"
           ]
+        },
+        {
+          "id": "openrouter",
+          "driver": "openai-compatible",
+          "baseUrl": "https://openrouter.ai/api/v1",
+          "keyEnv": "OPENROUTER_API_KEY",
+          "capabilities": [
+            "chat",
+            "structured_output"
+          ]
         }
       ],
       "models": [
@@ -259,6 +269,7 @@
           "version": "v1"
         }
       ]
-    }
+    },
+    "credentialSecret": "projects/your-project/secrets/hermes-llm-openrouter-api-key"
   }
 }

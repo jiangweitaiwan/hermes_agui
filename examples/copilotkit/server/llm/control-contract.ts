@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { canonical, ModelRegistry, RegistryConfig, taskRegistry } from "./config";
+import { canonical, isOpenRouter, ModelRegistry, RegistryConfig, taskRegistry } from "./config";
 import { baselineSystemPrompt as systemPrompt } from "./prompts/registry";
 import { promptManifest, PromptEdits } from "./prompt-contract";
 import { schemas, outputSchema } from "./schema/registry";
@@ -10,6 +10,7 @@ export const ControlSettings = z.object({
   mode: z.enum(["static", "managed"]).default("static"),
   scope: z.literal("deployment"),
   admins: z.array(z.string().min(1)).min(1).max(100),
+  credentialSecret: z.string().regex(/^projects\/[a-zA-Z0-9-]+\/secrets\/[a-zA-Z0-9_-]+$/).optional(),
   approved: RegistryConfig,
   embeddingCandidates:z.array(z.object({provider:z.string().min(1).max(100),model:z.string().min(1).max(100),dimension:z.number().int().min(1).max(3072),version:z.string().min(1).max(100)}).strict()).max(16).optional(),
 }).strict();
@@ -52,7 +53,7 @@ function buildCandidate(raw:unknown,policy:ControlPolicy,edits?:unknown):Snapsho
     }
   }
   for (const model of registry.config.models) {
-    if (!approved.config.models.some(m => m.provider === model.provider && m.model === model.model &&
+    if (!isOpenRouter(registry.provider(model.provider)) && !approved.config.models.some(m => m.provider === model.provider && m.model === model.model &&
         (m.alias === model.alias || (m.alias !== "graph_embedding" && model.alias !== "graph_embedding")))) {
       throw new ControlError(422, `Model is not approved: ${model.alias} (${model.provider}/${model.model})`);
     }

@@ -1,3 +1,5 @@
+import { secretCredentials } from "./credentials";
+import { validateOpenRouter } from "./openrouter-validation";
 import { promptRegression, suiteVersion } from "./prompt-regression";
 import { PromptEdits } from "./prompt-contract";
 import { randomUUID } from "node:crypto";
@@ -5,6 +7,8 @@ import { Pool, type PoolClient } from "pg";
 import { candidate, ControlError, hash, verifySnapshot, type ControlPolicy, type Snapshot } from "./control-contract";
 import { z } from "zod";
 import { databaseTarget } from "./database-target";
+
+function evaluationSuite(version:string|null){return version?`${suiteVersion}:openrouter:${hash(version)}`:suiteVersion;}
 
 const schema = "hermes_agui_runtime";
 function historyCursor(value?:string){
@@ -15,7 +19,7 @@ function historyCursor(value?:string){
   }catch{throw new ControlError(422,"Invalid cursor");}
 }
 export interface Release {
-  release_id: string; snapshot: Snapshot; release_fingerprint: string;
+  credentialSecret?:string; release_id: string; snapshot: Snapshot; release_fingerprint: string;
   model_fingerprint: string; task_fingerprint: string;
 }
 export class ControlStore {
@@ -59,6 +63,9 @@ export class ControlStore {
     const { rows } = await this.pool.query(`SELECT d.config,d.prompts,d.revision,COALESCE(a.generation,0) AS generation,a.release_id
       FROM ${schema}.llm_drafts d LEFT JOIN ${schema}.llm_active_release a USING(scope) WHERE d.scope=$1`, [this.policy.scope]);
     if (!rows[0]) throw new ControlError(503, "Managed control state unavailable; verify Runtime initialization");
+    const config=rows[0].config;
+    // Enrich a draft only, preserving the active release and its fingerprint.
+    for(const provider of this.policy.approved.providers)if(!config.providers.some((p:{id:string})=>p.id===provider.id))config.providers.push(provider);
     return rows[0] as { config: Snapshot["llm"]; prompts: Snapshot["prompts"] | null; revision: number; generation: number; release_id: string };
   }
   async update(raw: unknown, revision: number, actor: string, prompts?: unknown) {
@@ -77,10 +84,10 @@ export class ControlStore {
     const draft = await this.draft();
     const snapshot = candidate(draft.config, this.policy,draft.prompts??undefined);
     const active = await this.active();
-    const regression=promptRegression();
+    const regression={...promptRegression(),openrouterVersion:this.policy.mode==="managed"?await validateOpenRouter(snapshot,this.policy.credentialSecret):null};
     if(!regression.passed)throw new ControlError(422,"Prompt safety regression failed");
     await this.pool.query(`INSERT INTO ${schema}.llm_prompt_evaluations(scope,candidate_hash,draft_revision,suite_version,result,created_by)
-      VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,[this.policy.scope,hash(snapshot),draft.revision,suiteVersion,regression,actor]);
+      VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,[this.policy.scope,hash(snapshot),draft.revision,evaluationSuite(regression.openrouterVersion),regression,actor]);
     await this.audit(this.pool, "validate", actor);
     return { candidateHash: hash(snapshot), revision: draft.revision, generation: draft.generation,
       issues: [], regression, promptDiff:{active:active.snapshot.prompts??{},candidate:snapshot.prompts??{}}, diff: snapshot.llm.models.filter(model => JSON.stringify(model) !==
@@ -155,7 +162,10 @@ export class ControlStore {
       const snapshot = candidate(draft.rows[0].config, this.policy,draft.rows[0].prompts??undefined);
       if (hash(snapshot) !== candidateHash) throw new ControlError(409, "Candidate changed; validate again");
       if(snapshot.prompts){
-        const tested=await client.query(`SELECT result FROM ${schema}.llm_prompt_evaluations WHERE scope=$1 AND candidate_hash=$2 AND suite_version=$3 AND draft_revision=$4`,[this.policy.scope,candidateHash,suiteVersion,revision]);
+        const version=this.policy.mode==="managed" && snapshot.llm.models.some(m=>m.provider==="openrouter")?(await secretCredentials(this.policy.credentialSecret).read()).version:null;
+        const tested=await client.query(`SELECT result FROM ${schema}.llm_prompt_evaluations WHERE scope=$1 AND candidate_hash=$2 AND suite_version=$3 AND draft_revision=$4`,[this.policy.scope,candidateHash,evaluationSuite(version),revision]);
+        const usesOpenRouter=this.policy.mode==="managed" && snapshot.llm.models.some(m=>m.provider==="openrouter");
+        if(usesOpenRouter && tested.rows[0]?.result.openrouterVersion!==version)throw new ControlError(422,"Credential changed; validate again");
         if(!tested.rows[0]?.result.passed || !promptRegression().passed)throw new ControlError(422,"Validate this candidate before publishing");
       }
       const prior = await client.query(`SELECT release_id,generation FROM ${schema}.llm_active_release WHERE scope=$1 FOR UPDATE`, [this.policy.scope]);
@@ -187,6 +197,7 @@ export class ControlStore {
     if (row.model_fingerprint !== row.snapshot.modelFingerprint || row.task_fingerprint !== row.snapshot.taskFingerprint) {
       throw new ControlError(503, "Release fingerprint mismatch");
     }
+    row.credentialSecret=this.policy.credentialSecret;
     return row;
   }
   async active(): Promise<Release> {

@@ -1,3 +1,5 @@
+import { resolveCredential, type CredentialResolver } from "../credentials";
+import { isOpenRouter } from "../config";
 import { usage, type Usage } from "../usage";
 import type {ProviderConfig,ModelConfig} from "../config";
 import {ProviderError,responseJSON,retryProvider} from "./http";
@@ -5,12 +7,12 @@ import {validVector,type Encoder} from "../../graph/embedding";
 type Provider=Extract<ProviderConfig,{driver:"openai-compatible"}>;
 export class OpenAICompatibleClient {
   usage:Usage=usage(null,null);
-  constructor(readonly provider:Provider,readonly model:ModelConfig,readonly transport:typeof fetch=fetch){}
-  headers(){const key=process.env[this.provider.keyEnv];if(!key)throw new ProviderError("auth");return {"Content-Type":"application/json",Authorization:`Bearer ${key}`};}
+  constructor(readonly provider:Provider,readonly model:ModelConfig,readonly transport:typeof fetch=fetch,readonly credential:CredentialResolver=resolveCredential){}
+  async headers(){const key=await this.credential(this.provider);if(!key)throw new ProviderError("auth");return {"Content-Type":"application/json",Authorization:`Bearer ${key}`};}
   url(method:string){return `${this.provider.baseUrl.replace(/\/$/,"")}/${method}`;}
   async generate(system:string,data:unknown,schema:Record<string,unknown>,signal:AbortSignal){
-    const body=await responseJSON(await this.transport(this.url("chat/completions"),{method:"POST",redirect:"error",signal,headers:this.headers(),
-      body:JSON.stringify({model:this.model.model,max_tokens:this.model.maxTokens,response_format:{type:"json_object"},messages:[
+    const body=await responseJSON(await this.transport(this.url("chat/completions"),{method:"POST",redirect:"error",signal,headers:await this.headers(),
+      body:JSON.stringify({...(isOpenRouter(this.provider)?{provider:{require_parameters:true}}:{}),model:this.model.model,max_tokens:this.model.maxTokens,response_format:{type:"json_object"},messages:[
         {role:"system",content:system+"\nOutput JSON schema: "+JSON.stringify(schema)},{role:"user",content:JSON.stringify(data)}]})}));
     this.usage=usage(body.usage?.prompt_tokens,body.usage?.completion_tokens);
     if(body.choices?.[0]?.finish_reason && body.choices[0].finish_reason!=="stop")throw new ProviderError("format");
@@ -28,7 +30,7 @@ export class OpenAIEmbeddingClient implements Encoder {
     if(!texts.length||texts.length>32||texts.some(t=>!t||Buffer.byteLength(t)>16384))throw new Error("Embedding batch limit");
     const deadline=AbortSignal.any([signal,AbortSignal.timeout(this.options.timeoutMs)]);
     return retryProvider(this.options.retries,deadline,async()=>{
-      const body=await responseJSON(await this.client.transport(this.client.url("embeddings"),{method:"POST",redirect:"error",signal:deadline,headers:this.client.headers(),
+      const body=await responseJSON(await this.client.transport(this.client.url("embeddings"),{method:"POST",redirect:"error",signal:deadline,headers:await this.client.headers(),
         body:JSON.stringify({model:this.model,dimensions:this.dimension,input:texts})}),4194304);
       if(body.model!==this.model||!Array.isArray(body.data)||body.data.length!==texts.length)throw new ProviderError("format");
       const rows=body.data.sort((a:any,b:any)=>a.index-b.index);

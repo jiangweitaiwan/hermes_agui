@@ -49,7 +49,14 @@ class RegistrySettings(_Strict):
     models: list[ModelRole] = Field(min_length=1)
 
 
+def is_openrouter(provider):
+    return (isinstance(provider, CompatibleProvider) and provider.id == "openrouter"
+            and provider.baseUrl == "https://openrouter.ai/api/v1")
+
+
 def _validate_provider(provider):
+    if provider.id == "openrouter" and not is_openrouter(provider):
+        raise ValueError("Invalid OpenRouter endpoint")
     if isinstance(provider, CompatibleProvider):
         url = urlsplit(provider.baseUrl)
         if url.scheme not in {"http", "https"} or not url.netloc or url.username or url.password or url.query or url.fragment:
@@ -75,6 +82,9 @@ def _validate_model(model, providers, models, roles):
     capability = "embedding" if embedding else "chat" if model.alias == "agent_primary" else "structured_output"
     if capability not in provider.capabilities or (embedding and (not model.dimension or not model.version)):
         raise ValueError("Incompatible role")
+    if provider.id == "openrouter" and (embedding or model.dimension is not None
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}", model.model)):
+        raise ValueError("Invalid OpenRouter model")
     if isinstance(provider, VertexProvider):
         _validate_vertex_model(model, provider, embedding)
     for target in model.fallback:

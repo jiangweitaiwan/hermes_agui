@@ -91,6 +91,7 @@ storage:
   project: workspace
   scratch: /tmp # no-tmp: ok — Cloud Run container scratch, never durable state
 llmControl:
+  credentialSecret: projects/your-project/secrets/hermes-llm-openrouter-api-key
   mode: managed
   taskFingerprint: eabda8f0986d1faed792cdc3728622b1e21148da3b06d07e16842b44c6344188
   approved:
@@ -105,6 +106,11 @@ llmControl:
           - chat
           - structured_output
           - embedding
+      - id: openrouter
+        driver: openai-compatible
+        baseUrl: https://openrouter.ai/api/v1
+        keyEnv: OPENROUTER_API_KEY
+        capabilities: [chat, structured_output]
     models:
       - alias: agent_primary
         provider: vertex
