@@ -92,9 +92,9 @@ def test_secret_manager_values_are_fresh_and_errors_are_sanitized(monkeypatch):
 
     monkeypatch.setattr(requests, "AuthorizedSession", Session)
     secret = "projects/demo/secrets/openrouter"
-    assert read_openrouter(secret) == ("synthetic-first", "version/1")
+    assert read_openrouter(secret, fresh=True) == ("synthetic-first", "version/1")
     current[:] = ["synthetic-second", "version/2"]
-    assert read_openrouter(secret) == ("synthetic-second", "version/2")
+    assert read_openrouter(secret, fresh=True) == ("synthetic-second", "version/2")
     current[0] = "fail"
     with pytest.raises(ValueError, match="^OpenRouter credential unavailable$"):
-        read_openrouter(secret)
+        read_openrouter(secret, fresh=True)

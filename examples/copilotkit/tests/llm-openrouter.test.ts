@@ -1,7 +1,7 @@
 import { expect,test,vi } from "vitest";
 import { candidate,hash,verifySnapshot } from "../server/llm/control-contract";
 import { controlFixture } from "./fixtures/llm-control";
-import { managedCredentials,updateCredential,type CredentialStore } from "../server/llm/credentials";
+import { invalidateCredential,managedCredentials,updateCredential,type CredentialStore } from "../server/llm/credentials";
 import { OpenAICompatibleClient } from "../server/llm/providers/openai-compatible";
 import { validateOpenRouter,probeNative } from "../server/llm/openrouter-validation";
 import { controlApi } from "../server/llm/control-api";
@@ -36,7 +36,7 @@ test("same client reads rotated credentials and preserves required JSON routing"
     keys.push(new Headers(init?.headers).get("Authorization")!);bodies.push(JSON.parse(String(init?.body)));
     return Response.json({choices:[{finish_reason:"stop",message:{content:'{"ok":true}'}}]});
   },managedCredentials("unused",store));
-  await client.generate("test",{}, {},AbortSignal.timeout(2000));await store.write("synthetic-new");await client.generate("test",{}, {},AbortSignal.timeout(2000));
+  await client.generate("test",{}, {},AbortSignal.timeout(2000));await store.write("synthetic-new");invalidateCredential("unused");await client.generate("test",{}, {},AbortSignal.timeout(2000));
   expect(keys).toEqual(["Bearer synthetic-old","Bearer synthetic-new"]);expect(bodies[0]).toMatchObject({response_format:{type:"json_object"},provider:{require_parameters:true}});
 });
 const stream=()=>new Response('data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"ping","arguments":"{\\"value\\":\\"ok\\"}"}}]},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n');

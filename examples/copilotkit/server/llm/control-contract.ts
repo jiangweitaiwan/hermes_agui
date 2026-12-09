@@ -43,7 +43,8 @@ function buildCandidate(raw:unknown,policy:ControlPolicy,edits?:unknown):Snapsho
   const registry = new ModelRegistry(raw), approved = new ModelRegistry(policy.approved);
   for (const role of roles) registry.model(role);
   for (const provider of registry.config.providers) {
-    if (canonical(provider) !== canonical(approved.provider(provider.id))) throw new ControlError(422, "Provider is not approved");
+    const allowed=approved.provider(provider.id);
+    if (canonical({...provider,capabilities:[]}) !== canonical({...allowed,capabilities:[]}) || provider.capabilities.some(c=>!allowed.capabilities.includes(c))) throw new ControlError(422, "Provider is not approved");
     if (provider.driver === "openai-compatible") {
       const url = new URL(provider.baseUrl);
       if (url.protocol !== "https:" || url.hostname === "localhost" || url.hostname.includes(":") ||
@@ -61,9 +62,8 @@ function buildCandidate(raw:unknown,policy:ControlPolicy,edits?:unknown):Snapsho
   if (registry.model("agent_primary").fallback.length) throw new ControlError(422, "Native fallback must be empty");
   if (registry.model("agent_primary").dimension !== undefined) throw new ControlError(422,"Native primary requires a chat model");
   const embedding = registry.model("graph_embedding"), baseline = approved.model("graph_embedding");
-  if (canonical(embedding) !== canonical(baseline) ||
-      canonical(registry.provider(embedding.provider)) !== canonical(approved.provider(baseline.provider))) {
-    throw new ControlError(422, "Embedding is read only");
+  if (embedding.dimension !== baseline.dimension || embedding.version !== baseline.version) {
+    throw new ControlError(422, "Embedding dimension/version is read only");
   }
   const prompts=PromptEdits.parse(edits ?? {}), tasks=promptManifest(taskManifest(),prompts);
   return {version:1,contract:"management-part-2",llm:registry.config,modelFingerprint:registry.fingerprint,

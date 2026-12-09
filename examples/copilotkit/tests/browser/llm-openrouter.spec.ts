@@ -33,3 +33,31 @@ test("provider key form, manual model and existing Vertex selectors",async({page
   await page.getByRole("button",{name:"驗證已儲存草稿",exact:true}).click();await expect(page.getByRole("button",{name:"發布",exact:true})).toBeVisible();
   await parser.getByLabel("Model Name",{exact:true}).fill("vendor/changed-model");await expect(page.getByRole("button",{name:"發布",exact:true})).toHaveCount(0);
 });
+
+for(const editable of [true,false])test(`Graph Embedding ${editable?"editable with manual model":"locked for nonempty graph"}`,async({page})=>{
+ const model={alias:"graph_embedding",provider:"vertex",model:"gemini-embedding-001",dimension:768,version:"v1",timeoutMs:2000,retries:0,maxTokens:1024,fallback:[]};
+ let saved:any;
+ await page.route("**/api/**",async route=>{
+  const path=new URL(route.request().url()).pathname.split("/api/admin/llm/")[1];let body:any={};
+  if(path==="draft"){
+   if(route.request().method()==="PATCH"){saved=route.request().postDataJSON().config;body={revision:2};}
+   else body={config:{version:1,providers:[],models:[model]},revision:1,generation:1,release_id:"old"};
+  }else if(path==="providers")body=[{id:"vertex",models:[model.model],modelsByRole:{graph_embedding:[model.model]},modelInputMode:"select",credentialAvailable:null},
+   {id:"openrouter",models:[],modelsByRole:{},modelInputMode:"manual",supportedRoles:["graph_embedding"],credentialAvailable:true}];
+  else if(path==="tasks")body={mode:"managed",roles:["graph_embedding"],embedding:{editable,reason:editable?null:"Graph vectors already exist"},active:{release_id:"old",snapshot:{tasks:{}}}};
+  else if(path==="releases")body={releases:[],events:[],next:null};
+  else if(path==="validate")body={candidateHash:"f".repeat(64),revision:2,generation:1,diff:[],issues:[]};
+  await route.fulfill({json:body});
+ });
+ await page.goto("/tests/fixtures/llm-control-browser.html");
+ const embedding=page.getByRole("group",{name:"graph_embedding",exact:true}),select=embedding.getByRole("combobox",{name:"Provider",exact:true});
+ await expect(embedding.getByText(/Dimensions（唯讀） 768/)).toBeVisible();
+ await expect(embedding.locator('input[type="number"]')).toHaveCount(3);
+ if(!editable){await expect(select).toBeDisabled();await expect(embedding.getByText(/Locked — Graph vectors already exist/)).toBeVisible();return;}
+ await expect(select).toBeEnabled();await select.selectOption("openrouter");
+ await embedding.getByLabel("Model Name",{exact:true}).fill("openai/text-embedding-3-small");
+ await page.getByRole("button",{name:"儲存草稿",exact:true}).click();await expect(page.getByText("草稿已儲存，尚未發布。",{exact:true})).toBeVisible();
+ expect(saved.models[0]).toMatchObject({provider:"openrouter",model:"openai/text-embedding-3-small",dimension:768});
+ await page.getByRole("button",{name:"驗證已儲存草稿",exact:true}).click();await expect(page.getByRole("button",{name:"發布",exact:true})).toBeVisible();
+ await embedding.getByLabel("Model Name",{exact:true}).fill("vendor/new");await expect(page.getByRole("button",{name:"發布",exact:true})).toHaveCount(0);
+});

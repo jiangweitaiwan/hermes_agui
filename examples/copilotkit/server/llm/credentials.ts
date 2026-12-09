@@ -11,7 +11,25 @@ export interface CredentialStore {
   read():Promise<SecretValue>;
   write(key:string):Promise<void>;
 }
-/** Only ADC tokens are reused by GoogleAuth; secret values are read afresh. */
+const TTL_MS=60_000;
+interface Entry { value?:SecretValue; expiresAt:number; pending?:Promise<SecretValue> }
+const cache=new Map<string,Entry>();
+export function invalidateCredential(secret:string){cache.delete(secret);}
+/** Fresh management reads deliberately bypass both the cache and pending refresh. */
+export async function cachedCredential(secret:string,store:CredentialStore):Promise<SecretValue>{
+  let entry=cache.get(secret);
+  if(entry?.value && performance.now()<entry.expiresAt)return entry.value;
+  if(entry?.pending)return entry.pending;
+  entry={expiresAt:0};cache.set(secret,entry);
+  const current=entry;
+  const pending=store.read().then(value=>{
+    if(cache.get(secret)===current){current.value=value;current.expiresAt=performance.now()+TTL_MS;}
+    return value;
+  }).finally(()=>{if(cache.get(secret)===current){current.pending=undefined;if(!current.value)cache.delete(secret);}});
+  entry.pending=pending;
+  return pending;
+}
+/** Raw Secret Manager access, used by management operations. */
 export function secretCredentials(secret?:string):CredentialStore {
   const auth=new GoogleAuth({scopes:["https://www.googleapis.com/auth/cloud-platform"]});
   async function request(method:"GET"|"POST",suffix:string,data?:unknown):Promise<any>{
@@ -28,14 +46,14 @@ export function secretCredentials(secret?:string):CredentialStore {
       if(!validKey(key) || typeof value?.name!=="string")throw new ControlError(503,"OpenRouter credential unavailable");
       return {key,version:value.name};
     },
-    async write(key){await request("POST",":addVersion",{payload:{data:Buffer.from(key).toString("base64")}});},
+    async write(key){await request("POST",":addVersion",{payload:{data:Buffer.from(key).toString("base64")}});if(secret)invalidateCredential(secret);},
   };
 }
 export const validKey=(key:string)=>key.length>0 && key.length<=4096 && /^[\x21-\x7e]+$/.test(key);
 export type CredentialResolver=(provider:ProviderConfig)=>Promise<string>;
-export function managedCredentials(secret?:string,store=secretCredentials(secret)):CredentialResolver {
+export function managedCredentials(secret?:string,store=secretCredentials(secret),fresh=false):CredentialResolver {
   return async provider=>{
-    if(isOpenRouter(provider))return (await store.read()).key;
+    if(isOpenRouter(provider))return (await (fresh || !secret?store.read():cachedCredential(secret,store))).key;
     return environmentCredentials(provider);
   };
 }

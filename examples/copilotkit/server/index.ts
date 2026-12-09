@@ -35,8 +35,8 @@ const runtime = browser(application.runtime);
 const graphApi = browser(async request => {
   await application.management?.manager.sync();
   if(releases?.policy.mode==="managed"){
-    const {withRelease}=await import("./llm/execution-release");
-    return withRelease(await releases.active(),()=>application.graphApi(request));
+    const {withGraphRelease}=await import("./llm/execution-release");
+    return withGraphRelease(await releases.active(),()=>application.graphApi(request));
   }
   return application.graphApi(request);
 });

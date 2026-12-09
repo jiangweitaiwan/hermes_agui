@@ -68,7 +68,15 @@ export function embeddingClient(options:unknown,deps:ClientDependencies={}):Enco
   const parsed=EncoderConfig.parse(options);
   if(!("registry" in parsed))return new OpenAIEncoder(parsed,deps.transport);
   if(parsed.role!=="graph_embedding")throw new Error("Invalid embedding role");
+  if(parsed.managed){
+    const current=()=>{
+      const release=executionRelease();
+      if(!release)throw new Error("Managed embedding requires a release pin");
+      return embeddingClient({registry:release.snapshot.llm,role:parsed.role},{...deps,transport:deps.transport??managedTransport});
+    };
+    return {get model(){return current().model;},get dimension(){return current().dimension;},get version(){return current().version;},get fingerprint(){return current().fingerprint;},embed:(texts,signal)=>current().embed(texts,signal)};
+  }
   const registry=new ModelRegistry(parsed.registry),model=registry.model(parsed.role),provider=registry.provider(model.provider);
-  const encoder=provider.driver==="vertex"?new VertexEmbeddingClient(provider,model,deps.transport,deps.token):new OpenAIEmbeddingClient(provider,model,deps.transport);
+  const encoder=provider.driver==="vertex"?new VertexEmbeddingClient(provider,model,deps.transport,deps.token):new OpenAIEmbeddingClient(provider,model,deps.transport,deps.credential);
   return new ObservedEncoder(encoder,registry);
 }

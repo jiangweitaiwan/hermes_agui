@@ -1,9 +1,53 @@
-"""Deployment-owned Secret Manager credential resolution; never cache key values."""
+"""Deployment-owned credentials with a fixed, process-local 60 second TTL."""
 import base64
 import re
+import threading
+import time
+from concurrent.futures import Future
+
+_TTL = 60
+_cache = {}
+_pending = {}
+_lock = threading.Lock()
 
 
-def read_openrouter(secret):
+def invalidate_openrouter(secret):
+    with _lock:
+        _cache.pop(secret, None)
+        _pending.pop(secret, None)
+
+
+def read_openrouter(secret, *, fresh=False):
+    if fresh:
+        return read_fresh_openrouter(secret)
+    with _lock:
+        cached = _cache.get(secret)
+        if cached and time.monotonic() < cached[1]:
+            return cached[0]
+        pending = _pending.get(secret)
+        owner = pending is None
+        if owner:
+            pending = Future()
+            _pending[secret] = pending
+    if not owner:
+        return pending.result()
+    try:
+        value = read_fresh_openrouter(secret)
+        with _lock:
+            if _pending.get(secret) is pending:
+                _cache[secret] = (value, time.monotonic() + _TTL)
+        pending.set_result(value)
+        return value
+    except Exception as error:
+        pending.set_exception(error)
+        raise
+    finally:
+        with _lock:
+            if _pending.get(secret) is pending:
+                del _pending[secret]
+
+
+def read_fresh_openrouter(secret):
     if not isinstance(secret, str) or not re.fullmatch(r"projects/[a-zA-Z0-9-]+/secrets/[a-zA-Z0-9_-]+", secret):
         raise ValueError("OpenRouter credential storage is not configured")
     from google.auth import default

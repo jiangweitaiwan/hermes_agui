@@ -86,7 +86,9 @@ def validate_snapshot(snapshot, expected_hash, policy):
     if fingerprint(registry) != snapshot["modelFingerprint"]:
         raise ValueError("Invalid model fingerprint")
     for provider in registry.providers:
-        if provider not in approved.providers:
+        allowed = next((p for p in approved.providers if p.id == provider.id), None)
+        if (allowed is None or provider.model_dump(exclude={"capabilities"}) != allowed.model_dump(exclude={"capabilities"})
+                or not set(provider.capabilities).issubset(allowed.capabilities)):
             raise ValueError("Unapproved provider")
     for model in registry.models:
         provider = next(p for p in registry.providers if p.id == model.provider)
@@ -96,8 +98,9 @@ def validate_snapshot(snapshot, expected_hash, policy):
                 for m in approved.models):
             raise ValueError("Unapproved model")
     embedding = next(m for m in registry.models if m.alias == "graph_embedding")
-    if embedding != next(m for m in approved.models if m.alias == "graph_embedding"):
-        raise ValueError("Embedding is read only")
+    baseline = next(m for m in approved.models if m.alias == "graph_embedding")
+    if embedding.dimension != baseline.dimension or embedding.version != baseline.version:
+        raise ValueError("Embedding dimension/version is read only")
     agent_route(snapshot["llm"])
     return snapshot["llm"]
 

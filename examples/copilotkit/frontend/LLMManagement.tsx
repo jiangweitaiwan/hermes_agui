@@ -32,7 +32,7 @@ const activationText=(mode?:string)=>mode==="managed"?"新工作將使用此版�
 export function LLMManagement() {
   const [tab, setTab] = useState("Tasks"), [draft, setDraft] = useState<Draft>();
   const [providers, setProviders] = useState<Provider[]>([]), [releases, setReleases] = useState<Release[]>([]);
-  const [active, setActive] = useState<{ mode: string; roles:string[];active: { release_id: string; release_fingerprint: string; snapshot: { tasks: unknown } } }>();
+  const [active, setActive] = useState<{ mode: string; roles:string[]; embedding?:{editable:boolean;reason:string|null};active: { release_id: string; release_fingerprint: string; snapshot: { tasks: unknown } } }>();
   const [validation, setValidation] = useState<Validation>(), [error, setError] = useState("");
   const [status, setStatus] = useState(""), [busy, setBusy] = useState(false), [reason, setReason] = useState("");
   const [confirmation, setConfirmation] = useState<{ action: "publish" | "rollback"; target?: string }>();
@@ -69,10 +69,10 @@ export function LLMManagement() {
     {busy && <p role="status">處理中…</p>}{error && <p role="alert">{error}</p>}{status && <p role="status">{status}</p>}
     <EmptyDraft busy={busy} hasDraft={!!draft} error={error}/>
     {tab === "Tasks" && draft && <>
-      <p>草稿 revision {draft.revision} · Active generation {draft.generation}。Embedding selector、Schema、Validator 唯讀；Prompt 於 Prompts 分頁編輯。</p>
+      <p>草稿 revision {draft.revision} · Active generation {draft.generation}。Embedding 維度、Schema、Validator 唯讀；Prompt 於 Prompts 分頁編輯。</p>
       {["Agent", "Ingest", "Retrieval", "Embedding"].map(name => <fieldset key={name} disabled={busy}>
         <legend>{name}</legend>{draft.config.models.filter(model => active?.roles.includes(model.alias) && group(model.alias) === name).map(model =>
-          <fieldset key={model.alias} disabled={name === "Embedding"}><legend>{model.alias}</legend>
+          <fieldset key={model.alias} disabled={name === "Embedding" && !active?.embedding?.editable}><legend>{model.alias}</legend>
             <label>Provider<select value={model.provider} onChange={e => {
               const provider = providers.find(p => p.id === e.target.value)!;
               change(model.alias, { provider: provider.id, model: provider.modelInputMode==="manual"?"":provider.modelsByRole[model.alias][0] });
@@ -85,9 +85,9 @@ export function LLMManagement() {
             </select></label>}
             {(["timeoutMs", "retries", "maxTokens"] as const).map(key => <label key={key}>{key}<input type="number" value={model[key]}
               onChange={e => change(model.alias, { [key]: Number(e.target.value) })} /></label>)}
-            <label>Fallback（逗號分隔 alias）<input value={model.fallback.join(",")} disabled={name === "Agent"}
+            <label>Fallback（逗號分隔 alias）<input value={model.fallback.join(",")} disabled={name === "Agent" || name === "Embedding"}
               onChange={e => change(model.alias, { fallback: e.target.value.split(",").map(s => s.trim()).filter(Boolean) })} /></label>
-            {name === "Embedding" && <p>dimension {model.dimension} · version {model.version}</p>}
+            {name === "Embedding" && <p>Dimensions（唯讀） {model.dimension} · version {model.version} · Graph Memory: {active?.embedding?.editable?"Editable":`Locked — ${active?.embedding?.reason??"安全狀態未知"}`}</p>}
           </fieldset>)}</fieldset>)}
       <button disabled={busy} onClick={() => void perform(async () => {
         const result = await api("draft", "PATCH", { expectedRevision: draft.revision, config: draft.config });

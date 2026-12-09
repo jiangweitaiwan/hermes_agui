@@ -30,7 +30,7 @@ async function readControl(store:ControlStore,path:string,url:URL){
   const readers=new Map<string,()=>unknown>([
     ["draft",()=>store.draft()],
     ["embedding/migrations",()=>migrationStatus(store)],
-    ["tasks",async()=>({mode:store.policy.mode,roles,active:await store.active(),
+    ["tasks",async()=>({mode:store.policy.mode,roles,active:await store.active(),embedding:await store.embeddingStatus(),
       nativeParameters:{retries:"additional attempts",timeoutMs:"per provider request",maxTokens:"native output budget"}})],
     ["providers",()=>providerOptions(store)],
     ["releases",()=>{
@@ -62,7 +62,7 @@ async function providerOptions(store:ControlStore){
   if(store.policy.mode==="managed" && store.policy.approved.providers.some(isOpenRouter))try{await secretCredentials(store.policy.credentialSecret).read();configured=true;}catch{/* Unset credentials must not block Vertex management. */}
   return store.policy.approved.providers.map(provider=>({...provider,
     modelInputMode:isOpenRouter(provider)?"manual":"select",
-    supportedRoles:roles.filter(role=>role!=="graph_embedding" && provider.capabilities.includes(role==="agent_primary"?"chat":"structured_output")),
+    supportedRoles:roles.filter(role=>provider.capabilities.includes(role==="graph_embedding"?"embedding":role==="agent_primary"?"chat":"structured_output")),
     models:store.policy.approved.models.filter(m=>m.provider===provider.id).map(m=>m.model),
     modelsByRole:Object.fromEntries(roles.map(role=>[role,provider.capabilities.includes(role==="graph_embedding"?"embedding":role==="agent_primary"?"chat":"structured_output")
       ? [...new Set(store.policy.approved.models.filter(m=>m.provider===provider.id && (role==="graph_embedding"?m.alias===role:m.alias!=="graph_embedding")).map(m=>m.model))] : []])),
@@ -111,7 +111,7 @@ export function controlApi(store: ControlStore, auth: Pick<BotAuthentication, "a
     if(isOpenRouter(provider) && !model){
       const started=Date.now();
       await store.audit(store.pool,"probe",actor);
-      try{await verifyCredential(await (store.policy.mode==="managed"?managedCredentials(store.policy.credentialSecret):environmentCredentials)(provider));return {status:"ok",latencyMs:Date.now()-started};}
+      try{await verifyCredential(await (store.policy.mode==="managed"?managedCredentials(store.policy.credentialSecret,undefined,true):environmentCredentials)(provider));return {status:"ok",latencyMs:Date.now()-started};}
       catch{return {status:"failed",latencyMs:Date.now()-started};}
     }
     if (!model) throw new ControlError(422, "No synthetic chat probe for this provider");
@@ -119,7 +119,7 @@ export function controlApi(store: ControlStore, auth: Pick<BotAuthentication, "a
     try {
       await store.audit(store.pool, "probe", actor);
       const bounded = { ...model, timeoutMs: Math.min(model.timeoutMs, 5000), retries: 0, maxTokens: 32, fallback: [] };
-      const client = provider.driver === "vertex" ? new VertexStructuredLLMClient(provider, bounded,managedTransport) : new OpenAICompatibleClient(provider, bounded,managedTransport,(store.policy.mode==="managed"?managedCredentials(store.policy.credentialSecret):environmentCredentials));
+      const client = provider.driver === "vertex" ? new VertexStructuredLLMClient(provider, bounded,managedTransport) : new OpenAICompatibleClient(provider, bounded,managedTransport,(store.policy.mode==="managed"?managedCredentials(store.policy.credentialSecret,undefined,true):environmentCredentials));
       const output = await client.generate("Return the JSON object {\"ok\":true}.", { synthetic: true },
         { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"], additionalProperties: false }, AbortSignal.timeout(5000));
       return { status: z.object({ ok: z.literal(true) }).strict().safeParse(output).success ? "ok" : "invalid_output", latencyMs: Date.now() - started };

@@ -3,7 +3,7 @@ import { ControlError } from "./control-contract";
 import { isOpenRouter, ModelRegistry, type ModelConfig } from "./config";
 import { secretCredentials, type CredentialStore } from "./credentials";
 import { managedTransport } from "./managed-transport";
-import { OpenAICompatibleClient } from "./providers/openai-compatible";
+import { OpenAICompatibleClient, OpenAIEmbeddingClient } from "./providers/openai-compatible";
 import { boundedText } from "../http-body";
 
 /** Chat-only success is insufficient: native agents require streamed tool calls. */
@@ -31,12 +31,16 @@ export async function validateOpenRouter(snapshot:Snapshot,secret?:string,store:
   const credential=await store.read(),seen=new Set<string>();
   try {
     for(const model of models){
-      const kind=model.alias==="agent_primary"?"native":"json",id=`${model.model}:${kind}`;
+      const kind=model.alias==="graph_embedding"?"embedding":model.alias==="agent_primary"?"native":"json",id=`${model.model}:${kind}:${kind==="embedding"?model.dimension:""}`;
       if(seen.has(id))continue;
       if(seen.size>=16)throw new Error("Too many probe targets");
       seen.add(id);
       if(kind==="native")await probeNative(model,credential.key,transport);
-      else {
+      else if(kind==="embedding"){
+        const provider=registry.provider(model.provider);
+        if(provider.driver!=="openai-compatible")throw new Error("Invalid provider");
+        await new OpenAIEmbeddingClient(provider,{...model,retries:0,timeoutMs:5000},transport,async()=>credential.key).embed(["Synthetic subject","Synthetic narrative"],AbortSignal.timeout(5000));
+      } else {
         const provider=registry.provider(model.provider);
         if(provider.driver!=="openai-compatible")throw new Error("Invalid provider");
         const client=new OpenAICompatibleClient(provider,{...model,maxTokens:128,retries:0},transport,async()=>credential.key);

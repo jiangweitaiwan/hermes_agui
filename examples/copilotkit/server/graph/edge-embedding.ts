@@ -17,11 +17,11 @@ export function edgeEmbeddingTextV3(edge:FactEdge,names:string[]) {
   return [queryEmbeddingTextV3(edge.description,{from:edge.time.occurredFrom,to:edge.time.occurredTo,timezone:edge.time.timezone,originalText:edge.time.originalTimeText}),`Subjects: ${names.join("; ")}`,edge.relationLabel ? `Relation background: ${edge.relationLabel}`:""].filter(Boolean).join("\n");
 }
 export class EdgeVectorIndex {
-  readonly key: string;
+
   readonly metrics = {indexed:0,failures:0,queries:0,lexical:0};
-  constructor(readonly store: V2RetrievalStore, readonly encoder: Encoder, readonly template: "v2" | "v3" = "v2") {
-    this.key = encoder.fingerprint ? JSON.stringify([encoder.fingerprint,template === "v3" ? "edge-narrative-v3":"edge-v2"]) : JSON.stringify([encoder.model,encoder.dimension,encoder.version,...(template === "v3" ? ["edge-narrative-v3"]:[])]);
-  }
+  constructor(readonly store: V2RetrievalStore, readonly encoder: Encoder, readonly template: "v2" | "v3" = "v2") {}
+  get key():string {return this.encoder.fingerprint ? JSON.stringify([this.encoder.fingerprint,this.template === "v3" ? "edge-narrative-v3":"edge-v2"]) : JSON.stringify([this.encoder.model,this.encoder.dimension,this.encoder.version,...(this.template === "v3" ? ["edge-narrative-v3"]:[])]);}
+
   async update(ns: Namespace, signal: AbortSignal) {
     signal.throwIfAborted();
     const key = namespaceKey(ns);

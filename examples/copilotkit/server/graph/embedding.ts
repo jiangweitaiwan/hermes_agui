@@ -85,13 +85,13 @@ class LocalEmbeddingStore implements EmbeddingStore {
   clearEmbeddings(ns: string) { this.store.db.prepare("DELETE FROM embeddings WHERE ns=?").run(ns); }
 }
 export class VectorIndex {
-  readonly key: string;
   readonly metrics = { indexed: 0, failures: 0, queries: 0 };
   readonly storage: EmbeddingStore;
   constructor(store: WikiStore | EmbeddingStore, readonly encoder: Encoder, readonly retries = 1) {
     this.storage = store instanceof WikiStore ? new LocalEmbeddingStore(store) : store;
-    this.key = encoder.fingerprint ? JSON.stringify([encoder.fingerprint,"wiki-sections-v1"]) : JSON.stringify([encoder.model, encoder.dimension, encoder.version]);
   }
+  get key():string {return this.encoder.fingerprint ? JSON.stringify([this.encoder.fingerprint,"wiki-sections-v1"]) : JSON.stringify([this.encoder.model, this.encoder.dimension, this.encoder.version]);}
+
   async update(ns: Namespace, signal: AbortSignal) {
     const rows = await this.storage.unindexedSections(namespaceKey(ns), this.key);
     if (!rows.length) return;

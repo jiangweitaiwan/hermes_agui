@@ -1,3 +1,4 @@
+import { withGraphRelease } from "../llm/execution-release";
 import { ChatConfig, EncoderConfig, chatClient, embeddingClient } from "../llm/client";
 import { V2RetrievalStore } from "./v2-retrieval-store";
 import { EdgeVectorIndex, backfillEdgeLexical } from "./edge-embedding";
@@ -39,7 +40,8 @@ async function work(queue: DocumentIngestor | PostgresDocumentIngestor, config: 
 }
 async function rebuildVectors(store: WikiStore | PostgresWikiStore, config: z.infer<typeof Config>) {
   if (!config.embedding) throw new Error("Embedding config required");
-  const vectors = new VectorIndex(store, embeddingClient(config.embedding), 1);
+  const route=config.llmControl?.mode==="managed" && "registry" in config.embedding ? {...config.embedding,managed:true}:config.embedding;
+  const vectors = new VectorIndex(store, embeddingClient(route), 1);
   // Build missing fingerprint rows without deleting any previous vector space.
   for (let i = 0; i < 40000; i++) {
     const before = vectors.metrics.indexed;
@@ -102,6 +104,7 @@ export async function main(args: string[]) {
     const releases=await managedIngest(queue,config.llmControl,config.compiler,config.embedding);
     try{
     if (!Object.hasOwn(actions, command)) throw new Error("Unknown graph management command");
+    if(releases && command==="vectors")return await withGraphRelease(await releases.active(),async()=>actions[command]());
     return await actions[command]();
     }finally{await releases?.close();}
   } finally { await store.close(); }

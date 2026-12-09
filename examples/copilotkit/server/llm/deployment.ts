@@ -14,7 +14,7 @@ export function configureLLMDeployment(input:any){
 
 function configureGraph(copy:any,registry:ModelRegistry){
   const configured=(role:string)=>registry.config.models.some(m=>m.alias===role);
-  const route=(role:string)=>({registry:registry.config,role,...(copy.llmControl?.mode==="managed" && role!=="graph_embedding"?{managed:true}:{})});
+  const route=(role:string)=>({registry:registry.config,role,...(copy.llmControl?.mode==="managed"?{managed:true}:{})});
   if(copy.graph?.enabled){
     if(copy.graph.evolution?.enabled){
       if(copy.graph.evolution.compiler)throw new Error("Conflicting legacy compiler and LLM registry");

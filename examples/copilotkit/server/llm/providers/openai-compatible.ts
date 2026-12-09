@@ -22,19 +22,24 @@ export class OpenAICompatibleClient {
 export class OpenAIEmbeddingClient implements Encoder {
   readonly model:string;readonly dimension:number;readonly version:string;readonly fingerprint:string;
   readonly client:OpenAICompatibleClient;
-  constructor(provider:Provider,readonly options:ModelConfig,transport:typeof fetch=fetch){
-    this.client=new OpenAICompatibleClient(provider,options,transport);this.model=options.model;this.dimension=options.dimension!;this.version=options.version!;
+  constructor(provider:Provider,readonly options:ModelConfig,transport:typeof fetch=fetch,credential:CredentialResolver=resolveCredential){
+    this.client=new OpenAICompatibleClient(provider,options,transport,credential);this.model=options.model;this.dimension=options.dimension!;this.version=options.version!;
     this.fingerprint=JSON.stringify([provider.driver,provider.id,provider.baseUrl.replace(/\/$/,""),this.model,this.dimension,this.version,"symmetric","raw"]);
   }
   async embed(texts:string[],signal:AbortSignal):Promise<number[][]>{
     if(!texts.length||texts.length>32||texts.some(t=>!t||Buffer.byteLength(t)>16384))throw new Error("Embedding batch limit");
     const deadline=AbortSignal.any([signal,AbortSignal.timeout(this.options.timeoutMs)]);
     return retryProvider(this.options.retries,deadline,async()=>{
-      const body=await responseJSON(await this.client.transport(this.client.url("embeddings"),{method:"POST",redirect:"error",signal:deadline,headers:await this.client.headers(),
-        body:JSON.stringify({model:this.model,dimensions:this.dimension,input:texts})}),4194304);
+      const request=async(dimensions:boolean)=>this.client.transport(this.client.url("embeddings"),{method:"POST",redirect:"error",signal:deadline,headers:await this.client.headers(),
+        body:JSON.stringify({model:this.model,...(dimensions?{dimensions:this.dimension}:{}),encoding_format:"float",input:texts})});
+      let response=await request(true);
+      if(isOpenRouter(this.client.provider) && [400,422].includes(response.status)){
+        await response.body?.cancel();response=await request(false);
+      }
+      const body=await responseJSON(response,4194304);
       if(body.model!==this.model||!Array.isArray(body.data)||body.data.length!==texts.length)throw new ProviderError("format");
-      const rows=body.data.sort((a:any,b:any)=>a.index-b.index);
-      if(rows.some((r:any,i:number)=>r.index!==i||!validVector(r.embedding,this.dimension)))throw new ProviderError("format");
+      const rows=body.data.sort((a:any,b:any)=>(a?.index??-1)-(b?.index??-1));
+      if(rows.some((r:any,i:number)=>!r || r.index!==i||!validVector(r.embedding,this.dimension)))throw new ProviderError("format");
       return rows.map((r:any)=>r.embedding);
     });
   }

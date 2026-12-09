@@ -198,7 +198,8 @@
           "keyEnv": "OPENROUTER_API_KEY",
           "capabilities": [
             "chat",
-            "structured_output"
+            "structured_output",
+            "embedding"
           ]
         }
       ],

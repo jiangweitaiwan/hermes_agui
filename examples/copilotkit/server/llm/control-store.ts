@@ -19,7 +19,7 @@ function historyCursor(value?:string){
   }catch{throw new ControlError(422,"Invalid cursor");}
 }
 export interface Release {
-  credentialSecret?:string; release_id: string; snapshot: Snapshot; release_fingerprint: string;
+  graphExecution?:<T>(run:()=>Promise<T>)=>Promise<T>; credentialSecret?:string; release_id: string; snapshot: Snapshot; release_fingerprint: string;
   model_fingerprint: string; task_fingerprint: string;
 }
 export class ControlStore {
@@ -51,7 +51,11 @@ export class ControlStore {
       const value = await run(client);
       await client.query("COMMIT");
       return value;
-    } catch (error) { await client.query("ROLLBACK"); throw error; }
+    } catch (error) {
+      await client.query("ROLLBACK");
+      if(error instanceof Error && /^(Embedding locked:|Graph execution running;|Incompatible Graph)/.test(error.message))throw new ControlError(409,error.message);
+      throw error;
+    }
     finally { client.release(); }
   }
   async audit(client: PoolClient | Pool, action: string, actor: string, reason = "", oldRelease?: string, newRelease?: string) {
@@ -65,7 +69,11 @@ export class ControlStore {
     if (!rows[0]) throw new ControlError(503, "Managed control state unavailable; verify Runtime initialization");
     const config=rows[0].config;
     // Enrich a draft only, preserving the active release and its fingerprint.
-    for(const provider of this.policy.approved.providers)if(!config.providers.some((p:{id:string})=>p.id===provider.id))config.providers.push(provider);
+    for(const provider of this.policy.approved.providers){
+      const existing=config.providers.find((p:{id:string})=>p.id===provider.id);
+      if(existing)existing.capabilities=provider.capabilities;
+      else config.providers.push(provider);
+    }
     return rows[0] as { config: Snapshot["llm"]; prompts: Snapshot["prompts"] | null; revision: number; generation: number; release_id: string };
   }
   async update(raw: unknown, revision: number, actor: string, prompts?: unknown) {
@@ -198,7 +206,27 @@ export class ControlStore {
       throw new ControlError(503, "Release fingerprint mismatch");
     }
     row.credentialSecret=this.policy.credentialSecret;
+    Object.defineProperty(row,"graphExecution",{value:<T>(run:()=>Promise<T>)=>this.graphExecution(row,run),configurable:true});
     return row;
+  }
+  async graphExecution<T>(release:Release,run:()=>Promise<T>):Promise<T>{
+    const client=await this.pool.connect();
+    try{
+      await client.query("BEGIN");
+      await client.query("SET LOCAL idle_in_transaction_session_timeout=0");
+      await client.query("SELECT pg_advisory_xact_lock_shared(92017012)");
+      const {rows}=await client.query(`SELECT hermes_agui_runtime.embedding_identity(r.snapshot)=hermes_agui_runtime.embedding_identity($1::jsonb) AS compatible
+        FROM ${schema}.llm_active_release a JOIN ${schema}.llm_releases r USING(scope,release_id) WHERE a.scope=$2`,[release.snapshot,this.policy.scope]);
+      if(!rows[0]?.compatible)throw new ControlError(409,"Incompatible Graph execution embedding identity");
+      const value=await run();await client.query("COMMIT");return value;
+    }catch(error){await client.query("ROLLBACK");throw error;}finally{client.release();}
+  }
+  async embeddingStatus(){
+    if(this.policy.mode!=="managed")return {editable:false,reason:"Static mode"};
+    try{
+      const {rows}=await this.pool.query("SELECT pg_try_advisory_xact_lock(92017012) AS idle,hermes_agui_runtime.embedding_switch_status() AS reason");
+      return {editable:rows[0].idle && !rows[0].reason,reason:rows[0].reason??(rows[0].idle?null:"Graph execution running")};
+    }catch{return {editable:false,reason:"Graph safety state unavailable"};}
   }
   async active(): Promise<Release> {
     const { rows } = await this.pool.query(`SELECT r.* FROM ${schema}.llm_active_release a JOIN ${schema}.llm_releases r

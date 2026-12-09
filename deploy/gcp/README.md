@@ -169,3 +169,40 @@ Host 下一個 Run 讀取最新 version，必要時重建 client，既有 Run �
 上線前在 staging 使用非私人測試資料驗證：Agent streaming／tool call、Graph Parser JSON、
 Runtime／Worker Secret 存取、同 Session 金鑰輪替、Vertex 混用、Publish／Rollback 與既有 run pins。
 Mock 結果不代表 GCP IAM 或真實模型驗收；本輪未執行正式部署。
+
+## OpenRouter Part 2：Credential Cache 與 Embedding
+
+本節取代 Part 1 的「每次讀取 Secret」與「Embedding 維持唯讀」限制。
+Runtime／Worker／Host 的 Managed OpenRouter credential 採 process-local 固定 60 秒 TTL、
+同 resource single-flight；Save Key 成功後只清除當前 Runtime 的 cache。
+其他 instance 最遲於下一個 TTL refresh 讀取新版本，已開始的 Run 可以用原 key 完成。
+Validate、Publish version check、Connection Test、Credential metadata 繼續直接讀取 Secret Manager，
+沒有過期 key 或 ambient key 備援。相同 Secret Version 不會因 TTL 到期重建 Native Client。
+
+第一次部署 Part 2 需要新版 Host／Runtime／Worker image，以及既有 migration runner 套用
+`018_embedding_fence.sql`。這是必要的資料正確性 fence，新增函式與 trigger；
+不修改 vector 欄位、不重建索引、不搬移或刪除資料，不新增 GCP 資源。
+先沿用現有 maintenance／consumer drain 流程，停止舊 consumer、套 migration、
+更新所有實際 Graph producer／consumer 與 Host，確認相容版本 ready 後再恢復工作。
+不要在舊 image 與新 fence 混跑期間切換 Embedding。不要重新 bootstrap／reset DB。
+
+Runtime 與 Host 的 deployment-approved OpenRouter provider capabilities 須加入 `embedding`，
+兩份 managed examples 已更新。官方 endpoint 與現有 credentialSecret 不變；
+原 active release 的較小 capability 集仍可讀取，Draft metadata 會補齊部署批准的能力。
+範例 Graph dimension 為 **768**，實際使用既有 `graph_embedding.dimension`，不提供編輯維度。
+現有 PostgreSQL wiki 向量為 text、edge 向量為 jsonb，沒有本次需變更的 pgvector 欄位或索引。
+
+在 Tasks 選 Graph Embedding → OpenRouter，手動填 Model Name，依序 Save Draft、Validate、Publish。
+Probe 會驗證 batch index、數量、有限且非零的向量及固定維度；模型不接受 dimensions 時，
+最多補一次不帶該參數的請求，原生維度仍須吻合。兩種請求使用同一 model，沒有跨模型 fallback。
+
+只有所有 Bot／namespace 的 wiki 與 V2／V3 edge 向量都為空、沒有 pending／running Graph job，
+且沒有進行中的受保護 Graph 執行，才允許切換或不相容 Rollback。
+Raw session／document 本身不阻止切換；其待處理任務會阻止。
+舊 Release 執行及舊 job 重試會被拒絕；資料庫 trigger 同時阻止舊 producer 寫入不相容向量。
+介面的 Editable／Locked 是提示，Publish／Rollback 仍由資料庫在 activation transaction 內檢查。
+已有向量時不能透過本功能換模型；本輪不提供清除或 re-embedding 工具。
+
+部署後先在 staging 驗證真實 Secret Manager／OpenRouter embedding 權限、實際模型維度及輪替。
+本次僅完成程式與測試，**未執行正式部署**。
+實作與測試限制見 `docs/LLM_MANAGEMENT_OPENROUTER_PART_2_REPORT.md`。

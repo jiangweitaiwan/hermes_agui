@@ -82,7 +82,7 @@ def _validate_model(model, providers, models, roles):
     capability = "embedding" if embedding else "chat" if model.alias == "agent_primary" else "structured_output"
     if capability not in provider.capabilities or (embedding and (not model.dimension or not model.version)):
         raise ValueError("Incompatible role")
-    if provider.id == "openrouter" and (embedding or model.dimension is not None
+    if provider.id == "openrouter" and ((not embedding and model.dimension is not None)
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}", model.model)):
         raise ValueError("Invalid OpenRouter model")
     if isinstance(provider, VertexProvider):

@@ -76,7 +76,7 @@ function validateModel(registry:ModelRegistry,model:ModelConfig,roles:Set<string
   const capability=embedding?"embedding":model.alias==="agent_primary"?"chat":"structured_output";
   if(!provider.capabilities.includes(capability))throw new Error("Incompatible model capability");
   if(embedding && (!model.dimension||!model.version))throw new Error("Embedding dimension/version required");
-  if(provider.id==="openrouter" && (!isOpenRouter(provider) || embedding || model.dimension!==undefined || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(model.model)))throw new Error("Invalid OpenRouter model");
+  if(provider.id==="openrouter" && (!isOpenRouter(provider) || (!embedding && model.dimension!==undefined) || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(model.model)))throw new Error("Invalid OpenRouter model");
   if(provider.driver==="vertex")validateVertex(model,provider,embedding);
   for(const target of model.fallback){
     const fallback=registry.model(target);

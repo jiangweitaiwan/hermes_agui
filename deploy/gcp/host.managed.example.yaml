@@ -110,7 +110,7 @@ llmControl:
         driver: openai-compatible
         baseUrl: https://openrouter.ai/api/v1
         keyEnv: OPENROUTER_API_KEY
-        capabilities: [chat, structured_output]
+        capabilities: [chat, structured_output, embedding]
     models:
       - alias: agent_primary
         provider: vertex

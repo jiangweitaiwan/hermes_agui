@@ -3,7 +3,7 @@ import type { RunAgentInput } from "@ag-ui/core";
 import type { RuntimeSettings } from "../runtime";
 import { ControlError } from "./control-contract";
 import type { ControlStore } from "./control-store";
-import { withRelease } from "./execution-release";
+import { withGraphRelease } from "./execution-release";
 
 export interface ManagedRunBinding { principal: string; harness: "hermes" | "remote_ag_ui" }
 export type PrepareManagedRun = (id: string, settings: RuntimeSettings, input: RunAgentInput,
@@ -16,7 +16,7 @@ export function managedRunPreparation(store: ControlStore): PrepareManagedRun {
     if (native && !settings.memory) throw new ControlError(503, "Managed run requires trusted Bot signing settings");
     if (native && input.resume?.length) throw new ControlError(409, "Managed checkpoint resume requires the original persisted run");
     const release = await store.pinRun(binding?.principal ?? settings.memory!.principal, id, input.threadId, input.runId, binding?.harness);
-    return withRelease(release, async () => {
+    return withGraphRelease(release, async () => {
       const prepared = await prepare({ ...input, forwardedProps: {} });
       if (!native) return prepared;
       const payload = Buffer.from(JSON.stringify({ version: 1, scope: store.policy.scope, botId: id,

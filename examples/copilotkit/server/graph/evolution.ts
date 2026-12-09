@@ -1,3 +1,4 @@
+import { withGraphRelease } from "../llm/execution-release";
 import { ChatConfig, chatClient } from "../llm/client";
 import { backfillEdgeLexical } from "./edge-embedding";
 import { z } from "zod";
@@ -92,14 +93,23 @@ export class MemoryEvolution {
     }, this.options.pollMs ?? 1000);
     this.timer.unref();
   }
+  private async indexVectors(ns:Namespace,signal:AbortSignal){
+    const index=async()=>{
+      await backfillEdgeLexical(this.options.provider.facts,ns);
+      await this.options.provider.edgeVectors?.update(ns,signal);
+      await this.options.provider.retrieval?.vectors?.update(ns,signal);
+    };
+    const releases=this.queue instanceof PostgresDocumentIngestor?this.queue.releases:undefined;
+    if(releases)return withGraphRelease(await releases.active(),index);
+    return index();
+  }
   async processJob(id: string, signal = this.controller.signal) {
     if (!(this.queue instanceof PostgresDocumentIngestor)) throw new Error("Durable job storage required");
     await this.refreshAcl(); await this.reconcile();
     const ns = await this.queue.namespaceForJob(id);
     if (!this.ownsNamespace(ns) || !this.authorized(ns)) throw new Error("Job authorization denied");
     await this.worker.processJob(ns, id, signal);
-    await backfillEdgeLexical(this.options.provider.facts,ns);
-    await this.options.provider.edgeVectors?.update(ns,signal);
+    await this.indexVectors(ns,signal);
     return this.queue.status(ns, id);
   }
   async tick() {
@@ -115,9 +125,7 @@ export class MemoryEvolution {
         if ((await this.queue.status(ns, id)).state === "completed") this.metrics.compiled++;
         else this.metrics.errors++;
       }
-      await backfillEdgeLexical(this.options.provider.facts,ns);
-      await this.options.provider.edgeVectors?.update(ns,this.controller.signal);
-      await this.options.provider.retrieval?.vectors?.update(ns, this.controller.signal);
+      await this.indexVectors(ns,this.controller.signal);
     }
   }
   async close() {
