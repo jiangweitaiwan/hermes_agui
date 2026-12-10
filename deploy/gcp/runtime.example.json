@@ -62,7 +62,8 @@
         "model": "openai/gpt-4.1-mini",
         "keyEnv": "OPENROUTER_API_KEY",
         "timeoutMs": 120000
-      }
+      },
+      "timeoutMs": 480000
     }
   },
   "tasks": {

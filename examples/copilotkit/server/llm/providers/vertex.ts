@@ -35,10 +35,10 @@ export class VertexEmbeddingClient implements Encoder {
     this.model=options.model;this.dimension=options.dimension!;this.version=options.version!;
     this.fingerprint=JSON.stringify(["vertex",provider.id,provider.project,provider.location,this.model,this.dimension,this.version,"SEMANTIC_SIMILARITY","autoTruncate:false"]);
   }
-  async embed(texts:string[],signal:AbortSignal):Promise<number[][]>{
+  async embed(texts:string[],signal:AbortSignal,timeoutMs=this.options.timeoutMs):Promise<number[][]>{
     if(!texts.length||texts.length>32||texts.some(t=>!t||Buffer.byteLength(t)>16384))throw new Error("Embedding batch limit");
     // gemini-embedding-001 accepts one instance per predict request. Preserve batch order.
-    const deadline=AbortSignal.any([signal,AbortSignal.timeout(this.options.timeoutMs)]);
+    const deadline=AbortSignal.any([signal,AbortSignal.timeout(timeoutMs)]);
     return bounded(deadline,async()=>{
       const vectors:number[][]=[];
       for(const text of texts){

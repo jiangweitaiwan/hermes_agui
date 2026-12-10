@@ -9,9 +9,9 @@ export class ObservedEncoder implements Encoder {
   get dimension(){return this.encoder.dimension;}
   get version(){return this.encoder.version;}
   get fingerprint(){return this.encoder.fingerprint;}
-  async embed(texts:string[],signal:AbortSignal){
+  async embed(texts:string[],signal:AbortSignal,timeoutMs?:number){
     const release=executionRelease(),started=Date.now();let outcome="failed";
-    try{const vectors=await this.encoder.embed(texts,signal);outcome="succeeded";return vectors;}
+    try{const vectors=await this.encoder.embed(texts,signal,timeoutMs);outcome="succeeded";return vectors;}
     finally{
       console.error(JSON.stringify({severity:"INFO",event:"llm_embedding_execution",role:"graph_embedding",
         releaseId:release?.release_id??null,releaseFingerprint:release?.release_fingerprint??null,

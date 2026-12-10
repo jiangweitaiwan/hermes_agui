@@ -8,7 +8,7 @@ export const EmbeddingConfig = z.object({ baseUrl: z.string().url(), model: z.st
 }).strict();
 export interface Encoder {
   model: string; dimension: number; version: string; readonly fingerprint?: string;
-  embed(texts: string[], signal: AbortSignal): Promise<number[][]>;
+  embed(texts: string[], signal: AbortSignal, timeoutMs?: number): Promise<number[][]>;
 }
 export function validVector(value: unknown, dimension: number): value is number[] {
   return Array.isArray(value) && value.length === dimension && value.every(n => typeof n === "number" && Number.isFinite(n)) && value.some(n => n !== 0);
@@ -22,11 +22,11 @@ export class OpenAIEncoder implements Encoder {
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error("Invalid embedding URL");
     this.model = this.options.model; this.dimension = this.options.dimension; this.version = this.options.version;
   }
-  async embed(texts: string[], signal: AbortSignal): Promise<number[][]> {
+  async embed(texts: string[], signal: AbortSignal, timeoutMs?: number): Promise<number[][]> {
     if (!process.env[this.options.keyEnv]) throw new Error("Embedding key required");
     if (!texts.length || texts.length > 32 || texts.some(t => Buffer.byteLength(t) > 16384)) throw new Error("Embedding batch limit");
     const response = await this.transport(`${this.options.baseUrl.replace(/\/$/, "")}/embeddings`, {
-      method: "POST", signal: AbortSignal.any([signal, AbortSignal.timeout(this.options.timeoutMs)]),
+      method: "POST", signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs ?? this.options.timeoutMs)]),
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env[this.options.keyEnv] ?? ""}` },
       body: JSON.stringify({ model: this.model, dimensions: this.dimension, input: texts }),
     });
@@ -97,7 +97,7 @@ export class VectorIndex {
     if (!rows.length) return;
     let vectors: number[][] | undefined;
     for (let attempt = 0; attempt <= this.retries; attempt++) {
-      try { vectors = await this.encoder.embed(rows.map(r => String(r.content)), signal); break; }
+      try { vectors = await boundedEmbedding(this.encoder, rows.map(r => String(r.content)), signal, "ingest"); break; }
       catch { signal.throwIfAborted(); this.metrics.failures++; }
     }
     if (!vectors || vectors.length !== rows.length || vectors.some(v => !validVector(v, this.encoder.dimension))) return;
@@ -126,12 +126,12 @@ function cosine(a: number[], b: number[]) {
   return dot / Math.sqrt(left * right);
 }
 
-export async function boundedEmbedding(encoder: Encoder, texts: string[], signal: AbortSignal) {
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(750)]);
+export async function boundedEmbedding(encoder: Encoder, texts: string[], signal: AbortSignal, purpose: "ingest" | "retrieve" = "retrieve") {
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(purpose === "ingest" ? 30000 : 750)]);
   deadline.throwIfAborted();
   let listener = () => {};
   try {
-    return await Promise.race([encoder.embed(texts, deadline), new Promise<never>((_, reject) => {
+    return await Promise.race([encoder.embed(texts, deadline, purpose === "ingest" ? 30000 : 500), new Promise<never>((_, reject) => {
       listener = () => reject(new Error("Embedding deadline")); deadline.addEventListener("abort", listener, { once: true });
     })]);
   } finally { deadline.removeEventListener("abort", listener); }

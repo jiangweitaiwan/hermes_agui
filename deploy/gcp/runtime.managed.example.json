@@ -68,7 +68,8 @@
     "enabled": true,
     "evolution": {
       "enabled": true,
-      "graphCompilerVersion": "v2"
+      "graphCompilerVersion": "v2",
+      "timeoutMs": 480000
     },
     "retrievalMode": "v3"
   },
@@ -116,7 +117,7 @@
         "alias": "graph_parser",
         "provider": "vertex",
         "model": "gemini-3.8-flash",
-        "timeoutMs": 30000,
+        "timeoutMs": 120000,
         "retries": 1,
         "maxTokens": 4096,
         "fallback": []
@@ -125,7 +126,7 @@
         "alias": "graph_matcher",
         "provider": "vertex",
         "model": "gemini-3.8-flash",
-        "timeoutMs": 30000,
+        "timeoutMs": 60000,
         "retries": 1,
         "maxTokens": 4096,
         "fallback": []
@@ -134,7 +135,7 @@
         "alias": "graph_relations",
         "provider": "vertex",
         "model": "gemini-3.8-flash",
-        "timeoutMs": 30000,
+        "timeoutMs": 120000,
         "retries": 1,
         "maxTokens": 4096,
         "fallback": []
@@ -165,7 +166,7 @@
         "retries": 0,
         "maxTokens": 4096,
         "fallback": [],
-        "dimension": 768,
+        "dimension": 2048,
         "version": "v1"
       }
     ]
@@ -217,7 +218,7 @@
           "alias": "graph_parser",
           "provider": "vertex",
           "model": "gemini-3.8-flash",
-          "timeoutMs": 30000,
+          "timeoutMs": 120000,
           "retries": 1,
           "maxTokens": 4096,
           "fallback": []
@@ -226,7 +227,7 @@
           "alias": "graph_matcher",
           "provider": "vertex",
           "model": "gemini-3.8-flash",
-          "timeoutMs": 30000,
+          "timeoutMs": 60000,
           "retries": 1,
           "maxTokens": 4096,
           "fallback": []
@@ -235,7 +236,7 @@
           "alias": "graph_relations",
           "provider": "vertex",
           "model": "gemini-3.8-flash",
-          "timeoutMs": 30000,
+          "timeoutMs": 120000,
           "retries": 1,
           "maxTokens": 4096,
           "fallback": []
@@ -266,7 +267,7 @@
           "retries": 0,
           "maxTokens": 4096,
           "fallback": [],
-          "dimension": 768,
+          "dimension": 2048,
           "version": "v1"
         }
       ]

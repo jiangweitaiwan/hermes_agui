@@ -36,7 +36,7 @@ export class EdgeVectorIndex {
     if (!edges.length) return;
     const texts = await Promise.all(edges.map(edge=>this.text(ns,edge)));
     try {
-      const vectors = await boundedEmbedding(this.encoder,texts,signal);
+      const vectors = await boundedEmbedding(this.encoder,texts,signal,"ingest");
       if (vectors.length !== edges.length || vectors.some(v => !validVector(v,this.encoder.dimension))) throw new Error("Invalid edge vectors");
       for (let i=0;i<edges.length;i++) {
         signal.throwIfAborted();

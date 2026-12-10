@@ -26,9 +26,9 @@ export class OpenAIEmbeddingClient implements Encoder {
     this.client=new OpenAICompatibleClient(provider,options,transport,credential);this.model=options.model;this.dimension=options.dimension!;this.version=options.version!;
     this.fingerprint=JSON.stringify([provider.driver,provider.id,provider.baseUrl.replace(/\/$/,""),this.model,this.dimension,this.version,"symmetric","raw"]);
   }
-  async embed(texts:string[],signal:AbortSignal):Promise<number[][]>{
+  async embed(texts:string[],signal:AbortSignal,timeoutMs=this.options.timeoutMs):Promise<number[][]>{
     if(!texts.length||texts.length>32||texts.some(t=>!t||Buffer.byteLength(t)>16384))throw new Error("Embedding batch limit");
-    const deadline=AbortSignal.any([signal,AbortSignal.timeout(this.options.timeoutMs)]);
+    const deadline=AbortSignal.any([signal,AbortSignal.timeout(timeoutMs)]);
     return retryProvider(this.options.retries,deadline,async()=>{
       const request=async(dimensions:boolean)=>this.client.transport(this.client.url("embeddings"),{method:"POST",redirect:"error",signal:deadline,headers:await this.client.headers(),
         body:JSON.stringify({model:this.model,...(dimensions?{dimensions:this.dimension}:{}),encoding_format:"float",input:texts})});

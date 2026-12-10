@@ -18,21 +18,21 @@ llm:
     model: gemini-2.5-flash
     provider: vertex
     retries: 1
-    timeoutMs: 30000
+    timeoutMs: 120000
   - alias: graph_matcher
     fallback: []
     maxTokens: 4096
     model: gemini-2.5-flash
     provider: vertex
     retries: 1
-    timeoutMs: 30000
+    timeoutMs: 60000
   - alias: graph_relations
     fallback: []
     maxTokens: 4096
     model: gemini-2.5-flash
     provider: vertex
     retries: 1
-    timeoutMs: 30000
+    timeoutMs: 120000
   - alias: graph_query
     fallback: []
     maxTokens: 2048
@@ -48,7 +48,7 @@ llm:
     retries: 0
     timeoutMs: 1500
   - alias: graph_embedding
-    dimension: 768
+    dimension: 2048
     fallback: []
     maxTokens: 4096
     model: gemini-embedding-001
