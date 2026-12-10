@@ -135,6 +135,12 @@ def agent_route(raw, role="agent_primary"):
     return model, provider
 
 
+def _native_model_id(model, provider):
+    if isinstance(provider, VertexProvider):
+        return "google/" + model.model.removeprefix("google/")
+    return model.model
+
+
 @contextmanager
 def registry_scope(raw, role="agent_primary"):
     if raw is None:
@@ -147,14 +153,14 @@ def registry_scope(raw, role="agent_primary"):
     route = {"project_id": provider.project, "region": provider.location} if isinstance(provider, VertexProvider) else None
     native_provider = "vertex" if isinstance(provider, VertexProvider) else "custom"
     from hermes_cli.model_normalize import normalize_model_for_provider
-    native_model = normalize_model_for_provider(model.model, native_provider)
+    native_model = normalize_model_for_provider(_native_model_id(model, provider), native_provider)
     with vertex_route_scope(route), provider_timeout_scope(native_provider, native_model, model.timeoutMs / 1000):
         yield
 
 
 def native_settings(raw, role="agent_primary", credentials=None):
     model, provider = agent_route(raw, role)
-    options = {"model": model.model, "provider": "vertex", "api_key": None, "base_url": None}
+    options = {"model": _native_model_id(model, provider), "provider": "vertex", "api_key": None, "base_url": None}
     if isinstance(provider, CompatibleProvider):
         key = (credentials or {}).get(provider.keyEnv)
         if not key:
