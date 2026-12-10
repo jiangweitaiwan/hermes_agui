@@ -38,7 +38,9 @@ export class OpenAIEmbeddingClient implements Encoder {
         await response.body?.cancel();response=await request(false);
       }
       const body=await responseJSON(response,4194304);
-      if(body.model!==this.model||!Array.isArray(body.data)||body.data.length!==texts.length)throw new ProviderError("format");
+      // OpenRouter free routes return the canonical model ID without the routing suffix.
+      const sameModel=body.model===this.model || (isOpenRouter(this.client.provider) && this.model.endsWith(":free") && body.model===this.model.slice(0,-5));
+      if(!sameModel||!Array.isArray(body.data)||body.data.length!==texts.length)throw new ProviderError("format");
       const rows=body.data.sort((a:any,b:any)=>(a?.index??-1)-(b?.index??-1));
       for (const row of rows) assertVector(row?.embedding,this.dimension);
       if(rows.some((r:any,i:number)=>!r || r.index!==i||!validVector(r.embedding,this.dimension)))throw new ProviderError("format");
