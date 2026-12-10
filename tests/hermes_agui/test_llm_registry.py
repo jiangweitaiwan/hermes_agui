@@ -38,7 +38,7 @@ def test_vertex_scope_is_explicit_and_restored():
         with registry_scope(raw):
             assert _resolve_project_override() == "hermes-test"
             assert _resolve_region() == "us-central1"
-            assert get_provider_request_timeout("vertex", "gemini-2.5-flash") == 3
+            assert get_provider_request_timeout("vertex", "google/gemini-2.5-flash") == 3
         assert _resolve_project_override() == "outer-project"
         assert _resolve_region() == "global"
 
@@ -83,3 +83,18 @@ def test_dynamic_template_legacy_positional_api_and_registry_role(tmp_path):
     assert restored.agent.model_role == "agent_primary"
     assert restored.agent.home == bot.agent.home
     assert "test-only" not in repr(restored.agent)
+
+
+@pytest.mark.parametrize("model", ["gemini-2.5-flash", "google/gemini-2.5-flash"])
+def test_vertex_native_endpoint_receives_publisher_model(model):
+    from hermes_agui.core.llm_registry import native_settings
+    from hermes_cli.timeouts import get_provider_request_timeout
+
+    raw = compatible_registry("http://localhost/v1")
+    raw["providers"] = [{"id": "test", "driver": "vertex", "project": "hermes-test",
+                         "location": "global", "auth": "adc", "capabilities": ["chat"]}]
+    raw["models"][0]["model"] = model
+    settings = native_settings(raw)
+    assert settings["model"] == "google/gemini-2.5-flash"
+    with registry_scope(raw):
+        assert get_provider_request_timeout("vertex", settings["model"]) == 3

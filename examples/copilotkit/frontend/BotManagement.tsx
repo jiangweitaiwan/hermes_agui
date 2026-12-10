@@ -15,24 +15,41 @@ export function BotManagement({ bots, onBots, onOpen }: BotManagementProps) {
   const [showEditor, setShowEditor] = useState(false);
   const [deleting, setDeleting] = useState<BotItem>();
   const [templates, setTemplates] = useState<BotTemplate[]>([]);
-  const [managed, setManaged] = useState(false);
+  const [mode, setMode] = useState<"loading" | "managed" | "static" | "unavailable">("loading");
+  const managed = mode === "managed";
   const [login, setLogin] = useState(false);
   const [token, setToken] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<BotRecord>();
+  function requireLogin() {
+    setMode("unavailable"); setLogin(!cloudEnabled);
+    if (cloudEnabled) setError("登入已過期或沒有存取權，請登出後重新登入");
+    setEditing(undefined); setShowEditor(false); setDeleting(undefined); setTemplates([]); onBots([]);
+  }
   async function refresh() {
-    const response = await fetch("/api/bots");
-    if (response.status === 401) { setManaged(true); setLogin(!cloudEnabled); if (cloudEnabled) setError("登入已過期或沒有存取權，請登出後重新登入"); setEditing(undefined); setShowEditor(false); setDeleting(undefined); setTemplates([]); onBots([]); return; }
-    if (!response.ok) throw new Error("無法載入 Bot 清單");
-    const values = await response.json() as (string | BotRecord)[];
-    onBots(values.map(bot => typeof bot === "string" ? { id: bot, name: bot, status: "active" } :
-      { id: bot.id, name: bot.name, status: bot.status, record: bot }));
-    const options = await fetch("/api/bots/options");
-    if (options.ok && options.headers.get("content-type")?.includes("application/json")) {
+    setMode("loading");
+    try {
+      const response = await fetch("/api/bots", { cache: "no-store" });
+      if (response.status === 401) { requireLogin(); return; }
+      if (!response.ok) throw new Error(`無法載入 Bot 清單（HTTP ${response.status}）`);
+      const values = await response.json() as (string | BotRecord)[];
+      if (!Array.isArray(values)) throw new Error("Bot 清單格式無效");
+      onBots(values.map(bot => typeof bot === "string" ? { id: bot, name: bot, status: "active" } :
+        { id: bot.id, name: bot.name, status: bot.status, record: bot }));
+      // String IDs are the static Runtime contract; failed discovery is not evidence of static mode.
+      if (values.length > 0 && values.every(bot => typeof bot === "string")) {
+        setMode("static"); setTemplates([]); setError(""); return;
+      }
+      const options = await fetch("/api/bots/options", { cache: "no-store" });
+      if (options.status === 401) { requireLogin(); return; }
+      if (!options.ok) throw new Error(`無法載入 Bot 管理選項（HTTP ${options.status}）`);
+      if (!options.headers.get("content-type")?.includes("application/json")) throw new Error("Bot 管理選項未回傳 JSON，請重試載入");
       const available = await options.json() as BotTemplate[];
-      setManaged(true); setTemplates(current => JSON.stringify(current) === JSON.stringify(available) ? current : available);
-    }
+      if (!Array.isArray(available)) throw new Error("Bot 管理選項格式無效");
+      setMode("managed"); setLogin(false); setError("");
+      setTemplates(current => JSON.stringify(current) === JSON.stringify(available) ? current : available);
+    } catch (failure) { setMode("unavailable"); throw failure; }
   }
   useEffect(() => { void refresh().catch(e => setError(String(e.message))); }, []);
   async function action(work: () => Promise<void>) {
@@ -45,7 +62,7 @@ export function BotManagement({ bots, onBots, onOpen }: BotManagementProps) {
     const response = await fetch(path, { method, headers: { "Content-Type": "application/json" },
       body: value === undefined ? undefined : JSON.stringify(value) });
     if (response.status === 401 && path !== "/api/bot-session") {
-      onBots([]); setLogin(!cloudEnabled); setShowEditor(false); setEditing(undefined); setDeleting(undefined);
+      requireLogin();
     }
     if (!response.ok) {
       const result = await response.json() as { error?: string };
@@ -101,6 +118,7 @@ export function BotManagement({ bots, onBots, onOpen }: BotManagementProps) {
         })}>確認刪除</button>
       </Dialog>}
     </>}
-    {!managed && !login && <p>Static mode：管理寫入未啟用。請由管理員配置 server management；既有 Bot 可直接對話。</p>}
+    {mode === "loading" && !login && <p role="status">正在載入 Bot 管理設定…</p>}
+    {mode === "static" && !login && <p>Static mode：管理寫入未啟用。請由管理員配置 server management；既有 Bot 可直接對話。</p>}
   </aside>;
 }

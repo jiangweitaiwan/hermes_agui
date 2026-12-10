@@ -53,7 +53,7 @@ def load_host(path: Path):
     control = source_control_policy(data.get("llmControl"))
     if control is not None:
         from hermes_agui.core.llm_registry import parse_registry
-        if (set(control) != {"mode", "taskFingerprint", "approved"} or control["mode"] != "managed"
+        if (set(control) - {"credentialSecret"} != {"mode", "taskFingerprint", "approved"} or control["mode"] != "managed"
                 or not re.fullmatch(r"[a-f0-9]{64}", control["taskFingerprint"]) or llm is None):
             raise ValueError("Invalid Host managed LLM contract")
         parse_registry(control["approved"])

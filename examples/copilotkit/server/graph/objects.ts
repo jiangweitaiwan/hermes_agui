@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { link, mkdir, open, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import type { Readable } from "node:stream";
 import { GoogleAuth } from "google-auth-library";
 import { safePath } from "./wiki-store";
 
@@ -97,22 +98,20 @@ export class GcsGraphObjects implements GraphObjects {
     const name = encodeURIComponent(`${this.prefix}/${object.key}`);
     const params = new URLSearchParams({ alt: "media", generation: object.generation, ifGenerationMatch: object.generation });
     const client = await this.auth.getClient().catch(() => { throw new Error("Graph object credentials unavailable"); });
-    const { data } = await client.request<ReadableStream<Uint8Array>>({
+    const { data } = await client.request<Readable>({
       url: `https://storage.googleapis.com/storage/v1/b/${this.bucket}/o/${name}?${params}`,
       responseType: "stream", signal: AbortSignal.timeout(15000),
     }).catch(() => { throw new Error("Graph object download failed"); });
-    const reader = data.getReader();
     const chunks: Uint8Array[] = [];
     let size = 0;
     try {
-      for (;;) {
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        size += chunk.value.length;
+      for await (const chunk of data) {
+        const bytes = Buffer.from(chunk);
+        size += bytes.length;
         if (size > object.size) throw new Error("Invalid Graph object size");
-        chunks.push(chunk.value);
+        chunks.push(bytes);
       }
-    } finally { await reader.cancel(); }
+    } finally { data.destroy(); }
     return verify(object, Buffer.concat(chunks));
   }
 }
