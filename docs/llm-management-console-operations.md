@@ -126,6 +126,8 @@ PATCH draft `{expectedRevision, config}`；POST validate `{}`；POST releases
 每 principal 每程序 30 requests/min，probe 每程序最多 2 並行；每次模型請求沿用設定的 timeout（上限 30 秒）與 output budget（上限 512 tokens），無 retry/fallback。
 多副本總量還須用 max instances／現有 ingress rate controls 控制，這不是新建全域流量協調器。
 
+OpenRouter 結構化任務若收到 `finish_reason: length`，且 reasoning 已用掉至少 90% output budget，既有設定允許的下一次 retry 會改用 `reasoning.effort: low`，保留 JSON 輸出空間。不增加 requests／timeout／token 上限，不適用於未回報 reasoning exhaustion 的模型或原生 agent 呼叫；schema 與證據驗證保持不變。
+
 Provider probe 使用固定 synthetic input，不讀真實 session，不代表模型品質／quota／完整 Graph 驗收。
 OpenRouter 草稿驗證仍要求原生串流工具呼叫、JSON `response_format` 與正確 embedding 維度；不支援 JSON 的聊天模型不能用於 Graph 結構化任務。錯誤會指出 task alias、模型、能力及 HTTP status；embedding 的 `:free` 路由允許回傳對應的 canonical model ID。
 模型 availability、ADC refresh、quota 與跨服務 rollout 仍需 staging live gate。

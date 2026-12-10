@@ -1,6 +1,6 @@
 export class ProviderError extends Error {
-  constructor(readonly code:"http"|"format"|"auth",readonly status=0){super(`LLM provider ${code}${status ? ` (${status})`:""}`);}
-  get retryable(){return this.status===429||this.status>=500;}
+  constructor(readonly code:"http"|"format"|"auth"|"reasoning",readonly status=0){super(`LLM provider ${code}${status ? ` (${status})`:""}`);}
+  get retryable(){return this.code==="reasoning"||this.status===429||this.status>=500;}
 }
 export async function responseJSON(response:Response,limit=131072):Promise<any>{
   if(!response.ok){await response.body?.cancel();throw new ProviderError("http",response.status);}
