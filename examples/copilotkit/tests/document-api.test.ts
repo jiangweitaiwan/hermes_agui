@@ -136,3 +136,15 @@ test.skipIf(!database)("PostgreSQL document API dispatches committed uploads, up
   expect((await queue.status(ns,accepted.jobId)).state).toBe("pending");
   expect((await store.pool.query("SELECT deliveries FROM hermes_agui_runtime.task_deliveries WHERE job=$1",[accepted.jobId])).rows[0].deliveries).toBe("0");
 });
+
+test("retry reports an incompatible historical embedding pin as an actionable conflict",async()=>{
+ const f=await fixture(),doc=await f.upload();
+ await f.queue.cancel(ns,doc.jobId);
+ const retry=vi.spyOn(f.queue,"retry").mockRejectedValueOnce(Object.assign(new Error("Incompatible Graph job embedding identity"),{code:"P0001"}));
+ try{
+  const response=await f.call(`a/jobs/${doc.jobId}/retry`,"POST",{visibility:"bot_private"});
+  expect(response.status).toBe(409);
+  expect(await response.json()).toEqual({code:"job_embedding_conflict",error:"Job uses a previous embedding configuration. Import a new document or update its content to ingest with current settings."});
+  expect((await f.queue.status(ns,doc.jobId)).state).toBe("cancelled");
+ }finally{retry.mockRestore();}
+});

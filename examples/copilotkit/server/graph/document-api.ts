@@ -121,6 +121,10 @@ function documentError(error: unknown) {
   if (error instanceof BotError) return json({error:error.message},error.status);
   if (error instanceof z.ZodError || error instanceof SyntaxError) return json({error:"Invalid document request"},400);
   const message = error instanceof Error ? error.message : "";
+  if (message === "Incompatible Graph job embedding identity") return json({
+    error:"Job uses a previous embedding configuration. Import a new document or update its content to ingest with current settings.",
+    code:"job_embedding_conflict",
+  },409);
   const conflicts = ["Idempotency conflict","Source revoked","Job is not retryable","Session completion is immutable"];
   if (conflicts.includes(message)) return json({error:message},409);
   if (["Source outside owning scope","Unknown source in namespace","Unknown job in namespace"].includes(message)) return json({error:"Document or job unavailable"},404);
