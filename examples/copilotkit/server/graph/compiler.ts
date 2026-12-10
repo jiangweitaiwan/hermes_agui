@@ -1,3 +1,5 @@
+import { CompilerTimeout } from "./budgets";
+import { bounded } from "../llm/providers/http";
 import { callCompiler } from "../llm/validation/compiler";
 import { withGraphRelease } from "../llm/execution-release";
 import { validatePersistence } from "../llm/validation/persistence";
@@ -64,7 +66,7 @@ function validateBudget(value: number, maximum: number) {
 }
 
 export class WikiCompiler {
-  constructor(readonly queue: IngestStore, readonly llm: CompilerLLM, readonly timeoutMs = 120000, readonly graphCompilerVersion: "v1" | "v2" = "v1") {}
+  constructor(readonly queue: IngestStore, readonly llm: CompilerLLM, readonly timeoutMs = 480000, readonly graphCompilerVersion: "v1" | "v2" = "v1") { CompilerTimeout.parse(timeoutMs); }
   async runNext(namespace: Namespace, signal = new AbortController().signal): Promise<string | undefined> {
     return this.process(namespace, null, signal);
   }
@@ -92,7 +94,8 @@ export class WikiCompiler {
   private async compileAttempt(ns: Namespace, job: Job, signal: AbortSignal) {
     const started=Date.now();
     const controller = new AbortController();
-    const combined = AbortSignal.any([signal, controller.signal, AbortSignal.timeout(this.timeoutMs)]);
+    const timeout = AbortSignal.timeout(this.timeoutMs);
+    const combined = AbortSignal.any([signal, controller.signal, timeout]);
     let heartbeat: ReturnType<typeof setTimeout> | undefined;
     let renewing: Promise<void> | undefined;
     const renew = () => {
@@ -104,11 +107,14 @@ export class WikiCompiler {
     };
     renew();
     try {
+      combined.throwIfAborted();
       const source = await domainStage(this.graphCompilerVersion==="v2"?"v2-parser":"analysis","PERSISTENCE_CONFLICT",()=>Promise.resolve(this.queue.source(job)),"persistence");
       if (this.graphCompilerVersion === "v2") {
         const scoped={json:(stage:string,data:unknown,signal:AbortSignal)=>this.call(stage,data,signal)};
         const publication = await compileV2(this.queue, scoped, ns,source,combined);
+        combined.throwIfAborted();
         await validatePersistence(this.queue,ns,job,source);
+        combined.throwIfAborted();
         await domainStage("v2-relations","PERSISTENCE_CONFLICT",()=>Promise.resolve(this.queue.publish(ns,job,publication,() => combined.throwIfAborted())),"persistence");
         if (!publication.subjects.length && !publication.attributes.length && !publication.edges.length && !publication.events.length) {
           console.error(JSON.stringify({event:"graph_ingest",outcome:"completed_no_knowledge",jobId:job.id}));
@@ -131,6 +137,7 @@ export class WikiCompiler {
       await this.queue.publish(ns, job, inputs, () => combined.throwIfAborted());
       observe(execution("merge",started,result("merge",[],["output","persistence"]),{phase:"publication",jobId:job.id,attempt:job.attempt,sourceVersion:job.version}));
     } catch (error) {
+      console.error(JSON.stringify({event:"graph_compiler_failure",jobId:job.id,stage:"compiler",timeoutMs:this.timeoutMs,elapsedMs:Date.now()-started,result:timeout.aborted?"timeout":combined.aborted?"aborted":"failed"}));
       const validation=failure(this.graphCompilerVersion==="v2"?"v2-parser":"analysis",error,combined.aborted);
       observe(execution(validation.stage,started,validation,{phase:"publication",jobId:job.id,attempt:job.attempt,sourceVersion:job.version,outcome:"failed"}));
       // Shutdown leaves the job recoverable; it never converts interruption to permanent cancellation.
@@ -142,7 +149,10 @@ export class WikiCompiler {
   }
   private async call(stage: string, data: unknown, signal: AbortSignal) {
     const route=this.llm instanceof OpenAICompilerLLM?{provider:"legacy-openai-compatible",model:this.llm.options.model}:{};
-    return callCompiler(this.llm,stage,data,signal,observe,route);
+    signal.throwIfAborted();
+    const output = await bounded(signal, () => callCompiler(this.llm,stage,data,signal,observe,route));
+    signal.throwIfAborted();
+    return output;
   }
   private async analyze(source: RawSource, signal: AbortSignal) {
     const claims: z.infer<typeof Claim>[] = [];

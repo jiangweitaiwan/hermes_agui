@@ -1,3 +1,4 @@
+import { pipelineBudgets } from "./graph/budgets";
 import { PostgresDocumentIngestor } from "./graph/postgres-ingest-queue";
 import { bindTaskDispatch } from "./graph/task-dispatch";
 import { configureLLMDeployment } from "./llm/deployment";
@@ -58,6 +59,7 @@ function validateCloudDeployment(registry:any,cloud:ReturnType<typeof configureC
 
 /** Shared composition for the HTTP Runtime and trusted one-shot worker commands. */
 export async function bootstrap(registry: any, execution: { evolutionTimer?: boolean; controlReaderOnly?: boolean } = {}) {
+  const budgets=pipelineBudgets(registry?.graph);
   const policy=parseControl(registry);
   const managed=policy?.mode==="managed";
   if(managed && databaseTarget(process.env.AGUI_RUNTIME_DATABASE_URL ?? "")!==databaseTarget(process.env.AGUI_LLM_DATABASE_URL ?? "")) {
@@ -95,7 +97,7 @@ export async function bootstrap(registry: any, execution: { evolutionTimer?: boo
       const queue = application.evolution.queue;
       if (queue instanceof PostgresDocumentIngestor) bindTaskDispatch(queue,tasks);
     }
-    const llmAdmin=adminControl(application,adminStore);
+    const llmAdmin=adminControl(application,adminStore,budgets);
     return { application, wiki, threadMappings, settings, tasks,llmAdmin,releases,adminStore };
   } catch (error) { await application?.close(); await wiki?.close(); await threadMappings?.close();await releases?.close();await adminStore?.close(); throw error; }
 }

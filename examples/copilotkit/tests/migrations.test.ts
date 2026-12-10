@@ -36,7 +36,7 @@ test.skipIf(!databaseUrl).each([0, 1, 10])("migrates legacy prefix %i and safely
     }
   } finally {
     await pool.end();
-    await admin.query(`DROP DATABASE ${database} WITH (FORCE)`);
+    await admin.query(`DROP DATABASE ${database}`);
     await admin.end();
   }
 }, 30_000);

@@ -28,7 +28,7 @@ export class WikiGraphProvider<T extends WikiStore | PostgresWikiStore = WikiSto
   constructor(readonly store: T, timeoutMs = 2000, readonly retrieval: ConstructorParameters<typeof WikiRetriever>[2] = {}) {
     this.retriever = new WikiRetriever(store, timeoutMs, retrieval);
     this.facts = new V2RetrievalStore(store);
-    this.edgeVectors = retrieval.vectors ? new EdgeVectorIndex(this.facts,retrieval.vectors.encoder) : undefined;
+    this.edgeVectors = retrieval.vectors ? new EdgeVectorIndex(this.facts,retrieval.vectors.encoder,"v2",retrieval.vectors.budgets) : undefined;
     this.edgeRetriever = new EdgeRetriever(this.facts,this.edgeVectors);
   }
   async query(scope: GraphScope, query: GraphQuery, signal: AbortSignal): Promise<GraphQueryResult> {
@@ -78,13 +78,13 @@ export function loadWiki(options?: WikiOptions): (GraphMemoryPort & { close(): v
     store = new WikiStore(options.dataRoot, options);
     store.cleanup();
     const encoder = options.embedding ? embeddingClient(options.embedding) : undefined;
-    const vectors = encoder ? new VectorIndex(store, encoder, 1) : undefined;
+    const vectors = encoder ? new VectorIndex(store, encoder, 1, config.embeddingBudget) : undefined;
     const provider = new WikiGraphProvider(store, timeout, { ...options.retrieval, vectors });
     provider.runtimeDeadlineMs=config.runtimeDeadlineMs;
-    if(config.retrievalMode === "v3" && config.storyteller)provider.storyteller=new Storyteller(chatClient(config.storyteller),("registry" in config.storyteller ? undefined : config.storyteller.timeoutMs));
+    if(config.retrievalMode === "v3" && config.storyteller)provider.storyteller=new Storyteller(chatClient(config.storyteller),("registry" in config.storyteller ? null : config.storyteller.timeoutMs));
     if(config.retrievalMode === "v3")provider.structured = new StructuredRetriever(provider.facts,provider.retriever,
-      new QueryParser(chatClient(config.queryParser!),("registry" in config.queryParser! ? undefined : config.queryParser!.timeoutMs)),
-      encoder ? new EdgeVectorIndex(provider.facts,encoder,"v3"):undefined,()=>provider.beforeQuery?.());
+      new QueryParser(chatClient(config.queryParser!),("registry" in config.queryParser! ? null : config.queryParser!.timeoutMs)),
+      encoder ? new EdgeVectorIndex(provider.facts,encoder,"v3",config.embeddingBudget):undefined,()=>provider.beforeQuery?.());
     return provider;
   } catch {
     store?.close();
@@ -104,13 +104,13 @@ export async function loadDurableWiki(options?: WikiOptions) {
   try {
     await store.ready();
     const encoder = options.embedding ? embeddingClient(options.embedding) : undefined;
-    const vectors = encoder ? new VectorIndex(store, encoder, 1) : undefined;
+    const vectors = encoder ? new VectorIndex(store, encoder, 1, config.embeddingBudget) : undefined;
     const provider = new WikiGraphProvider(store, timeout, { ...options.retrieval, vectors });
     provider.runtimeDeadlineMs=config.runtimeDeadlineMs;
-    if(config.retrievalMode === "v3" && config.storyteller)provider.storyteller=new Storyteller(chatClient(config.storyteller),("registry" in config.storyteller ? undefined : config.storyteller.timeoutMs));
+    if(config.retrievalMode === "v3" && config.storyteller)provider.storyteller=new Storyteller(chatClient(config.storyteller),("registry" in config.storyteller ? null : config.storyteller.timeoutMs));
     if(config.retrievalMode === "v3")provider.structured = new StructuredRetriever(provider.facts,provider.retriever,
-      new QueryParser(chatClient(config.queryParser!),("registry" in config.queryParser! ? undefined : config.queryParser!.timeoutMs)),
-      encoder ? new EdgeVectorIndex(provider.facts,encoder,"v3"):undefined,()=>provider.beforeQuery?.());
+      new QueryParser(chatClient(config.queryParser!),("registry" in config.queryParser! ? null : config.queryParser!.timeoutMs)),
+      encoder ? new EdgeVectorIndex(provider.facts,encoder,"v3",config.embeddingBudget):undefined,()=>provider.beforeQuery?.());
     return provider;
   } catch (error) { await store.close(); throw error; }
 }

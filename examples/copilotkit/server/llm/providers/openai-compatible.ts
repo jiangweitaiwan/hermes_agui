@@ -3,7 +3,7 @@ import { isOpenRouter } from "../config";
 import { usage, type Usage } from "../usage";
 import type {ProviderConfig,ModelConfig} from "../config";
 import {ProviderError,responseJSON,retryProvider} from "./http";
-import {validVector,type Encoder} from "../../graph/embedding";
+import {assertVector,validVector,type Encoder} from "../../graph/embedding";
 type Provider=Extract<ProviderConfig,{driver:"openai-compatible"}>;
 export class OpenAICompatibleClient {
   usage:Usage=usage(null,null);
@@ -26,6 +26,7 @@ export class OpenAIEmbeddingClient implements Encoder {
     this.client=new OpenAICompatibleClient(provider,options,transport,credential);this.model=options.model;this.dimension=options.dimension!;this.version=options.version!;
     this.fingerprint=JSON.stringify([provider.driver,provider.id,provider.baseUrl.replace(/\/$/,""),this.model,this.dimension,this.version,"symmetric","raw"]);
   }
+  get timeoutMs(){return this.options.timeoutMs;}
   async embed(texts:string[],signal:AbortSignal):Promise<number[][]>{
     if(!texts.length||texts.length>32||texts.some(t=>!t||Buffer.byteLength(t)>16384))throw new Error("Embedding batch limit");
     const deadline=AbortSignal.any([signal,AbortSignal.timeout(this.options.timeoutMs)]);
@@ -39,6 +40,7 @@ export class OpenAIEmbeddingClient implements Encoder {
       const body=await responseJSON(response,4194304);
       if(body.model!==this.model||!Array.isArray(body.data)||body.data.length!==texts.length)throw new ProviderError("format");
       const rows=body.data.sort((a:any,b:any)=>(a?.index??-1)-(b?.index??-1));
+      for (const row of rows) assertVector(row?.embedding,this.dimension);
       if(rows.some((r:any,i:number)=>!r || r.index!==i||!validVector(r.embedding,this.dimension)))throw new ProviderError("format");
       return rows.map((r:any)=>r.embedding);
     });

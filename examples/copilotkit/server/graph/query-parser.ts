@@ -5,13 +5,13 @@ import type { QueryParseResult } from "./query-types";
 import { QueryPlanSchema } from "../llm/schema/query";
 /** Independent query contract: no persistence, source assertions, IDs or ACL fields. */
 export class QueryParser {
-  constructor(readonly llm: CompilerLLM, readonly timeoutMs = 2000) {
-    if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000) throw new Error("Invalid query timeout");
+  constructor(readonly llm: CompilerLLM, readonly timeoutMs: number | null = 2000) {
+    if (timeoutMs !== null && (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000)) throw new Error("Invalid query timeout");
   }
   async parse(message: string, signal: AbortSignal): Promise<QueryParseResult> {
     const fallback = (): QueryParseResult => ({status:"fallback",plan:{subjects:[],narratives:[],temporal:{kind:"unknown"}},warnings:["query_parser_unavailable"]});
     if (!message.trim() || Buffer.byteLength(message) > 4096) return fallback();
-    const bounded = AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]);
+    const bounded = this.timeoutMs === null ? signal : AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]);
     let onAbort: (() => void) | undefined;
     try {
       bounded.throwIfAborted();

@@ -30,7 +30,7 @@ async function readControl(store:ControlStore,path:string,url:URL){
   const readers=new Map<string,()=>unknown>([
     ["draft",()=>store.draft()],
     ["embedding/migrations",()=>migrationStatus(store)],
-    ["tasks",async()=>({mode:store.policy.mode,roles,active:await store.active(),embedding:await store.embeddingStatus(),
+    ["tasks",async()=>({mode:store.policy.mode,roles,active:await store.active(),embedding:await store.embeddingStatus(),pipelineBudgets:store.pipelineBudgets,
       nativeParameters:{retries:"additional attempts",timeoutMs:"per provider request",maxTokens:"native output budget"}})],
     ["providers",()=>providerOptions(store)],
     ["releases",()=>{

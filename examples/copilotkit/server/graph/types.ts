@@ -21,6 +21,7 @@ export const ManifestSchema = z.object({
 }).strict();
 export interface WikiOptions {
   runtimeDeadlineMs?:number;
+  embeddingBudget?: import("zod").input<typeof import("./budgets").EmbeddingBudgets>;
   storyteller?: import("zod").input<typeof import("./query-config").RetrievalConfig>["storyteller"];
   retrievalMode?: "v2" | "v3"; queryParser?: import("zod").input<typeof import("./query-config").RetrievalConfig>["queryParser"];
   enabled?: boolean; dataRoot?: string; timeoutMs?: number;

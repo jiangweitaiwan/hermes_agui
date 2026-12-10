@@ -13,10 +13,12 @@ import { digest } from "./wiki-store";
 import type { Attribute, GraphPublication } from "./v2-types";
 export async function compileV2(queue: IngestStore, llm: CompilerLLM, ns: Namespace, source: RawSource, signal: AbortSignal): Promise<GraphPublication> {
   if (!queue.graphSubjects || !queue.graphAttributes) throw new Error("V2 persistence unavailable");
+  signal.throwIfAborted();
   const parsed = await domainStage("v2-parser","REF_INVALID",()=>parseSource(llm,source,signal));
   if (!parsed.subjects.length && !parsed.narratives.length && !parsed.stableAttributes.length) {
     return {compilerVersion:"v2",pages:[],subjects:[],attributes:[],events:[],edges:[]};
   }
+  signal.throwIfAborted();
   const existing = await queue.graphSubjects(ns);
   const matches = await domainStage("v2-subject-disambiguation","IDENTITY_UNCERTAIN",()=>resolveSubjects(parsed,existing,llm,signal));
   if (matches.some(m => m.status === "unresolved")) throw new ValidationError(result("v2-subject-disambiguation",[issue("v2-subject-disambiguation","domain","IDENTITY_UNCERTAIN","needs_review")]));
@@ -34,9 +36,11 @@ export async function compileV2(queue: IngestStore, llm: CompilerLLM, ns: Namesp
     attributes.push({attributeId:`attr_${digest(JSON.stringify([subject.subjectId,"identity"]))}`,subjectId:subject.subjectId,
       kind:"background",text:subject.canonicalName,evidence:evidence(source,{quote:item.quote,position:item.position})});
   }
+  signal.throwIfAborted();
   const relations = await domainStage("v2-relations","TEMPORAL_INVALID",()=>abstractRelations(llm,parsed,matches,source,source.referenceTime,signal));
   const pages = [];
   for (const pageId of new Set(attributes.map(a => subjects.find(s => s.subjectId === a.subjectId)!.wikiPageId))) {
+    signal.throwIfAborted();
     const current = await queue.current(ns,pageId);
     const grouped = [...new Map([...existing,...subjects].filter(s => s.wikiPageId === pageId).map(s => [s.subjectId,s])).values()];
     const oldAttributes = await queue.graphAttributes(ns,pageId);
@@ -46,6 +50,7 @@ export async function compileV2(queue: IngestStore, llm: CompilerLLM, ns: Namesp
     const page = rewriteWiki(grouped,all,sources,current);
     if (page) pages.push(page);
   }
+  signal.throwIfAborted();
   const publication:GraphPublication={compilerVersion:"v2",pages,subjects,attributes,...relations};
   requireAccepted(validateIntegrity(publication,source));
   return publication;

@@ -1,3 +1,4 @@
+import { CompilerTimeout, EmbeddingBudgets } from "./budgets";
 import { withGraphRelease } from "../llm/execution-release";
 import { ChatConfig, EncoderConfig, chatClient, embeddingClient } from "../llm/client";
 import { V2RetrievalStore } from "./v2-retrieval-store";
@@ -19,7 +20,7 @@ import { WikiCompiler, WORKER_SHUTDOWN } from "./compiler";
 import { ControlSettings } from "../llm/control-contract";
 import { managedIngest } from "../llm/control-ingest";
 
-const Config = z.object({ namespace: NamespaceSchema, retrievalMode: z.enum(["v2","v3"]).default("v2"), graphCompilerVersion: z.enum(["v1","v2"]).default("v1"), embedding: EncoderConfig.optional(), compiler: ChatConfig.optional(),llmControl:ControlSettings.optional() }).strict();
+const Config = z.object({ namespace: NamespaceSchema, timeoutMs: CompilerTimeout, embeddingBudget: EmbeddingBudgets, retrievalMode: z.enum(["v2","v3"]).default("v2"), graphCompilerVersion: z.enum(["v1","v2"]).default("v1"), embedding: EncoderConfig.optional(), compiler: ChatConfig.optional(),llmControl:ControlSettings.optional() }).strict();
 function jsonFile(filename: string, limit: number) {
   const path = safePath(filename);
   if (!statSync(path).isFile() || statSync(path).size > limit) throw new Error("Invalid input file size");
@@ -32,7 +33,7 @@ function jsonFile(filename: string, limit: number) {
  */
 async function work(queue: DocumentIngestor | PostgresDocumentIngestor, config: z.infer<typeof Config>, jobId?: string) {
   if (!config.compiler) throw new Error("Compiler configuration required");
-  const worker = new WikiCompiler(queue, chatClient(config.compiler),120000,config.graphCompilerVersion);
+  const worker = new WikiCompiler(queue, chatClient(config.compiler),config.timeoutMs,config.graphCompilerVersion);
   const controller = new AbortController(), cancel = () => controller.abort(WORKER_SHUTDOWN);
   process.once("SIGINT", cancel); process.once("SIGTERM", cancel);
   try { return { processedJobId: await (jobId ? worker.processJob(config.namespace, jobId, controller.signal) : worker.runNext(config.namespace, controller.signal)) ?? null }; }
@@ -41,19 +42,19 @@ async function work(queue: DocumentIngestor | PostgresDocumentIngestor, config: 
 async function rebuildVectors(store: WikiStore | PostgresWikiStore, config: z.infer<typeof Config>) {
   if (!config.embedding) throw new Error("Embedding config required");
   const route=config.llmControl?.mode==="managed" && "registry" in config.embedding ? {...config.embedding,managed:true}:config.embedding;
-  const vectors = new VectorIndex(store, embeddingClient(route), 1);
+  const vectors = new VectorIndex(store, embeddingClient(route), 1, config.embeddingBudget);
   // Build missing fingerprint rows without deleting any previous vector space.
   for (let i = 0; i < 40000; i++) {
     const before = vectors.metrics.indexed;
-    await vectors.update(config.namespace, AbortSignal.timeout(30000));
+    await vectors.update(config.namespace, new AbortController().signal);
     if (vectors.metrics.indexed === before) break;
   }
-  const edges = new EdgeVectorIndex(new V2RetrievalStore(store),vectors.encoder,config.retrievalMode);
+  const edges = new EdgeVectorIndex(new V2RetrievalStore(store),vectors.encoder,config.retrievalMode,config.embeddingBudget);
   // Resume V3 missing batches while retaining V2 vectors.
 
   for (let batch=0;batch<40000;batch++) {
     const before=edges.metrics.indexed;
-    await edges.update(config.namespace,AbortSignal.timeout(30000));
+    await edges.update(config.namespace,new AbortController().signal);
     if (edges.metrics.indexed===before) break;
   }
   return { status: vectors.metrics.failures || edges.metrics.failures ? "partial" : "ok", ...vectors.metrics, edges:edges.metrics };

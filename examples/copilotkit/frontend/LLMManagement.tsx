@@ -1,3 +1,4 @@
+import { PipelineBudgets } from "./PipelineBudgets";
 import { LLMPrompts } from "./LLMPrompts";
 import { LLMEmbedding } from "./LLMEmbedding";
 import { useCallback, useEffect, useState } from "react";
@@ -32,7 +33,7 @@ const activationText=(mode?:string)=>mode==="managed"?"新工作將使用此版�
 export function LLMManagement() {
   const [tab, setTab] = useState("Tasks"), [draft, setDraft] = useState<Draft>();
   const [providers, setProviders] = useState<Provider[]>([]), [releases, setReleases] = useState<Release[]>([]);
-  const [active, setActive] = useState<{ mode: string; roles:string[]; embedding?:{editable:boolean;reason:string|null};active: { release_id: string; release_fingerprint: string; snapshot: { tasks: unknown } } }>();
+  const [active, setActive] = useState<{ mode: string; roles:string[]; pipelineBudgets?:{compilerTimeoutMs:number;ingestEmbeddingDeadlineMs:number;retrieveEmbeddingDeadlineMs:number}; embedding?:{editable:boolean;reason:string|null};active: { release_id: string; release_fingerprint: string; snapshot: { tasks: unknown } } }>();
   const [validation, setValidation] = useState<Validation>(), [error, setError] = useState("");
   const [status, setStatus] = useState(""), [busy, setBusy] = useState(false), [reason, setReason] = useState("");
   const [confirmation, setConfirmation] = useState<{ action: "publish" | "rollback"; target?: string }>();
@@ -68,19 +69,20 @@ export function LLMManagement() {
     <button disabled={busy} onClick={() => void load()}>重新載入</button>
     {busy && <p role="status">處理中…</p>}{error && <p role="alert">{error}</p>}{status && <p role="status">{status}</p>}
     <EmptyDraft busy={busy} hasDraft={!!draft} error={error}/>
+    <PipelineBudgets visible={tab === "Tasks"} budgets={active?.pipelineBudgets}/>
     {tab === "Tasks" && draft && <>
       <p>草稿 revision {draft.revision} · Active generation {draft.generation}。Embedding 維度、Schema、Validator 唯讀；Prompt 於 Prompts 分頁編輯。</p>
       {["Agent", "Ingest", "Retrieval", "Embedding"].map(name => <fieldset key={name} disabled={busy}>
         <legend>{name}</legend>{draft.config.models.filter(model => active?.roles.includes(model.alias) && group(model.alias) === name).map(model =>
-          <fieldset key={model.alias} disabled={name === "Embedding" && !active?.embedding?.editable}><legend>{model.alias}</legend>
-            <label>Provider<select value={model.provider} onChange={e => {
+          <fieldset key={model.alias}><legend>{model.alias}</legend>
+            <label>Provider<select disabled={name === "Embedding" && !active?.embedding?.editable} value={model.provider} onChange={e => {
               const provider = providers.find(p => p.id === e.target.value)!;
               change(model.alias, { provider: provider.id, model: provider.modelInputMode==="manual"?"":provider.modelsByRole[model.alias][0] });
             }}>{providers.filter(p=>p.modelsByRole[model.alias]?.length || (p.modelInputMode==="manual" && p.supportedRoles?.includes(model.alias))).map(p => <option key={p.id}>{p.id}</option>)}</select></label>
             {providers.find(p=>p.id===model.provider)?.modelInputMode==="manual" ? <>
-              <label>Model Name<input value={model.model} maxLength={200} placeholder="vendor/model" onChange={e=>change(model.alias,{model:e.target.value})}/></label>
+              <label>Model Name<input disabled={name === "Embedding" && !active?.embedding?.editable} value={model.model} maxLength={200} placeholder="vendor/model" onChange={e=>change(model.alias,{model:e.target.value})}/></label>
               {!providers.find(p=>p.id===model.provider)?.credentialAvailable && <p>請先至 Providers 設定 OpenRouter API Key。</p>}
-            </> : <label>Model<select value={model.model} onChange={e => change(model.alias, { model: e.target.value })}>
+            </> : <label>Model<select disabled={name === "Embedding" && !active?.embedding?.editable} value={model.model} onChange={e => change(model.alias, { model: e.target.value })}>
               {(providers.find(p => p.id === model.provider)?.modelsByRole[model.alias] ?? []).map(m => <option key={m}>{m}</option>)}
             </select></label>}
             {(["timeoutMs", "retries", "maxTokens"] as const).map(key => <label key={key}>{key}<input type="number" value={model[key]}

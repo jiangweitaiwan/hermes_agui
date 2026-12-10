@@ -38,6 +38,7 @@ export async function bindManagedQueue(application:ReturnType<typeof createAppli
   const unpinned=await queue.store.pool.query("SELECT 1 FROM hermes_agui_runtime.graph_jobs WHERE llm_release_id IS NULL AND state IN ('pending','running') LIMIT 1");
   if(unpinned.rowCount)throw new Error("Drain unpinned jobs before managed activation");
 }
-export function adminControl(application:ReturnType<typeof createApplication>,adminStore?:ControlStore){
+export function adminControl(application:ReturnType<typeof createApplication>,adminStore?:ControlStore,budgets?:ControlStore["pipelineBudgets"]){
+  if(adminStore)adminStore.pipelineBudgets=budgets;
   return adminStore && application.management ? controlApi(adminStore,application.management.auth) : undefined;
 }

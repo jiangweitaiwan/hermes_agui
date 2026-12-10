@@ -28,7 +28,7 @@
       "alias": "graph_parser",
       "provider": "vertex",
       "model": "gemini-2.5-flash",
-      "timeoutMs": 30000,
+      "timeoutMs": 120000,
       "retries": 1,
       "maxTokens": 4096,
       "fallback": []
@@ -37,7 +37,7 @@
       "alias": "graph_matcher",
       "provider": "vertex",
       "model": "gemini-2.5-flash",
-      "timeoutMs": 30000,
+      "timeoutMs": 60000,
       "retries": 1,
       "maxTokens": 4096,
       "fallback": []
@@ -46,7 +46,7 @@
       "alias": "graph_relations",
       "provider": "vertex",
       "model": "gemini-2.5-flash",
-      "timeoutMs": 30000,
+      "timeoutMs": 120000,
       "retries": 1,
       "maxTokens": 4096,
       "fallback": []
@@ -73,11 +73,11 @@
       "alias": "graph_embedding",
       "provider": "vertex",
       "model": "gemini-embedding-001",
-      "timeoutMs": 500,
+      "timeoutMs": 30000,
       "retries": 0,
       "maxTokens": 4096,
       "fallback": [],
-      "dimension": 768,
+      "dimension": 2048,
       "version": "v1"
     }
   ]

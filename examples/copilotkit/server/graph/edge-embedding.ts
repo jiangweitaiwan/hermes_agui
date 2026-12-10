@@ -1,3 +1,4 @@
+import { EmbeddingBudgets, type EmbeddingBudgetValues } from "./budgets";
 import { digest, namespaceKey } from "./wiki-store";
 import { terms } from "./markdown";
 import { boundedEmbedding, validVector, type Encoder } from "./embedding";
@@ -19,7 +20,7 @@ export function edgeEmbeddingTextV3(edge:FactEdge,names:string[]) {
 export class EdgeVectorIndex {
 
   readonly metrics = {indexed:0,failures:0,queries:0,lexical:0};
-  constructor(readonly store: V2RetrievalStore, readonly encoder: Encoder, readonly template: "v2" | "v3" = "v2") {}
+  constructor(readonly store: V2RetrievalStore, readonly encoder: Encoder, readonly template: "v2" | "v3" = "v2", readonly budgets: EmbeddingBudgetValues = EmbeddingBudgets.parse({})) {}
   get key():string {return this.encoder.fingerprint ? JSON.stringify([this.encoder.fingerprint,this.template === "v3" ? "edge-narrative-v3":"edge-v2"]) : JSON.stringify([this.encoder.model,this.encoder.dimension,this.encoder.version,...(this.template === "v3" ? ["edge-narrative-v3"]:[])]);}
 
   async update(ns: Namespace, signal: AbortSignal) {
@@ -36,7 +37,7 @@ export class EdgeVectorIndex {
     if (!edges.length) return;
     const texts = await Promise.all(edges.map(edge=>this.text(ns,edge)));
     try {
-      const vectors = await boundedEmbedding(this.encoder,texts,signal);
+      const vectors = await boundedEmbedding(this.encoder,texts,signal,this.budgets.ingestDeadlineMs,"ingest");
       if (vectors.length !== edges.length || vectors.some(v => !validVector(v,this.encoder.dimension))) throw new Error("Invalid edge vectors");
       for (let i=0;i<edges.length;i++) {
         signal.throwIfAborted();
@@ -53,7 +54,7 @@ export class EdgeVectorIndex {
   }
   async encode(text:string,signal:AbortSignal):Promise<number[]> {
     try {
-      const vectors=await boundedEmbedding(this.encoder,[text],signal);
+      const vectors=await boundedEmbedding(this.encoder,[text],signal,this.budgets.retrieveDeadlineMs,"retrieve");
       return validVector(vectors[0],this.encoder.dimension) ? vectors[0] : [];
     } catch { this.metrics.failures++;signal.throwIfAborted();return []; }
   }

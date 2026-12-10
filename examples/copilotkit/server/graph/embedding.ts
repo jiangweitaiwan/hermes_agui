@@ -1,13 +1,15 @@
+import { bounded } from "../llm/providers/http";
+import { EmbeddingBudgets, type EmbeddingBudgetValues } from "./budgets";
 import { z } from "zod";
 import { namespaceKey, WikiStore } from "./wiki-store";
 import type { Namespace } from "./types";
 
 export const EmbeddingConfig = z.object({ baseUrl: z.string().url(), model: z.string().min(1), keyEnv: z.string().min(1),
   dimension: z.number().int().min(1).max(4096), version: z.string().min(1).max(100),
-  timeoutMs: z.number().int().min(1).max(1000).default(500), retries: z.number().int().min(0).max(2).default(1),
+  timeoutMs: z.number().int().min(1).max(120000).default(30000), retries: z.number().int().min(0).max(2).default(1),
 }).strict();
 export interface Encoder {
-  model: string; dimension: number; version: string; readonly fingerprint?: string;
+  model: string; dimension: number; version: string; readonly fingerprint?: string; readonly timeoutMs?: number;
   embed(texts: string[], signal: AbortSignal): Promise<number[][]>;
 }
 export function validVector(value: unknown, dimension: number): value is number[] {
@@ -22,6 +24,7 @@ export class OpenAIEncoder implements Encoder {
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error("Invalid embedding URL");
     this.model = this.options.model; this.dimension = this.options.dimension; this.version = this.options.version;
   }
+  get timeoutMs() { return this.options.timeoutMs; }
   async embed(texts: string[], signal: AbortSignal): Promise<number[][]> {
     if (!process.env[this.options.keyEnv]) throw new Error("Embedding key required");
     if (!texts.length || texts.length > 32 || texts.some(t => Buffer.byteLength(t) > 16384)) throw new Error("Embedding batch limit");
@@ -42,6 +45,7 @@ export class OpenAIEncoder implements Encoder {
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     if (body.model !== this.model || !Array.isArray(body.data) || body.data.length !== texts.length) throw new Error("Embedding model mismatch");
     const data = body.data.sort((a: any, b: any) => a.index - b.index);
+    for (const row of data) assertVector(row?.embedding, this.dimension);
     if (data.some((v: any, i: number) => v.index !== i || !validVector(v.embedding, this.dimension))) throw new Error("Invalid embedding vector");
     return data.map((v: any) => v.embedding);
   }
@@ -87,7 +91,7 @@ class LocalEmbeddingStore implements EmbeddingStore {
 export class VectorIndex {
   readonly metrics = { indexed: 0, failures: 0, queries: 0 };
   readonly storage: EmbeddingStore;
-  constructor(store: WikiStore | EmbeddingStore, readonly encoder: Encoder, readonly retries = 1) {
+  constructor(store: WikiStore | EmbeddingStore, readonly encoder: Encoder, readonly retries = 1, readonly budgets: EmbeddingBudgetValues = EmbeddingBudgets.parse({})) {
     this.storage = store instanceof WikiStore ? new LocalEmbeddingStore(store) : store;
   }
   get key():string {return this.encoder.fingerprint ? JSON.stringify([this.encoder.fingerprint,"wiki-sections-v1"]) : JSON.stringify([this.encoder.model, this.encoder.dimension, this.encoder.version]);}
@@ -95,10 +99,11 @@ export class VectorIndex {
   async update(ns: Namespace, signal: AbortSignal) {
     const rows = await this.storage.unindexedSections(namespaceKey(ns), this.key);
     if (!rows.length) return;
+    const operationSignal = AbortSignal.any([signal, AbortSignal.timeout(this.budgets.ingestDeadlineMs)]);
     let vectors: number[][] | undefined;
     for (let attempt = 0; attempt <= this.retries; attempt++) {
-      try { vectors = await this.encoder.embed(rows.map(r => String(r.content)), signal); break; }
-      catch { signal.throwIfAborted(); this.metrics.failures++; }
+      try { vectors = await boundedEmbedding(this.encoder, rows.map(r => String(r.content)), operationSignal, this.budgets.ingestDeadlineMs, "ingest"); break; }
+      catch { signal.throwIfAborted(); this.metrics.failures++; if(operationSignal.aborted)break; }
     }
     if (!vectors || vectors.length !== rows.length || vectors.some(v => !validVector(v, this.encoder.dimension))) return;
     this.metrics.indexed += await this.storage.indexEmbeddings(this.key, rows, vectors);
@@ -106,7 +111,7 @@ export class VectorIndex {
   async search(namespaces: string[], text: string, signal: AbortSignal): Promise<VectorSection[]> {
     this.metrics.queries++;
     try {
-      const vectors = await boundedEmbedding(this.encoder, [text], signal);
+      const vectors = await boundedEmbedding(this.encoder, [text], signal, this.budgets.retrieveDeadlineMs, "retrieve");
       if (vectors.length !== 1 || !validVector(vectors[0], this.encoder.dimension)) return [];
       const rows = (await Promise.all(namespaces.map(ns => this.storage.indexedEmbeddings(ns, this.key)))).flat();
       return rows.flatMap(row => {
@@ -126,13 +131,25 @@ function cosine(a: number[], b: number[]) {
   return dot / Math.sqrt(left * right);
 }
 
-export async function boundedEmbedding(encoder: Encoder, texts: string[], signal: AbortSignal) {
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(750)]);
-  deadline.throwIfAborted();
-  let listener = () => {};
+export async function boundedEmbedding(encoder: Encoder, texts: string[], signal: AbortSignal, deadlineMs = 750, operation = "retrieve") {
+  const effectiveTimeoutMs = Math.min(encoder.timeoutMs ?? deadlineMs, deadlineMs);
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(effectiveTimeoutMs)]);
+  const started = Date.now();
   try {
-    return await Promise.race([encoder.embed(texts, deadline), new Promise<never>((_, reject) => {
-      listener = () => reject(new Error("Embedding deadline")); deadline.addEventListener("abort", listener, { once: true });
-    })]);
-  } finally { deadline.removeEventListener("abort", listener); }
+    const vectors = await bounded(deadline, () => encoder.embed(texts, deadline));
+    deadline.throwIfAborted();
+    for (const vector of vectors) assertVector(vector, encoder.dimension);
+    return vectors;
+  } catch (error) {
+    console.error(JSON.stringify({event:"graph_embedding_failure",stage:"graph_embedding",operation,
+      providerTimeoutMs:encoder.timeoutMs??null,operationDeadlineMs:deadlineMs,effectiveTimeoutMs,elapsedMs:Date.now()-started,result:deadline.aborted?"timeout":"failed"}));
+    throw error;
+  }
+}
+export function assertVector(value: unknown, expected: number): asserts value is number[] {
+  if (Array.isArray(value) && value.length !== expected) {
+    console.error(JSON.stringify({event:"embedding_dimension_mismatch",expectedDimension:expected,actualDimension:value.length}));
+    throw new Error(`Embedding dimension mismatch: expected ${expected}, actual ${value.length}`);
+  }
+  if (!validVector(value, expected)) throw new Error("Invalid embedding vector");
 }

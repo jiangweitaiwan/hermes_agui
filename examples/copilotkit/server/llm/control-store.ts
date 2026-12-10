@@ -25,6 +25,7 @@ export interface Release {
 export class ControlStore {
   readonly pool: Pool;
   readonly target:string;
+  pipelineBudgets?: ReturnType<typeof import("../graph/budgets").pipelineBudgets>;
   constructor(url: string, readonly policy: ControlPolicy) {
     if (!url) throw new ControlError(503, "Control database required");
     this.target=databaseTarget(url);

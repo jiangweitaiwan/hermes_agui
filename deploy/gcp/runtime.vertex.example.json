@@ -56,9 +56,14 @@
     "enabled": true,
     "evolution": {
       "enabled": true,
-      "graphCompilerVersion": "v2"
+      "graphCompilerVersion": "v2",
+      "timeoutMs": 480000
     },
-    "retrievalMode": "v3"
+    "retrievalMode": "v3",
+    "embeddingBudget": {
+      "ingestDeadlineMs": 30000,
+      "retrieveDeadlineMs": 750
+    }
   },
   "tasks": {
     "project": "your-project",
@@ -104,7 +109,7 @@
         "alias": "graph_parser",
         "provider": "vertex",
         "model": "gemini-2.5-flash",
-        "timeoutMs": 30000,
+        "timeoutMs": 120000,
         "retries": 1,
         "maxTokens": 4096,
         "fallback": []
@@ -113,7 +118,7 @@
         "alias": "graph_matcher",
         "provider": "vertex",
         "model": "gemini-2.5-flash",
-        "timeoutMs": 30000,
+        "timeoutMs": 60000,
         "retries": 1,
         "maxTokens": 4096,
         "fallback": []
@@ -122,7 +127,7 @@
         "alias": "graph_relations",
         "provider": "vertex",
         "model": "gemini-2.5-flash",
-        "timeoutMs": 30000,
+        "timeoutMs": 120000,
         "retries": 1,
         "maxTokens": 4096,
         "fallback": []
@@ -149,11 +154,11 @@
         "alias": "graph_embedding",
         "provider": "vertex",
         "model": "gemini-embedding-001",
-        "timeoutMs": 500,
+        "timeoutMs": 30000,
         "retries": 0,
         "maxTokens": 4096,
         "fallback": [],
-        "dimension": 768,
+        "dimension": 2048,
         "version": "v1"
       }
     ]

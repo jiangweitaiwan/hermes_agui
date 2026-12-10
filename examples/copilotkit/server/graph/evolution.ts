@@ -1,3 +1,4 @@
+import { CompilerTimeout } from "./budgets";
 import { withGraphRelease } from "../llm/execution-release";
 import { ChatConfig, chatClient } from "../llm/client";
 import { backfillEdgeLexical } from "./edge-embedding";
@@ -12,14 +13,14 @@ import { WikiGraphProvider } from "./provider";
 import { SessionIngestor } from "./session-ingestor";
 import { NamespaceSchema, type Namespace } from "./types";
 
-export interface EvolutionOptions { provider: WikiGraphProvider<WikiStore | PostgresWikiStore>; compiler: CompilerLLM; pollMs?: number; graphCompilerVersion?: "v1" | "v2" }
+export interface EvolutionOptions { provider: WikiGraphProvider<WikiStore | PostgresWikiStore>; compiler: CompilerLLM; pollMs?: number; timeoutMs?: number; graphCompilerVersion?: "v1" | "v2" }
 export function loadEvolution(provider: unknown, config: unknown): EvolutionOptions | undefined {
   if (!config || (config as any).enabled === false) return undefined;
   const value = z.object({ enabled: z.literal(true), graphCompilerVersion: z.enum(["v1","v2"]).default("v1"), pollMs: z.number().int().min(100).max(60000).default(1000),
-    compiler: ChatConfig,
+    compiler: ChatConfig, timeoutMs: CompilerTimeout,
   }).strict().parse(config);
   if (!(provider instanceof WikiGraphProvider)) return undefined; // unavailable store stays fail soft
-  return { provider, compiler: chatClient(value.compiler), pollMs: value.pollMs, graphCompilerVersion: value.graphCompilerVersion };
+  return { provider, compiler: chatClient(value.compiler), pollMs: value.pollMs, timeoutMs: value.timeoutMs, graphCompilerVersion: value.graphCompilerVersion };
 }
 export class MemoryEvolution {
   readonly queue: DocumentIngestor | PostgresDocumentIngestor;
@@ -35,7 +36,7 @@ export class MemoryEvolution {
     this.queue = options.provider.store instanceof WikiStore ? new DocumentIngestor(options.provider.store)
       : new PostgresDocumentIngestor(options.provider.store);
     this.sessions = new SessionIngestor(this.queue, authorized);
-    this.worker = new WikiCompiler(this.queue, options.compiler,120000,options.graphCompilerVersion);
+    this.worker = new WikiCompiler(this.queue, options.compiler,CompilerTimeout.parse(options.timeoutMs),options.graphCompilerVersion);
     if (this.queue instanceof DocumentIngestor) this.queue.store.transaction(() => this.backfillOwnership(this.queue as DocumentIngestor));
     options.provider.beforeQuery = async () => { await this.refreshAcl(); await this.reconcile(); };
   }

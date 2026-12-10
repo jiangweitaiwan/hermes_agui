@@ -2,7 +2,7 @@ import { usage, type Usage } from "../usage";
 import { GoogleAuth } from "google-auth-library";
 import type { ProviderConfig, ModelConfig } from "../config";
 import { bounded, ProviderError, responseJSON, retryProvider } from "./http";
-import { validVector, type Encoder } from "../../graph/embedding";
+import {assertVector,validVector,type Encoder} from "../../graph/embedding";
 export type TokenSource=(signal:AbortSignal)=>Promise<string>;
 export function adcTokenSource():TokenSource {
   const auth=new GoogleAuth({scopes:["https://www.googleapis.com/auth/cloud-platform"]});
@@ -35,6 +35,7 @@ export class VertexEmbeddingClient implements Encoder {
     this.model=options.model;this.dimension=options.dimension!;this.version=options.version!;
     this.fingerprint=JSON.stringify(["vertex",provider.id,provider.project,provider.location,this.model,this.dimension,this.version,"SEMANTIC_SIMILARITY","autoTruncate:false"]);
   }
+  get timeoutMs(){return this.options.timeoutMs;}
   async embed(texts:string[],signal:AbortSignal):Promise<number[][]>{
     if(!texts.length||texts.length>32||texts.some(t=>!t||Buffer.byteLength(t)>16384))throw new Error("Embedding batch limit");
     // gemini-embedding-001 accepts one instance per predict request. Preserve batch order.
@@ -48,6 +49,7 @@ export class VertexEmbeddingClient implements Encoder {
             headers:{"Content-Type":"application/json",Authorization:`Bearer ${token}`},body:JSON.stringify({instances:[{content:text,task_type:"SEMANTIC_SIMILARITY"}],parameters:{autoTruncate:false,outputDimensionality:this.dimension}})}),4194304);
         });
         const e=body.predictions?.[0]?.embeddings;
+        assertVector(e?.values,this.dimension);
         if(body.predictions?.length!==1||e?.statistics?.truncated===true||!validVector(e?.values,this.dimension))throw new ProviderError("format");
         vectors.push(e.values);
       }

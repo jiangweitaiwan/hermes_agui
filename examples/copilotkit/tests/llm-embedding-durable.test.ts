@@ -17,7 +17,7 @@ test.skipIf(!url||!bucket)("PostgreSQL + REAL GCS: build separate wiki/edge spac
  try{
   await queue.ready();const job=await queue.enqueue(ns,{title:"migration test",content:meeting,mime:"text/plain",idempotencyKey:randomUUID()});
   await new WikiCompiler(queue,fixtureModel(),120000,"v2").processJob(ns,job);expect((await queue.status(ns,job)).state).toBe("completed");
-  const encoder=(fingerprint:string)=>({model:"same-name",dimension:3,version:"v1",fingerprint,embed:async(texts:string[])=>texts.map(()=>[1,2,3])});
+  const encoder=(fingerprint:string)=>({model:"same-name",dimension:2048,version:"v1",fingerprint,embed:async(texts:string[])=>texts.map(()=>Array(2048).fill(1))});
   const old=new VectorIndex(store,encoder("provider-a")),next=new VectorIndex(store,encoder("provider-b")),facts=new V2RetrievalStore(store);
   const oldEdges=new EdgeVectorIndex(facts,old.encoder,"v3"),nextEdges=new EdgeVectorIndex(facts,next.encoder,"v3");
   for(const index of [old,next,oldEdges,nextEdges])await index.update(ns,AbortSignal.timeout(30000));

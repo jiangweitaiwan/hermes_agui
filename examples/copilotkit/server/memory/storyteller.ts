@@ -5,13 +5,13 @@ import type { MemoryNet } from "../graph/memory-net";
 import { groundedStory, validateStory } from "./story-validator";
 export class Storyteller {
   private pending=0;
-  constructor(readonly llm?:CompilerLLM,readonly timeoutMs=1500,readonly concurrency=2) {
-    if (!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>5000||!Number.isInteger(concurrency)||concurrency<1||concurrency>8) throw new Error("Invalid storyteller budget");
+  constructor(readonly llm?:CompilerLLM,readonly timeoutMs:number|null=1500,readonly concurrency=2) {
+    if ((timeoutMs!==null && (!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>5000))||!Number.isInteger(concurrency)||concurrency<1||concurrency>8) throw new Error("Invalid storyteller budget");
   }
   async tell(net:MemoryNet,signal:AbortSignal) {
     const fallback=()=>({story:groundedStory(net),status:"deterministic" as const});
     if(!this.llm||this.pending>=this.concurrency)return fallback();
-    const bounded=AbortSignal.any([signal,AbortSignal.timeout(this.timeoutMs)]);
+    const bounded=this.timeoutMs===null?signal:AbortSignal.any([signal,AbortSignal.timeout(this.timeoutMs)]);
     let onAbort:(()=>void)|undefined;
     this.pending++;
     let started=false;

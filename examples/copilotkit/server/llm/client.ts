@@ -74,7 +74,7 @@ export function embeddingClient(options:unknown,deps:ClientDependencies={}):Enco
       if(!release)throw new Error("Managed embedding requires a release pin");
       return embeddingClient({registry:release.snapshot.llm,role:parsed.role},{...deps,transport:deps.transport??managedTransport});
     };
-    return {get model(){return current().model;},get dimension(){return current().dimension;},get version(){return current().version;},get fingerprint(){return current().fingerprint;},embed:(texts,signal)=>current().embed(texts,signal)};
+    return {get timeoutMs(){return current().timeoutMs;},get model(){return current().model;},get dimension(){return current().dimension;},get version(){return current().version;},get fingerprint(){return current().fingerprint;},embed:(texts,signal)=>current().embed(texts,signal)};
   }
   const registry=new ModelRegistry(parsed.registry),model=registry.model(parsed.role),provider=registry.provider(model.provider);
   const encoder=provider.driver==="vertex"?new VertexEmbeddingClient(provider,model,deps.transport,deps.token):new OpenAIEmbeddingClient(provider,model,deps.transport,deps.credential);
