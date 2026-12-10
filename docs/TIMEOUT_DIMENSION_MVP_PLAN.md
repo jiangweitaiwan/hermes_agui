@@ -1,13 +1,11 @@
-# Graph Memory Timeout & Embedding Dimension MVP 實作計畫 V2
+# Timeout & Embedding Dimension MVP 實作計畫
 
 ## 1. 專案資訊
 
 - Repository：[https://github.com/jiangweitaiwan/hermes_agui.git](https://github.com/jiangweitaiwan/hermes_agui.git)
 - Branch：`main`
-- 建議計畫文件：`docs/GRAPH_MEMORY_TIMEOUT_DIMENSION_MVP_PLAN_V2.md`
-- 實作報告：`docs/GRAPH_MEMORY_TIMEOUT_DIMENSION_MVP_REPORT.md`
-
-本計畫取代上一版 Graph Memory Timeout & Embedding Dimension MVP 實作計畫。若既有實作已完成部分功能，應直接沿用，避免重複開發。
+- 計畫文件：`docs/TIMEOUT_DIMENSION_MVP_PLAN.md`
+- 實作報告：`docs/TIMEOUT_DIMENSION_MVP_REPORT.md`
 
 ## 2. 實作目標
 
@@ -555,7 +553,7 @@ Compiler Job Timeout 調整為 480 秒後，必須確認既有 Cloud Tasks Dispa
 4. LLM Management 前端更新。
 5. 必要測試及測試結果。
 6. `CODEX_DEPLOYMENT.md` 更新。
-7. `docs/GRAPH_MEMORY_TIMEOUT_DIMENSION_MVP_REPORT.md`。
+7. `docs/TIMEOUT_DIMENSION_MVP_REPORT.md`。
 
 實作報告應包含：
 
