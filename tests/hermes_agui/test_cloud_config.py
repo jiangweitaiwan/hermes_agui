@@ -35,3 +35,28 @@ def test_host_template_uses_real_configuration_parser(monkeypatch):
     assert observed["management"].templates["assistant"].toolsets == ("memory", "skills")
     assert observed["delegation"].audience == "https://RUNTIME_SERVICE.run.app"
     assert observed["storage"].graph_completions
+
+
+@pytest.mark.parametrize("credential_secret", [None, "projects/demo/secrets/openrouter"])
+def test_managed_host_starts_with_optional_credential_secret(tmp_path, monkeypatch, credential_secret):
+    import json
+    from utils import load_yaml_file_readonly
+
+    config = load_yaml_file_readonly(Path(__file__).resolve().parents[2] / "deploy/gcp/host.managed.example.yaml")
+    config.pop("cloud", None)
+    config.pop("delegation", None)
+    config.pop("storage", None)
+    config["management"]["root"] = str(tmp_path / "managed")
+    if credential_secret is None:
+        config["llmControl"].pop("credentialSecret", None)
+    else:
+        config["llmControl"]["credentialSecret"] = credential_secret
+    monkeypatch.delenv("K_SERVICE", raising=False)
+    monkeypatch.setenv("AGUI_STORAGE_BACKEND", "local")
+    monkeypatch.setenv("AGUI_HOST_MANAGEMENT_TOKEN", "synthetic-management-token")
+    monkeypatch.setattr("hermes_agui.core.managed_llm.ready_host", lambda policy: None)
+    filename = tmp_path / "host.yaml"
+    filename.write_text(json.dumps(config))
+    app = load_host(filename)
+    assert isinstance(app, FastAPI)
+    assert any(route.path == "/health" for route in app.routes)
