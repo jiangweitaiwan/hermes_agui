@@ -1,6 +1,9 @@
-import {expect,test} from "vitest";
+import {expect,test,vi} from "vitest";
 import {validateOpenRouter} from "../server/llm/openrouter-validation";
 import {OpenAIEmbeddingClient} from "../server/llm/providers/openai-compatible";
+import {controlApi} from "../server/llm/control-api";
+import type {ControlStore} from "../server/llm/control-store";
+import {OpenAICompatibleClient} from "../server/llm/providers/openai-compatible";
 import {candidate} from "../server/llm/control-contract";
 import {controlFixture} from "./fixtures/llm-control";
 const provider={id:"openrouter",driver:"openai-compatible" as const,baseUrl:"https://openrouter.ai/api/v1",keyEnv:"UNUSED",capabilities:["chat" as const,"structured_output" as const,"embedding" as const]};
@@ -34,4 +37,19 @@ test("free embedding routes accept only their canonical model while retaining di
  expect(await embed("vendor/embed",[1,0,0])).toEqual([[1,0,0]]);
  await expect(embed("other/embed",[1,0,0])).rejects.toThrow();
  await expect(embed("vendor/embed",[1,0])).rejects.toThrow();
+});
+
+test("provider synthetic probe also leaves room for reasoning within configured limits",async()=>{
+ const snapshot=fixture(),{policy}=controlFixture();
+ const store={policy,draft:async()=>({revision:1,config:snapshot.llm}),audit:async()=>{},pool:{}} as unknown as ControlStore;
+ const generate=vi.spyOn(OpenAICompatibleClient.prototype,"generate").mockImplementation(async function(this:OpenAICompatibleClient){
+  expect(this.model.maxTokens).toBeGreaterThanOrEqual(179);
+  expect(this.model.maxTokens).toBeLessThanOrEqual(1024);
+  return {ok:true};
+ });
+ try{
+  const api=controlApi(store,{authenticate:()=>({principal:"deployment-admin",ownerId:"owner",projectId:"workspace"})});
+  const response=await api(new Request("http://localhost/api/admin/llm/providers/test",{method:"POST",body:JSON.stringify({providerId:"openrouter",draftRevision:1})}));
+  expect((await response.json()).status).toBe("ok");expect(generate).toHaveBeenCalledOnce();
+ }finally{generate.mockRestore();}
 });

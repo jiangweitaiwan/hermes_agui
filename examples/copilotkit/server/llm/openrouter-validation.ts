@@ -10,7 +10,7 @@ import { boundedText } from "../http-body";
 /** Chat-only success is insufficient: native agents require streamed tool calls. */
 export async function probeNative(model:ModelConfig,key:string,transport:typeof fetch=managedTransport){
   const response=await transport("https://openrouter.ai/api/v1/chat/completions",{
-    method:"POST",redirect:"error",signal:AbortSignal.timeout(5000),headers:{"Content-Type":"application/json",Authorization:`Bearer ${key}`},
+    method:"POST",redirect:"error",signal:AbortSignal.timeout(Math.min(model.timeoutMs,30000)),headers:{"Content-Type":"application/json",Authorization:`Bearer ${key}`},
     body:JSON.stringify({model:model.model,max_tokens:Math.min(model.maxTokens,512),stream:true,provider:{require_parameters:true},
       messages:[{role:"user",content:"Call the ping tool with value ok."}],
       tools:[{type:"function",function:{name:"ping",description:"Synthetic connectivity check",parameters:{type:"object",properties:{value:{type:"string",enum:["ok"]}},required:["value"],additionalProperties:false}}}]})});
@@ -40,12 +40,12 @@ export async function validateOpenRouter(snapshot:Snapshot,secret?:string,store:
       else if(kind==="embedding"){
         const provider=registry.provider(model.provider);
         if(provider.driver!=="openai-compatible")throw new Error("Invalid provider");
-        await new OpenAIEmbeddingClient(provider,{...model,retries:0,timeoutMs:5000},transport,async()=>credential.key).embed(["Synthetic subject","Synthetic narrative"],AbortSignal.timeout(5000));
+        await new OpenAIEmbeddingClient(provider,{...model,retries:0,timeoutMs:Math.min(model.timeoutMs,30000)},transport,async()=>credential.key).embed(["Synthetic subject","Synthetic narrative"],AbortSignal.timeout(Math.min(model.timeoutMs,30000)));
       } else {
         const provider=registry.provider(model.provider);
         if(provider.driver!=="openai-compatible")throw new Error("Invalid provider");
         const client=new OpenAICompatibleClient(provider,{...model,maxTokens:Math.min(model.maxTokens,512),retries:0},transport,async()=>credential.key);
-        const output=await client.generate('Return {"ok":true}.',{synthetic:true},{type:"object",properties:{ok:{type:"boolean"}},required:["ok"],additionalProperties:false},AbortSignal.timeout(5000));
+        const output=await client.generate('Return {"ok":true}.',{synthetic:true},{type:"object",properties:{ok:{type:"boolean"}},required:["ok"],additionalProperties:false},AbortSignal.timeout(Math.min(model.timeoutMs,30000)));
         if(output?.ok!==true || Object.keys(output).length!==1)throw new Error("Invalid structured output");
       }
       } catch(error) {

@@ -123,10 +123,11 @@ PATCH draft `{expectedRevision, config}`；POST validate `{}`；POST releases
 固定 deployment scope，未知欄位／scope 拒絕；沿用 Firebase Bearer 或本機 HttpOnly SameSite cookie／origin
 檢查。401 未登入、403 非 deployment-admin／origin、409 CAS、413 input >64 KiB、422 typed input 錯誤、
 429 限流、503 resolver/config 不可用。錯誤不回傳 DB／provider 原始 exception。
-每 principal 每程序 30 requests/min，probe 每程序最多 2 並行、5 秒、32 output tokens、無 retry/fallback。
+每 principal 每程序 30 requests/min，probe 每程序最多 2 並行；每次模型請求沿用設定的 timeout（上限 30 秒）與 output budget（上限 512 tokens），無 retry/fallback。
 多副本總量還須用 max instances／現有 ingress rate controls 控制，這不是新建全域流量協調器。
 
 Provider probe 使用固定 synthetic input，不讀真實 session，不代表模型品質／quota／完整 Graph 驗收。
+OpenRouter 草稿驗證仍要求原生串流工具呼叫、JSON `response_format` 與正確 embedding 維度；不支援 JSON 的聊天模型不能用於 Graph 結構化任務。錯誤會指出 task alias、模型、能力及 HTTP status；embedding 的 `:free` 路由允許回傳對應的 canonical model ID。
 模型 availability、ADC refresh、quota 與跨服務 rollout 仍需 staging live gate。
 
 ## Run／Job 與故障

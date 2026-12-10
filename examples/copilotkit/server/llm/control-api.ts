@@ -118,10 +118,10 @@ export function controlApi(store: ControlStore, auth: Pick<BotAuthentication, "a
     const started = Date.now();
     try {
       await store.audit(store.pool, "probe", actor);
-      const bounded = { ...model, timeoutMs: Math.min(model.timeoutMs, 5000), retries: 0, maxTokens: 32, fallback: [] };
+      const bounded = { ...model, timeoutMs: Math.min(model.timeoutMs, 30000), retries: 0, maxTokens: Math.min(model.maxTokens, 512), fallback: [] };
       const client = provider.driver === "vertex" ? new VertexStructuredLLMClient(provider, bounded,managedTransport) : new OpenAICompatibleClient(provider, bounded,managedTransport,(store.policy.mode==="managed"?managedCredentials(store.policy.credentialSecret,undefined,true):environmentCredentials));
       const output = await client.generate("Return the JSON object {\"ok\":true}.", { synthetic: true },
-        { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"], additionalProperties: false }, AbortSignal.timeout(5000));
+        { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"], additionalProperties: false }, AbortSignal.timeout(bounded.timeoutMs));
       return { status: z.object({ ok: z.literal(true) }).strict().safeParse(output).success ? "ok" : "invalid_output", latencyMs: Date.now() - started };
     } catch { return { status: "failed", latencyMs: Date.now() - started }; }
     }finally { probes--; }
