@@ -95,6 +95,7 @@ managed 啟用前 drain pending/running 未 pin Graph jobs；startup 會拒絕�
 歷史未 pin job 若需執行，先在相容 static revision 完成處理及 review，再進 managed 切換。
 managed 下人工 retry 只保留原 pin；本階段沒有「用新設定重跑相同 source version」API。
 需要新設定的新 ingest 必須建立新的 source/version 工作，不可直接 UPDATE 舊 pin。
+若原 pin 的 embedding identity 與目前 active 不相容，Documents Retry 回覆 409 `job_embedding_conflict`；請重新匯入文件，或更新內容建立新來源版本。原工作與 release pin 保留供稽核，不會默默切換模型。
 
 既有 scoped `ingest-cli.ts` 支援同一 `llmControl` 設定；compiler 必須是
 `{registry: BASELINE_REGISTRY, role: "graph_parser", managed: true}`，如提供 embedding 也必須是
