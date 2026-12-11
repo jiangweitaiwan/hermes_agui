@@ -1,3 +1,6 @@
+import { providerFetch } from "./http";
+import { decodeGeneration, knownToken } from "../generation";
+import { reasoningParameters } from "../reasoning";
 import { resolveCredential, type CredentialResolver } from "../credentials";
 import { isOpenRouter } from "../config";
 import { usage, type Usage } from "../usage";
@@ -11,12 +14,17 @@ export class OpenAICompatibleClient {
   async headers(){const key=await this.credential(this.provider);if(!key)throw new ProviderError("auth");return {"Content-Type":"application/json",Authorization:`Bearer ${key}`};}
   url(method:string){return `${this.provider.baseUrl.replace(/\/$/,"")}/${method}`;}
   async generate(system:string,data:unknown,schema:Record<string,unknown>,signal:AbortSignal){
-    const body=await responseJSON(await this.transport(this.url("chat/completions"),{method:"POST",redirect:"error",signal,headers:await this.headers(),
-      body:JSON.stringify({...(isOpenRouter(this.provider)?{provider:{require_parameters:true}}:{}),model:this.model.model,max_tokens:this.model.maxTokens,response_format:{type:"json_object"},messages:[
+    const started=Date.now();
+    const body=await responseJSON(await providerFetch(this.transport,this.url("chat/completions"),{method:"POST",redirect:"error",signal,headers:await this.headers(),
+      body:JSON.stringify({...(isOpenRouter(this.provider)?{provider:{require_parameters:true}}:{}),model:this.model.model,max_tokens:this.model.maxTokens,...reasoningParameters(this.model,this.provider),response_format:{type:"json_object"},messages:[
         {role:"system",content:system+"\nOutput JSON schema: "+JSON.stringify(schema)},{role:"user",content:JSON.stringify(data)}]})}));
     this.usage=usage(body.usage?.prompt_tokens,body.usage?.completion_tokens);
-    if(body.choices?.[0]?.finish_reason && body.choices[0].finish_reason!=="stop")throw new ProviderError("format");
-    try{return JSON.parse(body.choices[0].message.content);}catch{throw new ProviderError("format");}
+    const output=knownToken(body.usage?.completion_tokens),reasoning=knownToken(body.usage?.completion_tokens_details?.reasoning_tokens);
+    return decodeGeneration(body.choices?.[0]?.message?.content??"",{provider:this.provider.id,model:this.model.model,
+      requestId:typeof body.id==="string"?body.id:undefined,finishReason:body.choices?.[0]?.finish_reason??"unknown",nativeFinishReason:body.choices?.[0]?.finish_reason,
+      usage:{inputTokens:knownToken(body.usage?.prompt_tokens),outputTokens:output,reasoningTokens:reasoning,
+        visibleOutputTokens:output!==undefined&&reasoning!==undefined&&output>=reasoning?output-reasoning:undefined,totalTokens:knownToken(body.usage?.total_tokens)},
+      requestedMaxTokens:this.model.maxTokens,durationMs:Date.now()-started});
   }
 }
 export class OpenAIEmbeddingClient implements Encoder {

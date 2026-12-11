@@ -32,7 +32,7 @@ export function workerHandler(evolution: MemoryEvolution, tasks: CloudTasksDeliv
       if(!row || !row.allowed) {
         if(path==="/internal/jobs/process") {
           const state=(await client.query("SELECT state FROM hermes_agui_runtime.graph_jobs WHERE id=$1",[identifier])).rows[0]?.state;
-          return new Response(null,{status:state && ["completed","failed","cancelled"].includes(state)?204:503});
+          return new Response(null,{status:state && ["completed","failed","cancelled","needs_review"].includes(state)?204:503});
         }
         return new Response(null,{status:503});
       }
@@ -42,7 +42,7 @@ export function workerHandler(evolution: MemoryEvolution, tasks: CloudTasksDeliv
   async function handle(request:Request,path:string,identifier?:string) {
     if (path === "/internal/jobs/reconcile") {
       await reconcileBots(); await evolution.reconcile();
-      const result = await tasks.reconcile(evolution.options.provider.edgeVectors?.key);
+      const result = await tasks.reconcile(await evolution.embeddingKey());
       return Response.json(result, { status: result.failed ? 503 : 200 });
     }
     if (path !== "/internal/jobs/process") return new Response(null, { status: 404 });
@@ -52,6 +52,6 @@ export function workerHandler(evolution: MemoryEvolution, tasks: CloudTasksDeliv
     try { job = await evolution.processJob(identifier!, AbortSignal.any([controller.signal, evolution.controller.signal])); }
     finally { clearTimeout(timer); }
     // Terminal failures are persisted by the compiler; exhausted jobs need explicit administrator review.
-    return Response.json({ state: job.state }, { status: ["completed", "failed", "cancelled"].includes(job.state) ? 200 : 503 });
+    return Response.json({ state: job.state }, { status: ["completed", "failed", "cancelled", "needs_review"].includes(job.state) ? 200 : 503 });
   }
 }

@@ -15,7 +15,7 @@ function fixture(){
   const add=(key:string)=>queue.enqueue(ns,{title:"meeting",content:meeting,mime:"text/plain",idempotencyKey:key});
   return {store,queue,add,close:()=>{store.close();rmSync(root,{recursive:true,force:true});}};
 }
-test("review retains source and normalized issues through retry exhaustion; never publishes active data",async()=>{
+test("review retains source and normalized issues without automatic retry; never publishes active data",async()=>{
   const f=fixture(),logs=vi.spyOn(console,"error").mockImplementation(()=>{});
   try{
     const base=fixtureModel(),id=f.add("review");
@@ -27,7 +27,7 @@ test("review retains source and normalized issues through retry exhaustion; neve
       const job=f.queue.status(ns,id),validation=JSON.parse(job.error!);
       expect(validation).toMatchObject({verdict:"needs_review",stage:"v2-parser",validatorVersion:"1"});
       expect(validation.issues.some((i:any)=>i.code==="IDENTITY_UNCERTAIN")).toBe(true);
-      expect(job.state).toBe(attempt===3?"failed":"pending");
+      expect(job.state).toBe("needs_review");expect(job.attempt).toBe(1);
       expect(await f.queue.graphSubjects(ns)).toEqual([]);
       expect(f.queue.source(job).content).toBe(meeting);
     }
@@ -35,7 +35,8 @@ test("review retains source and normalized issues through retry exhaustion; neve
     expect(logged.some(r=>r.phase==="publication"&&r.validation.verdict==="needs_review"&&r.jobId===id)).toBe(true);
     expect(JSON.stringify(logged)).not.toContain(meeting);
     // An operator retries the original source after a validated fix; no direct promote API exists.
-    f.queue.retry(ns,id);await new WikiCompiler(f.queue,base,120000,"v2").processJob(ns,id);
+    expect(()=>f.queue.retry(ns,id)).toThrow("not retryable");
+    f.queue.cancel(ns,id);f.queue.retry(ns,id);await new WikiCompiler(f.queue,base,120000,"v2").processJob(ns,id);
     expect(f.queue.status(ns,id).state).toBe("completed");
   }finally{logs.mockRestore();f.close();}
 });

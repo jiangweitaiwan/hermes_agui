@@ -49,3 +49,67 @@ LLM Registry 與 `llmControl.approved` 的 `graph_embedding.dimension` 同步設
 兩張向量表的欄位為 `vector(2048)`，edge 的 dimension metadata 強制為 2048。原本沒有 ANN 索引，因此不需刪除歷史 ANN 定義；新 Migration 也不建立 HNSW／IVFFlat（標準 vector ANN 上限 2000 維）。保留一般索引與既有應用層 Exact cosine／排序、來源有效性與 ACL 檢查，沒有改用 ANN 或 SQL 排名。
 
 Runtime Config 變更須重新啟動／部署載入，不支援 hot reload。後續純 Timeout 調整使用既有 Draft → Validate → Publish；不改向量身分，不需解除 Embedding Lock。新工作使用新 Release，既有執行保留原 pin。
+
+## Graph Memory Ingest Reliability & Inspector MVP (runtime migration 020)
+
+This change is code-only; no production migration or deployment was performed. It requires
+`001`–`019` followed by the additive `020_graph_ingest_reliability.sql`. Migration 020 adds
+stage artifacts, durable stage call budgets, `needs_review`, a publication completion record,
+and independent embedding status. It does not change graph identities or the existing
+2048-dimensional vector tables.
+
+For a future rollout:
+
+1. Use the existing maintenance/fence procedure to pause delivery and drain workers, including
+   in-flight publication and embedding writes. Take the usual database backup.
+2. Run the existing runtime migration CLI as schema owner, then reapply
+   `deploy/gcp/database-grants.sql` and the existing LLM control grants. The runtime needs
+   SELECT/INSERT/UPDATE on both new ingest tables. `PostgresDocumentIngestor.ready()` now
+   requires migration 020 and fails startup if it is absent.
+3. Roll out Runtime, Worker and Frontend together before reopening delivery. Keep the existing
+   Cloud Tasks reconciliation; it now also recovers incomplete Wiki embedding work.
+4. In LLM Management, Save Draft → Validate → Publish the desired task configuration. Suggested
+   output budgets are Parser 32768, Matcher 8192, Abstractor 16384, Query 4096, Story 8192.
+   Existing published releases and defaults are not rewritten. The configuration ceiling is
+   65536, subject to provider/model support.
+5. Open Graph Memory → Ingest Jobs and run four smoke scenarios with a mock/safe test source:
+   ambiguous evidence retains Raw Output/Issues with zero automatic retry; token exhaustion
+   retains finish reason/usage; Matcher failure resumes without another Parser call; embedding
+   failure retries only missing fingerprints without recompilation or republication.
+6. Reopen worker delivery using the existing maintenance procedure.
+
+Reasoning is optional. OpenRouter maps effort or a custom budget to `reasoning` with
+`exclude:true`; parameter support is required. Vertex Gemini 2.5 uses a custom thinking token
+budget, or disabled thinking where supported. Other mappings, Vertex effort levels, and native
+Agent reasoning overrides are rejected explicitly. Custom reasoning budgets must be smaller
+than output budgets. Provider rejection is terminal and never silently clamped. Reasoning
+traces and credentials are not stored in artifacts.
+
+Resume retains the job's persisted release. Explicit Regenerate selects the current Active
+Release for managed jobs under a private inspection lease; migration 020 narrowly permits that
+pin change only for an unpublished terminal job with a valid lease and the active release.
+Embedding identity fences still apply. Old attempt artifacts retain their original release.
+Review jobs, including interrupted inspection operations, cannot be automatically claimed.
+Concurrent actions, changed source versions, published jobs and revoked sources are rejected.
+
+Publication and its completion record commit with Graph/Wiki writes. A completed job is never
+ordinarily resumed through the compiler. Retry Embedding uses a separate lease and a bounded
+25-second pass; large jobs continue through later reconciliation passes, using the existing
+32-object batches. Completion checks include model/dimension and content fingerprints.
+
+Artifact maintenance is explicit and repeatable, without a new service or scheduler:
+
+```bash
+# From examples/copilotkit, using the existing runtime database connection.
+GRAPH_INGEST_ARTIFACT_RETENTION_DAYS=30 node --import tsx scripts/prune-ingest-artifacts.ts
+```
+
+The script prunes expired completed-job raw output and non-checkpoint terminal failures. It
+retains active/review candidates, accepted failed-job checkpoints, publication records and
+call counters. It does not delete vectors. Run it with the existing maintenance credentials;
+artifacts are sensitive source data, not general logs.
+
+Jobs created before Inspector show “Stage details unavailable. This job was created before
+Ingest Inspector was enabled.” No historical LLM calls are fabricated. Drain older workers
+before enabling review operations; an older UI does not understand `needs_review`. Prefer a
+forward fix after migration 020 instead of dropping tables, pins or review data during rollback.

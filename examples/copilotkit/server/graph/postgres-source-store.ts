@@ -151,7 +151,7 @@ export class PostgresSourceStore implements SourceStore {
         AND (r.provenance->>'sourceId'=$2 OR r.provenance IN (
           SELECT provenance FROM ${schema}.graph_session_origins WHERE ns=$1 AND source=$2::uuid))) RETURNING p.page`, [ns, id]);
       await client.query(`UPDATE ${schema}.graph_jobs SET state='cancelled',token=NULL,lease=NULL
-        WHERE ns=$1 AND source=$2 AND state IN ('pending','running','failed','completed')`, [ns, id]);
+        WHERE ns=$1 AND source=$2 AND state IN ('pending','running','failed','completed','needs_review')`, [ns, id]);
       await client.query(`DELETE FROM ${schema}.graph_edges WHERE ns=$1 AND target=ANY($2::text[])`,
         [ns, withdrawn.rows.map(row => row.page)]);
   }

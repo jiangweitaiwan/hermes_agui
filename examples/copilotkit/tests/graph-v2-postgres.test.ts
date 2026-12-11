@@ -62,7 +62,7 @@ test.skipIf(!url)("PG retrieval V2 + mock GCS: lexical, semantic, temporal and r
   const m=await f.add(meeting,"meeting");await new WikiCompiler(f.queue,fixtureModel(),120000,"v2").processJob(f.ns,m);
   const read=async(text:string)=>{const result=await provider.query(scope,{text,limit:20},new AbortController().signal);expect(result.status).toBe("ok");if(result.status!=="ok")throw new Error("No hits");return result.hits.filter(h=>h.recordId.startsWith("fact:")).map(h=>JSON.parse(h.content));};
   expect(await read("Bob 如何處理搜尋推薦服務延遲？")).toHaveLength(5);
-  const vectors=new EdgeVectorIndex(provider.facts,{model:"mock",dimension:2,version:"1",async embed(texts:string[]){return texts.map(()=>[1,0]);}});
+  const vectors=new EdgeVectorIndex(provider.facts,{model:"mock",dimension:2048,version:"1",async embed(texts:string[]){return texts.map(()=>[1,...Array(2047).fill(0)]);}});
   await vectors.update(f.ns,new AbortController().signal);expect(vectors.metrics.indexed).toBe(5);
   expect(await vectors.search(f.ns,"semantic",new AbortController().signal)).toHaveLength(5);
   const {stateText,stateModel}=await import("./fixtures/graph-v2/state-model");const c=await f.add(stateText,"state");await new WikiCompiler(f.queue,stateModel,120000,"v2").processJob(f.ns,c);
@@ -79,11 +79,14 @@ test.skipIf(!url)("Cloud Tasks reconciliation retries completed jobs with missin
   const {CloudTasksDelivery}=await import("../server/graph/tasks");
   const {WikiGraphProvider}=await import("../server/graph/provider"),{EdgeVectorIndex}=await import("../server/graph/edge-embedding");
   const id=await f.add(meeting,"task-retry");await new WikiCompiler(f.queue,fixtureModel(),120000,"v2").processJob(f.ns,id);
-  const provider=new WikiGraphProvider(f.store),vectors=new EdgeVectorIndex(provider.facts,{model:"mock",dimension:2,version:"1",async embed(texts:string[]){return texts.map(()=>[1,0]);}});
+  const provider=new WikiGraphProvider(f.store),vectors=new EdgeVectorIndex(provider.facts,{model:"mock",dimension:2048,version:"1",async embed(texts:string[]){return texts.map(()=>[1,...Array(2047).fill(0)]);}});
   const tasks=new CloudTasksDelivery(f.store.pool,{project:"fixture-project",location:"local",queue:"fixture",workerUrl:"https://worker.example",serviceAccount:"fixture@example.com",tokenEnv:env,deadlineSeconds:600});
   const queued:string[]=[];tasks.enqueue=async job=>{queued.push(job);};
   await tasks.reconcile(vectors.key);expect(queued).toContain(id);
-  await vectors.update(f.ns,new AbortController().signal);queued.length=0;
+  const {MemoryEvolution}=await import("../server/graph/evolution");
+  Object.defineProperty(provider,"edgeVectors",{value:vectors});
+  const evolution=new MemoryEvolution({provider,compiler:fixtureModel(),graphCompilerVersion:"v2"},()=>true,()=>true);
+  try{await evolution.retryEmbedding(f.ns,id);}finally{await evolution.close();}queued.length=0;
   await tasks.reconcile(vectors.key);expect(queued).not.toContain(id);
  }finally{delete process.env[env];await f.close();}
 });

@@ -23,13 +23,22 @@ for(const [key,content,model] of [["meeting",meeting,fixtureModel()],["state",st
  const id=queue.enqueue(ns,{title:key,content,mime:"text/plain",idempotencyKey:key},{provenance:{botId:"a",threadId:key,runId:key},classification:"user-stated",referenceTime:{instant:"2026-11-03T08:00:00.000Z",timezone:"Asia/Taipei"},evidence:{user:content,confirmed:false,assistants:[]}});
  await new WikiCompiler(queue,model,120000,"v2").processJob(ns,id);
 }
+if(process.env.INGEST_INSPECTOR_TEST==="1"){
+ const review=queue.enqueue(ns,{title:"Ambiguous.md",content:"Alice Alice",mime:"text/plain",idempotencyKey:"inspector-review"});
+ await new WikiCompiler(queue,{async json(){return {subjects:[{ref:"a",name:"Alice",type:"person",identity:"Alice",aliases:[],quote:"Alice"}],narratives:[],stableAttributes:[]};}},120000,"v2").processJob(ns,review);
+ const truncated=queue.enqueue(ns,{title:"Truncated.md",content:"Source",mime:"text/plain",idempotencyKey:"inspector-truncated"});
+ const {captureGeneration}=await import("../../server/llm/generation");
+ await new WikiCompiler(queue,{async json(){await captureGeneration('{"subjects":[',{provider:"fixture",model:"fixture",finishReason:"length",requestedMaxTokens:8192,durationMs:10,usage:{inputTokens:100,outputTokens:8192,reasoningTokens:7200,visibleOutputTokens:992,totalTokens:8292}});return {};}},120000,"v2").processJob(ns,truncated);
+ queue.enqueue(ns,{title:"Legacy.md",content:"Legacy",mime:"text/plain",idempotencyKey:"inspector-legacy"});
+}
 const vite=await createVite({server:{middlewareMode:true},appType:"spa"});
 const handler=createCopilotNodeHandler(async req=>{
  const path=new URL(req.url).pathname;
+ if(process.env.INGEST_INSPECTOR_TEST==="1" && path==="/api/testing/ingest/tick"){await app.evolution!.worker.runNext(ns);return Response.json({ok:true});}
  if(path.startsWith("/api/graph/"))return app.graphApi(req);
  if(path.startsWith("/api/copilotkit"))return app.runtime(req);
  return app.management!.api(req);
 });
-const server=createServer((req,res)=>{if(/^\/api\/(graph\/|bots(?:[/?]|$)|bot-session(?:[/?]|$)|copilotkit(?:[/?]|$))/.test(req.url ?? ""))void handler(req,res);else vite.middlewares(req,res);});
+const server=createServer((req,res)=>{if(/^\/api\/(graph\/|testing\/|bots(?:[/?]|$)|bot-session(?:[/?]|$)|copilotkit(?:[/?]|$))/.test(req.url ?? ""))void handler(req,res);else vite.middlewares(req,res);});
 server.listen(3039,"127.0.0.1");
 process.once("SIGTERM",()=>{server.closeAllConnections();server.close();void app.close().then(()=>{store.close();rmSync(root,{recursive:true,force:true});return vite.close();}).then(()=>process.exit(0));});

@@ -202,7 +202,7 @@ export class GraphBrowser<R extends BrowserRevision> {
       if (candidates.length === 50) this.jobsPartial = true;
       return candidates.filter(job => job.owners.length > 0 && job.owners.every(bot => this.ownerAllowed(ns, bot)));
     }))).flat();
-    const states = new Set(["pending", "running", "completed", "failed", "cancelled"]);
+    const states = new Set(["pending", "running", "completed", "failed", "cancelled", "needs_review"]);
     return { status: "ok", jobs: rows.filter(r => states.has(String(r.state)))
       .sort((a, b) => Number(b.created ?? 0) - Number(a.created ?? 0) || String(b.id).localeCompare(String(a.id)))
       .slice(0, Math.min(this.query.limit, 50)).map(r => ({ id: String(r.id), state: String(r.state) as JobsResult["jobs"][number]["state"],

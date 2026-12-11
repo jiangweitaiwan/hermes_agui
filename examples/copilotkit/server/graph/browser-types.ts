@@ -23,7 +23,7 @@ export interface HealthResult {
   status: "ok"; pages: number; brokenLinks: number | null; isolated: number | null; conflicts: number;
   staleProvenance: number; indexDrift: number; pending: number; failed: number; lagMs: number; partial: boolean;
 }
-export interface JobSummary { id: string; state: "pending" | "running" | "completed" | "failed" | "cancelled"; createdAt?: number }
+export interface JobSummary { id: string; state: "pending" | "running" | "completed" | "failed" | "cancelled" | "needs_review"; createdAt?: number }
 export interface JobsResult { status: "ok"; jobs: JobSummary[] }
 export interface UnavailableResult { status: "unavailable" | "disabled"; error: string }
 

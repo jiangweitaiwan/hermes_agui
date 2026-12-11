@@ -132,7 +132,7 @@
           "maxTokens": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 8192
+            "maximum": 65536
           },
           "fallback": {
             "type": "array",
@@ -150,6 +150,48 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 100
+          },
+          "reasoning": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "effort": {
+                "enum": [
+                  "none",
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              },
+              "maxTokens": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 65535
+              }
+            },
+            "oneOf": [
+              {
+                "required": [
+                  "effort"
+                ],
+                "not": {
+                  "required": [
+                    "maxTokens"
+                  ]
+                }
+              },
+              {
+                "required": [
+                  "maxTokens"
+                ],
+                "not": {
+                  "required": [
+                    "effort"
+                  ]
+                }
+              }
+            ]
           }
         },
         "required": [
