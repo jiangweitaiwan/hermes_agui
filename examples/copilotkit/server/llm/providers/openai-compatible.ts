@@ -7,14 +7,18 @@ import {assertVector,validVector,type Encoder} from "../../graph/embedding";
 type Provider=Extract<ProviderConfig,{driver:"openai-compatible"}>;
 export class OpenAICompatibleClient {
   usage:Usage=usage(null,null);
-  constructor(readonly provider:Provider,readonly model:ModelConfig,readonly transport:typeof fetch=fetch,readonly credential:CredentialResolver=resolveCredential){}
+  constructor(readonly provider:Provider,readonly model:ModelConfig,readonly transport:typeof fetch=fetch,readonly credential:CredentialResolver=resolveCredential,readonly reasoningEffort?:"low"){}
   async headers(){const key=await this.credential(this.provider);if(!key)throw new ProviderError("auth");return {"Content-Type":"application/json",Authorization:`Bearer ${key}`};}
   url(method:string){return `${this.provider.baseUrl.replace(/\/$/,"")}/${method}`;}
   async generate(system:string,data:unknown,schema:Record<string,unknown>,signal:AbortSignal){
     const body=await responseJSON(await this.transport(this.url("chat/completions"),{method:"POST",redirect:"error",signal,headers:await this.headers(),
-      body:JSON.stringify({...(isOpenRouter(this.provider)?{provider:{require_parameters:true}}:{}),model:this.model.model,max_tokens:this.model.maxTokens,response_format:{type:"json_object"},messages:[
+      body:JSON.stringify({...(isOpenRouter(this.provider)?{provider:{require_parameters:true}}:{}),...(this.reasoningEffort===undefined?{}:{reasoning:{effort:this.reasoningEffort}}),model:this.model.model,max_tokens:this.model.maxTokens,response_format:{type:"json_object"},messages:[
         {role:"system",content:system+"\nOutput JSON schema: "+JSON.stringify(schema)},{role:"user",content:JSON.stringify(data)}]})}));
     this.usage=usage(body.usage?.prompt_tokens,body.usage?.completion_tokens);
+    // OpenRouter reports when reasoning exhausted the total output budget before JSON.
+    // Only that explicit signal enables a bounded reasoning budget on a configured retry.
+    if(isOpenRouter(this.provider) && body.choices?.[0]?.finish_reason==="length" &&
+      body.usage?.completion_tokens_details?.reasoning_tokens>=this.model.maxTokens*0.9)throw new ProviderError("reasoning");
     if(body.choices?.[0]?.finish_reason && body.choices[0].finish_reason!=="stop")throw new ProviderError("format");
     try{return JSON.parse(body.choices[0].message.content);}catch{throw new ProviderError("format");}
   }

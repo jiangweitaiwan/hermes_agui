@@ -39,11 +39,12 @@ export class RegistryLLM implements CompilerLLM {
       let lastError:unknown;
       for(const alias of [role,...primary.fallback]){
         const model=this.registry.model(alias),provider=this.registry.provider(model.provider);
+        let reasoningEffort:"low"|undefined;
         for(let attempt=0;attempt<=model.retries;attempt++){
           const started=Date.now();
           try{
             const attemptSignal=AbortSignal.any([deadline,AbortSignal.timeout(model.timeoutMs)]);
-            const client=provider.driver==="vertex"?new VertexStructuredLLMClient(provider,model,this.deps.transport,this.deps.token):new OpenAICompatibleClient(provider,model,this.deps.transport,this.deps.credential);
+            const client=provider.driver==="vertex"?new VertexStructuredLLMClient(provider,model,this.deps.transport,this.deps.token):new OpenAICompatibleClient(provider,model,this.deps.transport,this.deps.credential,reasoningEffort);
             const output=await bounded(attemptSignal,()=>client.generate(systemPrompt(stage),data,outputSchema(schema),attemptSignal));
             const parsed=validateOutput(stage,output);
             (this.deps.observe??observe)(execution(stage,started,result(stage),{phase:"provider_attempt",provider:provider.id,model:model.model,configHash:this.registry.fingerprint,...client.usage}));
@@ -51,6 +52,7 @@ export class RegistryLLM implements CompilerLLM {
           }catch(error){
             const validation=failure(stage,error,deadline.aborted);
             (this.deps.observe??observe)(execution(stage,started,validation,{phase:"provider_attempt",provider:provider.id,model:model.model,configHash:this.registry.fingerprint,outcome:"failed"}));
+            if(error instanceof ProviderError && error.code==="reasoning")reasoningEffort="low";
             deadline.throwIfAborted();lastError=error;if(!(error instanceof ProviderError&&error.retryable))throw error;
             if(attempt<model.retries)await pause(Math.min(1000,100*2**attempt),deadline);
           }
