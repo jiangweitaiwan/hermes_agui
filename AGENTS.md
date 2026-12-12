@@ -9,7 +9,7 @@ changes using existing entry points over new frameworks.
 
 - `hermes_agui/`: Python Host, durable sessions, completion/reconcile and storage migrations.
 - `examples/copilotkit/server/`: Runtime/API, Graph ingestion/retrieval, registry and workers.
-- `examples/copilotkit/src/`: frontend. `examples/copilotkit/tests/`: Node/PG/browser contracts.
+- `examples/copilotkit/frontend/`: frontend. `examples/copilotkit/tests/`: Node/PG/browser contracts.
 - `tests/hermes_agui/`: Python application tests; `scripts/run_tests.sh` is the Python runner.
 - `deploy/gcp/`: images, runtime examples and additive SQL grants.
 - `docs/CODEX_DEPLOYMENT.md`: primary deployment runbook; root `CODEX_DEPLOYMENT.md`
@@ -61,8 +61,6 @@ features: do not remove them as deployment orchestration.
 | `plugins/`, `hermes_cli/plugins*.py` | `plugins/AGENTS.md` | plugin kinds, native compat contract, in-tree policy, boundary lint |
 | `plugin-catalog/` | `plugin-catalog/README.md` | catalog admission rules (mirrored in the developer guide; keep identical) |
 | `tui_gateway/`, `ui-tui/` | `tui_gateway/AGENTS.md` | process model, JSON-RPC transport, slash flow |
-| `web/`, `hermes_cli/web_routers/` | `web/AGENTS.md` | dashboard embeds the real TUI |
-| `apps/desktop/` | `apps/desktop/AGENTS.md`, `apps/desktop/src/AGENTS.md` | state authority, gateway backend contract, slash palette, Bot Mode |
 | `skills/`, `optional-skills/`, `agent/curator*.py` | `skills/AGENTS.md` | frontmatter, authoring standards, curator |
 | `cron/`, kanban | `cron/AGENTS.md` | scheduler invariants, job fields, kanban dispatcher |
 | `tests/` | `tests/AGENTS.md` | runner, placement, OS markers, `wine2e`, banned test shapes |

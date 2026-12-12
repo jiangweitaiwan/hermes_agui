@@ -222,9 +222,9 @@ def delegation_database(monkeypatch):
         target = "postgresql://hermes@localhost/" + name + "?" + urlencode({"host": socket_dir})
         try:
             env = {**os.environ, "AGUI_HOST_DATABASE_URL": target, "AGUI_RUNTIME_DATABASE_URL": target}
-            subprocess.run([sys.executable, "-m", "hermes_agui.storage.migrate"], env=env, check=True)
+            subprocess.run([sys.executable, "-m", "hermes_agui.storage.migrate"], env=env, check=True, timeout=120)
             subprocess.run(["node", "--import", "tsx", "server/storage/migrate-cli.ts"],
-                           cwd=Path(__file__).resolve().parents[2] / "examples/copilotkit", env=env, check=True)
+                           cwd=Path(__file__).resolve().parents[2] / "examples/copilotkit", env=env, check=True, timeout=120)
             yield target
         finally:
             admin.execute(f"DROP DATABASE {name} WITH (FORCE)")
