@@ -53,7 +53,7 @@ env:
 jobs:
   ci:
     if: ${{ !inputs.source_run_id && !inputs.recovery_operation }}
-    uses: ./.github/workflows/llm-ci.yml
+    uses: ./.github/workflows/ci.yml
     permissions:
       contents: read
 

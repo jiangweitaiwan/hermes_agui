@@ -1,12 +1,18 @@
-name: LLM deployment gates
+name: CI
 
 on:
   pull_request:
+  push:
+  workflow_dispatch:
   workflow_call:
 
 # No OIDC, environments, cloud credentials, or production secrets in this lane.
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   verify:
@@ -28,7 +34,6 @@ jobs:
     env:
       AGUI_LLM_TEST_ADMIN_URL: postgres://hermes@127.0.0.1:5432/postgres
       HERMES_AGUI_TEST_DB_SOCKET: /var/run/postgresql
-      COMPATIBILITY_BASE_COMMIT: ${{ vars.COMPATIBILITY_BASE_COMMIT }}
 
     steps:
       - name: Initialize runner environment
@@ -36,7 +41,7 @@ jobs:
         run: |
           echo "HERMES_HOME=$RUNNER_TEMP/hermes-ci-home" >> "$GITHUB_ENV"
           echo "HERMES_RUNTIME_DIR=$RUNNER_TEMP/hermes-ci-tools" >> "$GITHUB_ENV"
-          echo "CI_EVIDENCE_DIR=$RUNNER_TEMP/llm-ci-evidence" >> "$GITHUB_ENV"
+          echo "CI_EVIDENCE_DIR=$RUNNER_TEMP/application-ci-evidence" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -64,12 +69,12 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
       - name: Typecheck, build, core API, disposable PG and compatibility gates
-        run: bash scripts/ci/llm_offline_ci.sh
+        run: bash scripts/test.sh
       - name: Retain redacted offline gate evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: llm-offline-ci
-          path: ${{ runner.temp }}/llm-ci-evidence
+          name: application-ci
+          path: ${{ runner.temp }}/application-ci-evidence
           if-no-files-found: error
           retention-days: 14

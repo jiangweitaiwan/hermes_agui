@@ -85,8 +85,8 @@ cd ../..
 Use disposable local pgvector PostgreSQL 17, user `hermes`, database `postgres`, loopback
 port and an existing Unix socket directory. Set `HERMES_PYTHON`,
 `AGUI_LLM_TEST_ADMIN_URL`, `HERMES_AGUI_TEST_DB_SOCKET`, `CI_EVIDENCE_DIR`.
-During transition use `scripts/ci/llm_offline_ci.sh` and `scripts/ci/llm_acceptance.sh`;
-Phase 4 introduces the shared `scripts/test.sh` entry point. Tests must pass before
+Use `bash scripts/test.sh` for Basic CI and `bash scripts/acceptance.sh` for manual full
+acceptance. The old script names forward to these application-only entry points. Tests must pass before
 production deployment. Never point these tests at Cloud SQL. Full acceptance includes
 browser and dependency audit; a skipped gate is not a pass.
 
