@@ -24,10 +24,16 @@ for(const [key,content,model] of [["meeting",meeting,fixtureModel()],["state",st
  await new WikiCompiler(queue,model,120000,"v2").processJob(ns,id);
 }
 if(process.env.INGEST_INSPECTOR_TEST==="1"){
- const review=queue.enqueue(ns,{title:"Ambiguous.md",content:"Alice Alice",mime:"text/plain",idempotencyKey:"inspector-review"});
- await new WikiCompiler(queue,{async json(){return {subjects:[{ref:"a",name:"Alice",type:"person",identity:"Alice",aliases:[],quote:"Alice"}],narratives:[],stableAttributes:[]};}},120000,"v2").processJob(ns,review);
- const truncated=queue.enqueue(ns,{title:"Truncated.md",content:"Source",mime:"text/plain",idempotencyKey:"inspector-truncated"});
+ // Model an existing Validator 1 review artifact; duplicate quotes are accepted by Validator 2.
  const {captureGeneration}=await import("../../server/llm/generation");
+ const {ValidationError,result,issue}=await import("../../server/llm/validation/pipeline");
+ const review=queue.enqueue(ns,{title:"Ambiguous.md",content:"Alice Alice",mime:"text/plain",idempotencyKey:"inspector-review"});
+ await new WikiCompiler(queue,{async json(){
+  const raw={subjects:[{ref:"a",name:"Alice",type:"person",identity:"Alice",aliases:[],quote:"Alice"}],narratives:[],stableAttributes:[]};
+  await captureGeneration(JSON.stringify(raw),{provider:"fixture",model:"legacy-parser",durationMs:1});
+  throw new ValidationError({...result("v2-parser",[{...issue("v2-parser","evidence","SEMANTIC_UNCERTAIN","needs_review"),path:"subjects[0].evidence",details:{candidatePositions:[0,6],quote:"Alice"}}]),validatorVersion:"1"});
+ }},120000,"v2").processJob(ns,review);
+ const truncated=queue.enqueue(ns,{title:"Truncated.md",content:"Source",mime:"text/plain",idempotencyKey:"inspector-truncated"});
  await new WikiCompiler(queue,{async json(){await captureGeneration('{"subjects":[',{provider:"fixture",model:"fixture",finishReason:"length",requestedMaxTokens:8192,durationMs:10,usage:{inputTokens:100,outputTokens:8192,reasoningTokens:7200,visibleOutputTokens:992,totalTokens:8292}});return {};}},120000,"v2").processJob(ns,truncated);
  queue.enqueue(ns,{title:"Legacy.md",content:"Legacy",mime:"text/plain",idempotencyKey:"inspector-legacy"});
 }

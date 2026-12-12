@@ -2,6 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export CI_EVIDENCE_DIR="${CI_EVIDENCE_DIR:-$PWD/work/acceptance-evidence}"
+export AGUI_LLM_TEST_HOST_PYTHON="${HERMES_PYTHON:?PM-built interpreter required}"
+export COPILOTKIT_TELEMETRY_DISABLED=true DO_NOT_TRACK=1
 bash scripts/test.sh
 cd examples/copilotkit
 ./node_modules/.bin/playwright test --config playwright.llm-control.config.ts

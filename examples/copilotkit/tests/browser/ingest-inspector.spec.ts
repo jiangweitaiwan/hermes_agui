@@ -1,5 +1,5 @@
 import {test,expect} from "@playwright/test";
-test("Inspector browses raw/usage/history and corrects evidence through real API without Parser regeneration",async({page})=>{
+test("Inspector browses raw/usage/history and revalidates historical evidence through real API without Parser regeneration",async({page})=>{
  const errors:string[]=[];page.on("pageerror",e=>errors.push(e.message));
  await page.goto("/");await page.getByLabel("存取金鑰").fill("owner-secret");await page.getByRole("button",{name:"登入",exact:true}).click();
  await page.getByRole("button",{name:"Graph Memory",exact:true}).click();await page.getByRole("button",{name:"Ingest Jobs",exact:true}).click();

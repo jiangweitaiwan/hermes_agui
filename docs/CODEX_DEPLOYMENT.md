@@ -21,7 +21,7 @@ Verified read-only on 2026-12-12 (recheck live state before use):
 - Queue `hermes-memory`; schedulers `hermes-worker-schedule`,
   `hermes-completion-schedule`, `hermes-reconcile-schedule` (all in asia-east1).
 - Worker scheduler calls `/internal/jobs/reconcile`; the other two invoke Jobs.
-- All three schedules are `0 9 * * 6` (existing weekly schedule). The Host event-driven
+- All three schedules are `0 9 * * 6` (Asia/Taipei; existing weekly schedule). The Host event-driven
   completion feature flag is absent/disabled. For session smoke, invoke the existing
   `hermes-completion` Job after the chat turn; do not change the scheduling policy.
 - No deployed identity broker was present in the service inventory.
@@ -88,7 +88,11 @@ port and an existing Unix socket directory. Set `HERMES_PYTHON`,
 Use `bash scripts/test.sh` for Basic CI and `bash scripts/acceptance.sh` for manual full
 acceptance. The old script names forward to these application-only entry points. Tests must pass before
 production deployment. Never point these tests at Cloud SQL. Full acceptance includes
-browser and dependency audit; a skipped gate is not a pass.
+browser and dependency audit; a skipped gate is not a pass. The shared test entry creates a fresh
+`agui_test_<uuid>` Node runtime database on each invocation and drops only that temporary
+database on exit. The local `postgres` database remains the explicit test administration
+connection; URL query overrides are rejected. This prevents old reconciliation work from
+interfering with repeated test runs.
 
 ## 7. Deployment Preflight
 
