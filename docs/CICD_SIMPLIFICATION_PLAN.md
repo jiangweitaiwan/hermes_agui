@@ -807,72 +807,9 @@ tests/scripts/test_cicd_integrity.py
 
 ---
 
-# Part 6 — 清理 GCP 基礎設施
+# Part 6 — Failure Handling
 
-## 11. Phase 6：GCP Resource Cleanup
-
-此階段與 repo 程式清理分開執行。
-
-先以唯讀方式產生 Cleanup Inventory。
-
-### 11.1 候選清理資源
-
-| Resource | 處理方式 |
-|---|---|
-| GitHub Workload Identity Provider | 確認無其他用途後移除 |
-| `github-hermes-cicd` SA | 確認 Cloud Build 已不依賴後停用或移除 |
-| `hermes-identity-broker` | 確認無運行時依賴後移除 |
-| `hermes-database-prepare` | 確認必要 DB 準備能力已有替代後移除 |
-| Deployment Journal Bucket | 封存舊紀錄並確認無依賴後清理 |
-| 舊 Generation Service Accounts | 確認無服務或 Job 使用後清理 |
-| 舊 Deployment Secrets | 確認無引用後清理 |
-| 舊 Deployment DB Roles | 確認無 Login、Session、Ownership、Grant 依賴後清理 |
-| GitHub Deployment Environments / Variables | 確認不再使用後清理 |
-
-特別注意：現有 Cloud Build 可能仍使用 `github-hermes-cicd` SA。
-
-必須先確認新的 Build Identity 可以正常執行 Cloud Build，再移除原有 SA。
-
-### 11.2 必須保留的資源
-
-- Cloud SQL Instance 與正式 Database。
-- 正式 Graph Memory 與 Session 資料。
-- Runtime 使用的 GCS Bucket。
-- Artifact Registry。
-- Cloud Run Services。
-- 運行時使用的 Cloud Run Jobs。
-- Cloud Tasks。
-- Cloud Scheduler。
-- Secret Manager 的有效 Secrets。
-- Runtime / Worker / Host 使用的 Service Accounts。
-
-### 11.3 Cleanup 安全原則
-
-先列出：
-
-```text
-KEEP
-DELETE_CANDIDATE
-UNKNOWN
-```
-
-對於 `UNKNOWN` 不得直接刪除。
-
-正式 GCP 資源刪除需要使用者明確授權。
-
-優先停用不再使用的部署身分與執行入口，確認沒有影響後，再永久刪除。
-
-不得執行正式資料庫 Reset。
-
-不得刪除既有 Migration Ledger。
-
-不得刪除仍被 Graph Memory、Bot Profile 或 Session 引用的 GCS Objects。
-
----
-
-# Part 7 — Failure Handling
-
-## 12. 最小化失敗處理
+## 11. 最小化失敗處理
 
 新架構不需要自動 Recovery Framework，但需要明確的操作規範。
 
@@ -888,7 +825,7 @@ UNKNOWN
 
 再次執行前，Codex 應檢查實際 GCP 狀態，而不是依賴先前腳本假設。
 
-### 12.1 Rollback
+### 11.1 Rollback
 
 使用 Cloud Run 原生 Revision / Traffic Management。
 
@@ -907,9 +844,9 @@ UNKNOWN
 
 ---
 
-# Part 8 — 最終驗收
+# Part 7 — 最終驗收
 
-## 13. Acceptance Criteria
+## 12. Acceptance Criteria
 
 ### A. Repository
 
@@ -966,7 +903,7 @@ UNKNOWN
 
 ---
 
-## 14. Implementation Report
+## 13. Implementation Report
 
 完成後建立：
 
@@ -1001,7 +938,7 @@ docs/CICD_SIMPLIFICATION_REPORT.md
 
 ---
 
-## 15. Codex 實作指令
+## 14. Codex 實作指令
 
 依下列順序完成：
 
@@ -1023,16 +960,13 @@ Phase 4
 Phase 5
   刪除舊 CI/CD 程式及相應測試
         |
-Phase 6
-  盤點並經授權清理舊 GCP 資源
-        |
 Final Acceptance
   測試 + 再次部署驗證 + Report
 ```
 
 各階段使用獨立 Git Commit，以便檢查與回退。
 
-Phase 3 尚未驗證成功前，不得執行 Phase 5 與 Phase 6 的破壞性清理。
+Phase 3 尚未驗證成功前，不得執行 Phase 5 的破壞性清理。
 
 優先重用既有程式，不過度設計。
 
