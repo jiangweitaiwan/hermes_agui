@@ -22,6 +22,8 @@ const admin=new Pool({connectionString:source});
 const db=`openrouter_p2_${randomUUID().replaceAll("-","")}`;
 const url=new URL(source);url.pathname=`/${db}`;
 const {llm,policy}=controlFixture();
+for(const config of [llm,policy.approved]) config.models.find(m=>m.alias==="graph_embedding")!.dimension=2048;
+const vector=JSON.stringify([1,...Array(2047).fill(0)]);
 const provider={id:"openrouter",driver:"openai-compatible" as const,baseUrl:"https://openrouter.ai/api/v1",keyEnv:"UNUSED",capabilities:["chat" as const,"structured_output" as const,"embedding" as const]};
 policy.approved.providers.push(provider);
 const baseline={...llm,providers:[...llm.providers,provider]};
@@ -48,9 +50,9 @@ test("real PostgreSQL fences pending/running work, concurrent retrieval, publica
  secretVersion="versions/2";await expect(publish()).rejects.toThrow(/Credential changed/);secretVersion="versions/1";
  expect(await store.embeddingStatus()).toEqual({editable:true,reason:null});
  const job=await queue.enqueue(ns,{title:"raw session does not establish vectors",content:"synthetic",mime:"text/plain",idempotencyKey:randomUUID()});
- await expect(publish()).rejects.toThrow(/Graph jobs pending or running/);
+ await expect(publish()).rejects.toThrow(/Graph jobs pending.*running/);
  const claim=await queue.claim(ns);expect(claim).toBeDefined();
- await expect(publish()).rejects.toThrow(/Graph jobs pending or running/);
+ await expect(publish()).rejects.toThrow(/Graph jobs pending.*running/);
  await queue.cancel(ns,job);
  let enter!:()=>void,finish!:()=>void;
  const entered=new Promise<void>(r=>{enter=r;}),done=new Promise<void>(r=>{finish=r;});
@@ -67,11 +69,11 @@ test("real PostgreSQL fences pending/running work, concurrent retrieval, publica
  await wiki.pool.query(`INSERT INTO hermes_agui_runtime.graph_fact_edges(ns,edge_id,from_subject_id,to_subject_id,relation,fact_kind,state_slot_key,semantic_hash,data)
  VALUES($1,'e','s','s','related_to','state','slot',$2,'{}')`,[key,"a".repeat(64)]);
  const modelKey=JSON.stringify([encoder.fingerprint,"edge-narrative-v3"]);
- const insert=(model:string)=>wiki.pool.query(`INSERT INTO hermes_agui_runtime.graph_edge_embeddings VALUES($1,'e',$2,3,'[1,0,0]',$3,'now')`,[key,model,"a".repeat(64)]);
+ const insert=(model:string)=>wiki.pool.query(`INSERT INTO hermes_agui_runtime.graph_edge_embeddings VALUES($1,'e',$2,2048,$4,$3,'now')`,[key,model,"a".repeat(64),vector]);
  const writer=await wiki.pool.connect();
  try{
   await writer.query("BEGIN");
-  await writer.query(`INSERT INTO hermes_agui_runtime.graph_edge_embeddings VALUES($1,'e',$2,3,'[1,0,0]',$3,'now')`,[key,modelKey,"a".repeat(64)]);
+  await writer.query(`INSERT INTO hermes_agui_runtime.graph_edge_embeddings VALUES($1,'e',$2,2048,$4,$3,'now')`,[key,modelKey,"a".repeat(64),vector]);
   await expect(store.rollback(original.release_id,2,"test","concurrent ingest")).rejects.toThrow(/Graph execution running/);
   await writer.query("COMMIT");
  }finally{writer.release();}
@@ -83,7 +85,7 @@ test("real PostgreSQL fences pending/running work, concurrent retrieval, publica
  await wiki.pool.query(`INSERT INTO hermes_agui_runtime.graph_revisions VALUES($1,'page',$2,'test-object','1',$3,1)`,[key,revision,"a".repeat(64)]);
  await wiki.pool.query(`INSERT INTO hermes_agui_runtime.graph_pages VALUES($1,'page',$2)`,[key,revision]);
  await wiki.pool.query(`INSERT INTO hermes_agui_runtime.graph_sections VALUES($1,'page',0,'synthetic','{}')`,[key]);
- await wiki.pool.query(`INSERT INTO hermes_agui_runtime.graph_embeddings VALUES($1,'page',0,$2,$3,'[1,0,0]')`,[key,revision,JSON.stringify([encoder.fingerprint,"wiki-sections-v1"])]);
+ await wiki.pool.query(`INSERT INTO hermes_agui_runtime.graph_embeddings VALUES($1,'page',0,$2,$3,$4)`,[key,revision,JSON.stringify([encoder.fingerprint,"wiki-sections-v1"]),vector]);
  await expect(store.rollback(original.release_id,2,"test","wiki vectors block rollback")).rejects.toThrow(/Graph vectors already exist/);
  await wiki.pool.query("DELETE FROM hermes_agui_runtime.graph_embeddings");
  await store.rollback(original.release_id,2,"test","empty rollback");

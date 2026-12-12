@@ -42,7 +42,7 @@ beforeAll(async () => {
 let raw='';for await(const part of process.stdin)raw+=part;
 const v=JSON.parse(raw);
 process.env.AGUI_LLM_DATABASE_URL=v.url;process.env.AGUI_LLM_ADMIN_DATABASE_URL=v.url;
-const runtime=await openControl(v.policy,v.llm);
+const runtime=await openControl(v.policy,v.llm,true,false);
 try{console.log(JSON.stringify({releaseId:(await runtime.releases.active()).release_id}));}
 finally{await runtime.releases.close();await runtime.adminStore.close();}`;
   const initialize=()=>new Promise<any>((done,reject)=>{
@@ -117,7 +117,7 @@ except ValueError:
 else:
     raise AssertionError('forged binding accepted')
 `],{cwd:"../..",encoding:"utf8",env:{...process.env,AGUI_LLM_DATABASE_URL:hostUrl.href},
-      input:JSON.stringify({envelope,expectedHash:pinned.release_fingerprint,policy:{approved:policy.approved,taskFingerprint:pinned.task_fingerprint}})});
+      input:JSON.stringify({envelope,expectedHash:pinned.release_fingerprint,policy:{approved:policy.approved,taskFingerprint:candidate(llm,policy).codeTaskFingerprint}})});
     expect(host.stderr).toBe("");expect(host.status).toBe(0);expect(host.stdout.trim()).toBe("verified-and-denied-forgery");
     const client = await store.pool.connect();
     try {
@@ -139,7 +139,7 @@ test("two replicas CAS publication, durable run/job pins survive retry/restart a
   const upload = { title: "source", mime: "text/plain", content: "Alice wrote a report.", idempotencyKey: "job-A" };
   const id = await queue.enqueue(ns, upload);
   await expect(store.pool.query(`UPDATE hermes_agui_runtime.graph_jobs SET state='running',token=$1,
-    lease=clock_timestamp()+interval '30 seconds',attempt=attempt+1 WHERE id=$2`,[randomUUID(),id])).rejects.toThrow(/compatible reader/);
+    lease=clock_timestamp()+interval '30 seconds',attempt=attempt+1 WHERE id=$2`,[randomUUID(),id])).rejects.toThrow(/(?:compatible|current) reader/);
   const job = await queue.claim(ns, undefined, undefined, id);
   await expect(store.pool.query("UPDATE hermes_agui_runtime.graph_jobs SET state='completed',token=NULL,lease=NULL WHERE id=$1",[id])).rejects.toThrow(/verified release publication/);
   expect((await queue.releaseForJob(job!))!.release_id).toBe(old.release_id);
@@ -182,7 +182,7 @@ test("real API requires deployment-admin, rejects cross scope/CSRF/secrets and r
   expect((await handle(request("tasks?scope=foreign"))).status).toBe(422);
   expect((await handle(request("validate", "POST", {}, "deployment-admin", "https://evil.example"))).status).toBe(403);
   const draft = await store.draft();
-  expect((await handle(request("draft", "PATCH", { expectedRevision: draft.revision - 1, config: llm }))).status).toBe(409);
+  expect((await handle(request("draft", "PATCH", { expectedRevision: draft.revision + 1, config: llm }))).status).toBe(409);
   expect((await handle(request("providers/test", "POST", { url: "http://169.254.169.254", key: "secret" }))).status).toBe(422);
   const tasks = await handle(request("tasks")); expect(tasks.status).toBe(200);
   const body = await tasks.text(); expect(body).not.toContain("synthetic-token");
@@ -197,7 +197,7 @@ test("real API requires deployment-admin, rejects cross scope/CSRF/secrets and r
   const id=await queue.enqueue(ns,{title:"Fail closed",mime:"text/plain",content:"No candidate may publish.",idempotencyKey:"incompatible-job"});
   let calls=0;
   await new WikiCompiler(queue,{json:async()=>{calls++;throw new Error("must not infer");}},120000,"v2").processJob(ns,id);
-  expect(calls).toBe(0);expect((await queue.status(ns,id)).state).toBe("pending");
+  expect(calls).toBe(0);expect((await queue.status(ns,id)).state).toBe("failed");
   expect((await store.pool.query("SELECT count(*)::int AS n FROM hermes_agui_runtime.graph_pages")).rows[0].n).toBe(0);
   await store.pool.query("UPDATE hermes_agui_runtime.llm_active_release SET release_id='release-001'");
   const unavailable=new ControlStore("postgresql://unavailable@127.0.0.1:9/unavailable",policy);
@@ -258,7 +258,7 @@ finally{await store.close();}`;
   expect((await replica.draft()).generation).toBe(v.generation+1);
 });
 
-test("pre-control-plane PostgreSQL static workers have no new table dependency",async()=>{
+test("pre-Inspector PostgreSQL workers refuse startup until migration 020",async()=>{
   const legacyDb=`llm_legacy_${randomUUID().replaceAll("-","")}`;
   await admin.query(`CREATE DATABASE ${legacyDb} ENCODING 'UTF8' TEMPLATE template0`);
   const legacyUrl=new URL(url);legacyUrl.pathname=`/${legacyDb}`;
@@ -268,10 +268,8 @@ test("pre-control-plane PostgreSQL static workers have no new table dependency",
     const migrations=new URL("../../server/storage/migrations/",import.meta.url);
     for(const name of (await readdir(migrations)).filter(name=>name.endsWith(".sql")).sort().slice(0,10))
       await legacy.pool.query(await readFile(new URL(name,migrations),"utf8"));
-    const queue=new PostgresDocumentIngestor(legacy);await queue.ready();
-    const id=await queue.enqueue(ns,{title:"legacy",mime:"text/plain",content:meeting,idempotencyKey:"legacy"});
-    await new WikiCompiler(queue,fixtureModel(),120000,"v2").processJob(ns,id);
-    expect((await queue.status(ns,id)).state).toBe("completed");
+    const queue=new PostgresDocumentIngestor(legacy);
+    await expect(queue.ready()).rejects.toThrow(/graph_ingest_stage_artifacts/);
     expect((await legacy.pool.query("SELECT to_regclass('hermes_agui_runtime.llm_releases') AS relation")).rows[0].relation).toBeNull();
   }finally{
     await legacy.close();await rm(root,{recursive:true});await admin.query(`DROP DATABASE ${legacyDb} WITH (FORCE)`);
@@ -448,15 +446,12 @@ test("fresh initialization rolls back completely after audit failure and retries
   }finally{await fresh.close();await admin.query(`DROP DATABASE ${name} WITH (FORCE)`);}
 });
 
-test("managed activation preserves the unpinned pending-job drain gate",async()=>{
+test("database embedding fence rejects unpinned jobs after managed activation",async()=>{
   const legacy=new PostgresDocumentIngestor(wiki);
   const own={...ns,botId:"unpinned-gate"};
-  const id=await legacy.enqueue(own,{title:"legacy",mime:"text/plain",content:"legacy pending",idempotencyKey:"drain-before-managed"});
-  const {bindManagedQueue}=await import("../../server/llm/control-bootstrap");
-  const application={evolution:{queue:legacy}} as Parameters<typeof bindManagedQueue>[0];
-  await expect(bindManagedQueue(application,store)).rejects.toThrow("Drain unpinned jobs");
-  expect((await store.pool.query("SELECT llm_release_id FROM hermes_agui_runtime.graph_jobs WHERE id=$1",[id])).rows[0].llm_release_id).toBeNull();
-  await legacy.cancel(own,id);
+  await expect(legacy.enqueue(own,{title:"legacy",mime:"text/plain",content:"legacy pending",idempotencyKey:"drain-before-managed"}))
+    .rejects.toThrow("Incompatible Graph job embedding identity");
+  expect((await store.pool.query("SELECT count(*)::int AS n FROM hermes_agui_runtime.graph_jobs WHERE llm_release_id IS NULL AND state IN ('pending','running')")).rows[0].n).toBe(0);
 });
 
 test("image-only startup reads existing active/draft without changing control records", async () => {

@@ -17,6 +17,7 @@ source_uri="gs://$BUILD_SOURCE_BUCKET/build-source/$commit-$source_hash.tgz"
 CLOUDSDK_STORAGE_UPLOAD_CHUNK_SIZE=262144 CLOUDSDK_STORAGE_RESUMABLE_THRESHOLD=262144 gcloud storage cp - "$source_uri" \
   --project="$GCP_PROJECT" < "$archive"
 gcloud builds submit "$source_uri" --project="$GCP_PROJECT" --region="$GCP_REGION" \
+  --gcs-source-staging-dir="gs://$BUILD_SOURCE_BUCKET/build-source" \
   --config="$source_dir/deploy/gcp/cloudbuild.llm-images.yaml" \
   --substitutions="_IMAGE_PREFIX=$IMAGE_PREFIX,_IMAGE_TAG=$commit,_SOURCE_COMMIT=$commit,_SOURCE_SHA256=$source_hash"
 for image in hermes-host hermes-runtime; do

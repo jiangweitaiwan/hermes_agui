@@ -204,7 +204,33 @@ def test_bidirectional_native_delegation_and_capacity(tmp_path, native_config):
                 json=payload(threadId='capacity', messages=[{'id': 'u1', 'role': 'user', 'content': 'delegate reviewer'}]), timeout=60)
             assert 'Parent received: busy' in ''.join(e.get('delta', '') for e in events(response))
 
-def test_durable_host_delegates_and_redelivers_graph_completion(tmp_path, native_config):
+@pytest.fixture
+def delegation_database(monkeypatch):
+    """An outbox dispatcher claims globally, so its objects need a private database."""
+    from uuid import uuid4
+    import subprocess
+    import sys
+    socket_dir = os.environ.get("HERMES_AGUI_TEST_DB_SOCKET")
+    if not socket_dir:
+        pytest.skip("Requires disposable local PostgreSQL")
+    assert socket_dir.startswith(("/tmp/", "/var/run/")) and Path(socket_dir).is_dir()
+    psycopg = pytest.importorskip("psycopg")
+    admin_url = "postgresql://hermes@localhost/postgres?" + urlencode({"host": socket_dir})
+    name = "delegation_" + uuid4().hex
+    with psycopg.connect(admin_url, autocommit=True) as admin:
+        admin.execute(f"CREATE DATABASE {name} TEMPLATE template0 ENCODING 'UTF8'")
+        target = "postgresql://hermes@localhost/" + name + "?" + urlencode({"host": socket_dir})
+        try:
+            env = {**os.environ, "AGUI_HOST_DATABASE_URL": target, "AGUI_RUNTIME_DATABASE_URL": target}
+            subprocess.run([sys.executable, "-m", "hermes_agui.storage.migrate"], env=env, check=True)
+            subprocess.run(["node", "--import", "tsx", "server/storage/migrate-cli.ts"],
+                           cwd=Path(__file__).resolve().parents[2] / "examples/copilotkit", env=env, check=True)
+            yield target
+        finally:
+            admin.execute(f"DROP DATABASE {name} WITH (FORCE)")
+
+
+def test_durable_host_delegates_and_redelivers_graph_completion(tmp_path, native_config, delegation_database):
     from dataclasses import replace
     from uuid import uuid4
 
@@ -218,7 +244,7 @@ def test_durable_host_delegates_and_redelivers_graph_completion(tmp_path, native
     if not socket_dir:
         pytest.skip("Requires disposable PostgreSQL Unix socket with Host and Runtime migrations")
     assert Path(socket_dir).is_absolute() and Path(socket_dir).is_dir()
-    database_url = "postgresql://hermes@localhost/postgres?" + urlencode({"host": socket_dir})
+    database_url = delegation_database
     connection_pool = pytest.importorskip("psycopg_pool").ConnectionPool
     project = str(uuid4())
     pool = connection_pool(database_url, min_size=1, max_size=4, open=False)
