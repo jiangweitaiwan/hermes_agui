@@ -2,7 +2,7 @@ import { PostgresWikiStore } from "../server/graph/postgres-wiki-store";
 import { PostgresDocumentIngestor } from "../server/graph/postgres-ingest-queue";
 import { FilesystemGraphObjects } from "../server/graph/objects";
 import { bindTaskDispatch } from "../server/graph/task-dispatch";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,15 +14,17 @@ import type { Namespace } from "../server/graph/types";
 const cleanup: (()=>Promise<void>)[]=[];
 afterEach(async()=>{for(const fn of cleanup.splice(0).reverse()) await fn();});
 const ns:Namespace={principal:"owner",projectId:"project",botId:"a",visibility:"bot_private"};
+// Persistent disposable PG must not reuse a previous test/run's source namespace.
+beforeEach(()=>{ns.principal=randomUUID();});
 const database=process.env.HERMES_AGUI_TEST_RUNTIME_DATABASE_URL;
 async function fixture(postgres=false) {
   const root=mkdtempSync(join(tmpdir(),"document-api-"));
   const store=postgres ? new PostgresWikiStore(database!,new FilesystemGraphObjects(join(root,"objects"))) : new WikiStore(join(root,"wiki"));
   const provider=new WikiGraphProvider(store);
-  const app=createApplication(Object.fromEntries(["a","b"].map(id=>[id,{agentUrl:"http://localhost/agent",token:"secret",memory:{key:"key",principal:"owner",projectId:"project"}}])),{
+  const app=createApplication(Object.fromEntries(["a","b"].map(id=>[id,{agentUrl:"http://localhost/agent",token:"secret",memory:{key:"key",principal:ns.principal,projectId:"project"}}])),{
     graph:{provider,authorize:()=>true},evolutionTimer:false,...(postgres?{graphCompletionToken:"fixture-completion-secret-0123456789"}:{}),
     evolution:{provider,compiler:{async json(){throw new Error("Not used");}}},
-    management:{...(postgres?{postgres:{url:database!,credentialSeed:"93".repeat(32)}}:{}),registryPath:join(root,"bots.sqlite"),hostUrl:"http://localhost",hostToken:"secret",users:[{ownerId:"owner",principal:"owner",projectId:"project",token:"token"}],templates:[]},
+    management:{...(postgres?{postgres:{url:database!,credentialSeed:"93".repeat(32)}}:{}),registryPath:join(root,"bots.sqlite"),hostUrl:"http://localhost",hostToken:"secret",users:[{ownerId:ns.principal,principal:ns.principal,projectId:"project",token:"token"}],templates:[]},
   });
   await app.ready;
   cleanup.push(async()=>{await app.close();await store.close();rmSync(root,{recursive:true,force:true});});

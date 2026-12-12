@@ -14,7 +14,7 @@ source_hash=$(python3 scripts/ci/source_identity.py create "$source_dir")
 tar -czf "$archive" -C "$source_dir" .
 source_uri="gs://$BUILD_SOURCE_BUCKET/build-source/$commit-$source_hash.tgz"
 # Small resumable chunks work through the managed outbound proxy.
-CLOUDSDK_STORAGE_UPLOAD_CHUNK_SIZE=4194304 gcloud storage cp "$archive" "$source_uri" \
+CLOUDSDK_STORAGE_UPLOAD_CHUNK_SIZE=262144 CLOUDSDK_STORAGE_RESUMABLE_THRESHOLD=262144 gcloud storage cp "$archive" "$source_uri" \
   --project="$GCP_PROJECT"
 gcloud builds submit "$source_uri" --project="$GCP_PROJECT" --region="$GCP_REGION" \
   --config="$source_dir/deploy/gcp/cloudbuild.llm-images.yaml" \
