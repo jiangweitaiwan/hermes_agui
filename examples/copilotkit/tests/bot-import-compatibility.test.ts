@@ -46,6 +46,7 @@ test.skipIf(!databaseUrl)("legacy Runtime import retains stable metadata, omits 
       expect(JSON.stringify((await pool.query("SELECT spec FROM hermes_agui_runtime.bot_operations")).rows)).not.toMatch(/memoryKey|"token"/);
     } finally { await durable.close(); }
   } finally {
-    await pool.end(); await admin.query(`DROP DATABASE ${name} WITH (FORCE)`); await admin.end(); await rm(root, { recursive: true, force: true });
+    // Pools are closed first; a forced drop can race their final TCP close and emit 57P01.
+    await pool.end(); await admin.query(`DROP DATABASE ${name}`); await admin.end(); await rm(root, { recursive: true, force: true });
   }
 }, 60000);
