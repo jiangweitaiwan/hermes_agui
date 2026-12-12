@@ -61,7 +61,7 @@ test("lease fencing, CAS rollback and invalid JSON never half-publish",async()=>
   expect(()=>f.queue.publish(ns,takeover,{...pub,pages:pub.pages.map(p=>({...p,expectedRevision:"bad"}))},()=>{})).toThrow("Revision conflict");
   expect(await f.queue.graphSubjects(ns)).toEqual([]);f.queue.publish(ns,takeover,pub,()=>{});expect(f.queue.status(ns,id).state).toBe("completed");
   const bad=f.add(meeting,"bad");await new WikiCompiler(f.queue,{async json(){return {arbitrary:true};}},120000,"v2").processJob(ns,bad);
-  expect(f.queue.status(ns,bad).state).toBe("pending");expect(f.store.db.prepare("SELECT count(*) AS n FROM graph_fact_edges").get()?.n).toBe(0);
+  expect(f.queue.status(ns,bad).state).toBe("failed");expect(f.store.db.prepare("SELECT count(*) AS n FROM graph_fact_edges").get()?.n).toBe(0);
  }finally{f.close();}
 });
 test("revoke source invalidates evidence immediately, retains history, rebuilds other profile evidence",async()=>{
@@ -103,7 +103,7 @@ test("cancellation, revoke during parse and invented quote cannot publish",async
   expect(f.queue.status(ns,cancelled).state).toBe("cancelled");expect(await f.queue.graphSubjects(ns)).toEqual([]);
   const invalid=f.add(profile,"invalid");
   await new WikiCompiler(f.queue,{async json(stage,data,signal){const value:any=await base.json(stage,data,signal);if(stage==="v2-parser")value.subjects[0].quote="fabricated";return value;}},120000,"v2").processJob(ns,invalid);
-  expect(f.queue.status(ns,invalid).state).toBe("pending");expect(await f.queue.graphSubjects(ns)).toEqual([]);
+  expect(f.queue.status(ns,invalid).state).toBe("failed");expect(await f.queue.graphSubjects(ns)).toEqual([]);
  }finally{f.close();}
 });
 test("stable identity survives fresh store and homonymous alias remains unresolved",async()=>{

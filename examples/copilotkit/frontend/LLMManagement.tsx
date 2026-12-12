@@ -1,9 +1,10 @@
+import { MAX_OUTPUT_TOKENS } from "../server/llm/generation-limits";
 import { PipelineBudgets } from "./PipelineBudgets";
 import { LLMPrompts } from "./LLMPrompts";
 import { LLMEmbedding } from "./LLMEmbedding";
 import { useCallback, useEffect, useState } from "react";
 
-interface Model { alias: string; provider: string; model: string; timeoutMs: number; retries: number; maxTokens: number; fallback: string[]; dimension?: number; version?: string }
+interface Model { alias: string; provider: string; model: string; timeoutMs: number; retries: number; maxTokens: number; reasoning?: {effort?: "none"|"minimal"|"low"|"medium"|"high";maxTokens?:number}; fallback: string[]; dimension?: number; version?: string }
 interface Registry { version: number; providers: unknown[]; models: Model[] }
 interface Draft { config: Registry; revision: number; generation: number; release_id: string }
 interface Provider { baseUrl?:string;modelInputMode?:"manual"|"select";supportedRoles?:string[];id: string; driver: string; models: string[]; modelsByRole:Record<string,string[]>;credentialAvailable: boolean | null }
@@ -85,8 +86,11 @@ export function LLMManagement() {
             </> : <label>Model<select disabled={name === "Embedding" && !active?.embedding?.editable} value={model.model} onChange={e => change(model.alias, { model: e.target.value })}>
               {(providers.find(p => p.id === model.provider)?.modelsByRole[model.alias] ?? []).map(m => <option key={m}>{m}</option>)}
             </select></label>}
-            {(["timeoutMs", "retries", "maxTokens"] as const).map(key => <label key={key}>{key}<input type="number" value={model[key]}
+            {(["timeoutMs", "retries", "maxTokens"] as const).map(key => <label key={key}>{key==="maxTokens"?"Max Output Tokens":key}<input type="number" min={key==="retries"?0:1} max={key==="maxTokens"?MAX_OUTPUT_TOKENS:undefined} value={model[key]}
               onChange={e => change(model.alias, { [key]: Number(e.target.value) })} /></label>)}
+            {name==="Tasks" && <><label>Reasoning Configuration<select value={model.reasoning?.effort??(model.reasoning?"custom":"default")} onChange={e=>change(model.alias,{reasoning:e.target.value==="default"?undefined:e.target.value==="custom"?{maxTokens:Math.min(4096,model.maxTokens-1)}:{effort:e.target.value as "low"}})}>
+              <option value="default">Provider Default</option><option value="none">Disabled if supported</option>{["minimal","low","medium","high"].map(e=><option key={e}>{e}</option>)}<option value="custom">Custom Token Budget</option>
+            </select></label>{model.reasoning?.maxTokens!==undefined&&<label>Reasoning Tokens<input type="number" min={0} max={model.maxTokens-1} value={model.reasoning.maxTokens} onChange={e=>change(model.alias,{reasoning:{maxTokens:Number(e.target.value)}})}/></label>}</>}
             <label>Fallback（逗號分隔 alias）<input value={model.fallback.join(",")} disabled={name === "Agent" || name === "Embedding"}
               onChange={e => change(model.alias, { fallback: e.target.value.split(",").map(s => s.trim()).filter(Boolean) })} /></label>
             {name === "Embedding" && <p>Dimensions（唯讀） {model.dimension} · version {model.version} · Graph Memory: {active?.embedding?.editable?"Editable":`Locked — ${active?.embedding?.reason??"安全狀態未知"}`}</p>}

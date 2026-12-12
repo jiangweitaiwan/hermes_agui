@@ -16,7 +16,7 @@ test("a valid quote does not authorize an invented subject reference",async()=>{
       v.edges[0].fromRef="foreign";
     }return v;}};
     await new WikiCompiler(queue,llm,120000,"v2").processJob(ns,id);
-    expect(queue.status(ns,id).state).toBe("pending");
+    expect(queue.status(ns,id).state).toBe("failed");
     expect(await queue.graphSubjects(ns)).toEqual([]);
     expect(queue.source(queue.status(ns,id)).content).toBe(meeting);
   }finally{store.close();rmSync(root,{recursive:true,force:true});}

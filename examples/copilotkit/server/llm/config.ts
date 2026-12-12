@@ -1,3 +1,6 @@
+import { OPENROUTER_URL } from "./provider-endpoints";
+import { MAX_OUTPUT_TOKENS } from "./generation";
+import { ReasoningConfig, reasoningParameters } from "./reasoning";
 import { promptContext } from "./prompts/context";
 import { baselinePromptFor as promptFor, baselineSystemPrompt as systemPrompt } from "./prompts/registry";
 import { z } from "zod";
@@ -10,11 +13,12 @@ const Provider=z.discriminatedUnion("driver",[
   z.object({id:name,driver:z.literal("vertex"),project:z.string().regex(/^[a-z][a-z0-9-]{4,62}$/),location:z.string().regex(/^(global|[a-z]+-[a-z]+[0-9])$/),auth:z.literal("adc"),capabilities:z.array(capability).min(1)}).strict(),
 ]);
 const Model=z.object({alias:name,provider:name,model:z.string().min(1).max(200),timeoutMs:z.number().int().min(1).max(120000),
-  retries:z.number().int().min(0).max(2),maxTokens:z.number().int().min(1).max(8192),fallback:z.array(name).max(3),
+  retries:z.number().int().min(0).max(2),maxTokens:z.number().int().min(1).max(MAX_OUTPUT_TOKENS),fallback:z.array(name).max(3),
+  reasoning:ReasoningConfig.optional(),
   dimension:z.number().int().min(1).max(4096).optional(),version:z.string().min(1).max(100).optional(),
 }).strict();
 export const RegistryConfig=z.object({version:z.literal(1),providers:z.array(Provider).min(1),models:z.array(Model).min(1)}).strict();
-export const OPENROUTER_URL="https://openrouter.ai/api/v1";
+export { OPENROUTER_URL } from "./provider-endpoints";
 export function isOpenRouter(provider:ProviderConfig):boolean {
   return provider.id==="openrouter" && provider.driver==="openai-compatible" && provider.baseUrl===OPENROUTER_URL;
 }
@@ -73,6 +77,7 @@ function validateVertex(
 function validateModel(registry:ModelRegistry,model:ModelConfig,roles:Set<string>){
   if(!roles.has(model.alias))throw new Error("Unknown model role");
   const provider=registry.provider(model.provider),embedding=model.alias==="graph_embedding";
+  reasoningParameters(model,provider);
   const capability=embedding?"embedding":model.alias==="agent_primary"?"chat":"structured_output";
   if(!provider.capabilities.includes(capability))throw new Error("Incompatible model capability");
   if(embedding && (!model.dimension||!model.version))throw new Error("Embedding dimension/version required");

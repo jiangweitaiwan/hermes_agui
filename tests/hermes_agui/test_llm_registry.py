@@ -98,3 +98,37 @@ def test_vertex_native_endpoint_receives_publisher_model(model):
     assert settings["model"] == "google/gemini-2.5-flash"
     with registry_scope(raw):
         assert get_provider_request_timeout("vertex", settings["model"]) == 3
+
+
+@pytest.mark.parametrize("tokens", [32768, 65536])
+def test_graph_output_token_budget(tokens):
+    raw = compatible_registry("https://openrouter.ai/api/v1")
+    raw["providers"][0]["id"] = "openrouter"
+    raw["models"][0].update(alias="graph_parser", provider="openrouter", maxTokens=tokens,
+                             reasoning={"effort": "low"})
+    parsed = parse_registry(raw)
+    assert parsed.models[0].maxTokens == tokens
+    assert parsed.models[0].reasoning.effort == "low"
+    raw["models"][0]["reasoning"] = {"maxTokens": tokens}
+    with pytest.raises(ValueError, match="Invalid LLM registry configuration"):
+        parse_registry(raw)
+
+
+def test_unsupported_reasoning_and_mutually_exclusive_fields():
+    raw = compatible_registry("http://localhost/v1")
+    raw["models"][0]["reasoning"] = {"effort": "low"}
+    with pytest.raises(ValueError):
+        parse_registry(raw)
+    raw["models"][0].update(alias="graph_parser", reasoning={"effort": "low", "maxTokens": 100})
+    with pytest.raises(ValueError):
+        parse_registry(raw)
+
+
+
+def test_vertex_pro_cannot_disable_thinking_with_zero_custom_budget():
+    raw = compatible_registry("http://localhost/v1")
+    raw["providers"] = [{"id": "test", "driver": "vertex", "project": "hermes-test",
+                         "location": "us-central1", "auth": "adc", "capabilities": ["structured_output"]}]
+    raw["models"][0].update(alias="graph_parser", model="gemini-2.5-pro", reasoning={"maxTokens": 0})
+    with pytest.raises(ValueError, match="Invalid LLM registry configuration"):
+        parse_registry(raw)

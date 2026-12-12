@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 const token = "local-worker-test-credential-32-characters";
 afterEach(() => vi.useRealTimers());
 function setup(state = "completed") {
-  const evolution = { options: {provider: {edgeVectors: {key:"fixture-model-v2"}}}, controller: new AbortController(), reconcile: vi.fn(),
+  const evolution = { options: {provider: {edgeVectors: {key:"fixture-model-v2"}}}, controller: new AbortController(), embeddingKey:async()=>"fixture-model-v2", reconcile: vi.fn(),
     processJob: vi.fn(async () => ({ state })) };
   const client = {query:vi.fn(async(_sql:string)=>({rows:[{allowed:true,epoch:null}]})),release:vi.fn()};
   const tasks = {consumerPool:{connect:vi.fn(async()=>client)}, settings: { deadlineSeconds: 30 }, reconcile: vi.fn(async () => ({ attempted: 1, failed: 0 })) };

@@ -2,10 +2,10 @@ FROM node:22.18.0-bookworm-slim@sha256:752ea8a2f758c34002a0461bd9f1cee4f9a3c36d4
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY server/ server/
 COPY frontend/ frontend/
 COPY vite.config.ts ./
 RUN npx vite build
-COPY server/ server/
 COPY tsconfig.json ./
 RUN npx tsc --noEmit
 ENV HOME=/tmp/node-home

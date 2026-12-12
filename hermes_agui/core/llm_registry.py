@@ -10,6 +10,9 @@ import re
 from pydantic import BaseModel, ConfigDict, Field
 
 
+MAX_OUTPUT_TOKENS = 65536
+
+
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -31,13 +34,19 @@ class VertexProvider(_Strict):
     capabilities: list[Literal["chat", "structured_output", "embedding"]] = Field(min_length=1)
 
 
+class ReasoningConfig(_Strict):
+    effort: Literal["none", "minimal", "low", "medium", "high"] | None = None
+    maxTokens: int | None = Field(default=None, ge=0, le=MAX_OUTPUT_TOKENS - 1)
+
+
 class ModelRole(_Strict):
     alias: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,99}$")
     provider: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,99}$")
     model: str = Field(min_length=1, max_length=200)
     timeoutMs: int = Field(ge=1, le=120000)
     retries: int = Field(ge=0, le=2)
-    maxTokens: int = Field(ge=1, le=8192)
+    maxTokens: int = Field(ge=1, le=MAX_OUTPUT_TOKENS)
+    reasoning: ReasoningConfig | None = None
     fallback: list[str] = Field(max_length=3)
     dimension: int | None = Field(default=None, ge=1, le=4096)
     version: str | None = Field(default=None, min_length=1, max_length=100)
@@ -74,11 +83,29 @@ def _validate_vertex_model(model, provider, embedding):
         raise ValueError("Invalid Vertex Gemini model identifier")
 
 
+def _validate_reasoning(model, provider, embedding):
+    if model.reasoning is None:
+        return
+    reasoning = model.reasoning
+    if (reasoning.effort is None) == (reasoning.maxTokens is None):
+        raise ValueError("Choose reasoning effort or budget")
+    if model.alias == "agent_primary":
+        raise ValueError("Native agent reasoning configuration is unsupported")
+    if embedding or (reasoning.maxTokens is not None and reasoning.maxTokens >= model.maxTokens):
+        raise ValueError("Invalid reasoning budget")
+    vertex_thinking = isinstance(provider, VertexProvider) and re.search(r"gemini-2\.5-(flash|pro)", model.model)
+    if not is_openrouter(provider) and not vertex_thinking:
+        raise ValueError("Unsupported reasoning configuration")
+    if vertex_thinking and (reasoning.effort not in {None, "none"} or ("pro" in model.model and (reasoning.effort == "none" or reasoning.maxTokens == 0))):
+        raise ValueError("Vertex requires a supported thinking budget")
+
+
 def _validate_model(model, providers, models, roles):
     if model.alias not in roles:
         raise ValueError("Unknown model role")
     provider = providers[model.provider]
     embedding = model.alias == "graph_embedding"
+    _validate_reasoning(model, provider, embedding)
     capability = "embedding" if embedding else "chat" if model.alias == "agent_primary" else "structured_output"
     if capability not in provider.capabilities or (embedding and (not model.dimension or not model.version)):
         raise ValueError("Incompatible role")
@@ -98,6 +125,8 @@ def parse_registry(raw):
         if type(raw.get("version")) is not int:
             raise ValueError("Invalid registry version")
         for model in raw.get("models", []):
+            if "reasoning" in model and (model["reasoning"] is None or any(value is None for value in model["reasoning"].values())):
+                raise ValueError("Invalid reasoning configuration")
             if model.get("dimension", 1) is None or model.get("version", "v1") is None:
                 raise ValueError("Invalid registry value")
         registry = RegistrySettings.model_validate(raw)
@@ -166,6 +195,8 @@ def native_settings(raw, role="agent_primary", credentials=None):
         if not key:
             raise ValueError("Registry provider credential is unavailable")
         options.update(provider="custom", api_key=key, base_url=provider.baseUrl)
+    if model.reasoning is not None:
+        raise ValueError("Native agent reasoning configuration is not supported; use Provider Default")
     options["max_tokens"] = model.maxTokens
     options["retries"] = model.retries
     return options

@@ -40,12 +40,12 @@ export class CloudTasksDelivery {
       JOIN hermes_agui_runtime.graph_jobs j ON j.id=d.job
       WHERE d.next_delivery<=clock_timestamp() AND ((j.state='pending' AND j.available<=clock_timestamp()) OR
       (j.state='running' AND j.lease<=clock_timestamp()) OR
-      (j.state='completed' AND EXISTS (SELECT 1 FROM hermes_agui_runtime.graph_edge_evidence e
+      (j.state='completed' AND (j.token IS NULL OR j.lease<=clock_timestamp()) AND (j.embedding_status IN ('pending','failed') OR EXISTS (SELECT 1 FROM hermes_agui_runtime.graph_edge_evidence e
         JOIN hermes_agui_runtime.graph_sources s ON s.ns=e.ns AND s.id=e.source_id AND s.version=e.source_version
         WHERE e.ns=j.ns AND e.source_id=j.source AND e.source_version=j.version AND NOT s.deleted AND
         (NOT EXISTS (SELECT 1 FROM hermes_agui_runtime.graph_fact_tokens t WHERE t.ns=e.ns AND t.edge_id=e.edge_id)
          OR ($1::text IS NOT NULL AND NOT EXISTS (SELECT 1 FROM hermes_agui_runtime.graph_edge_embeddings v
-           WHERE v.ns=e.ns AND v.edge_id=e.edge_id AND v.model=$1)))))) ORDER BY d.next_delivery LIMIT 100`,[edgeModel ?? null]);
+           WHERE v.ns=e.ns AND v.edge_id=e.edge_id AND v.model=$1))))))) ORDER BY d.next_delivery LIMIT 100`,[edgeModel ?? null]);
     let failed = 0;
     for (const { job } of rows) { try { await this.enqueue(job); } catch { failed++; } }
     return { attempted: rows.length, failed };

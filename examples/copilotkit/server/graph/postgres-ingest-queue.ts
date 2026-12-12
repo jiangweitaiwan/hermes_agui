@@ -1,3 +1,5 @@
+import { publicationArtifact } from "./publication-artifact";
+import { PostgresStageArtifactStore } from "./postgres-stage-artifact-store";
 import { readSubjects, readAttributes, postgresGraphConnection, writeGraph } from "./v2-store";
 import type { GraphPublication } from "./v2-types";
 import { randomUUID } from "node:crypto";
@@ -15,7 +17,7 @@ import { executionRelease } from "../llm/execution-release";
 import { databaseTarget } from "../llm/database-target";
 
 const schema = "hermes_agui_runtime";
-const jobColumns = `id,ns,source,version,state,attempt,token,error,
+const jobColumns = `id,ns,source,version,state,attempt,token,error,publication,embedding_status,
   COALESCE(extract(epoch FROM lease)*1000,0)::float8 AS lease,
   (extract(epoch FROM available)*1000)::float8 AS available`;
 function leaseDuration(ms: number) {
@@ -26,7 +28,8 @@ function leaseDuration(ms: number) {
 export class PostgresDocumentIngestor implements IngestStore {
   releases?: ControlStore;
   readonly sources: PostgresSourceStore;
-  constructor(readonly store: PostgresWikiStore) { this.sources = new PostgresSourceStore(store); }
+  readonly artifacts: PostgresStageArtifactStore;
+  constructor(readonly store: PostgresWikiStore) { this.sources = new PostgresSourceStore(store); this.artifacts=new PostgresStageArtifactStore(store.pool); }
   useReleases(releases:ControlStore){
     if(databaseTarget(this.store.pool.options.connectionString!)!==releases.target)throw new Error("Graph ledger/control database destinations must match");
     this.releases=releases;
@@ -41,6 +44,7 @@ export class PostgresDocumentIngestor implements IngestStore {
   }
   async ready() {
     await this.sources.ready();
+    await this.store.pool.query(`SELECT a.id,a.raw_output,j.publication,j.embedding_status FROM ${schema}.graph_ingest_stage_artifacts a JOIN ${schema}.graph_jobs j ON j.id=a.job_id LIMIT 0`);
     await this.store.pool.query(`SELECT s.subject_id,e.edge_id,a.attribute_id FROM ${schema}.graph_subjects s
       JOIN ${schema}.graph_fact_edges e ON e.ns=s.ns JOIN ${schema}.graph_subject_attribute_evidence a ON a.ns=s.ns LIMIT 0`);
     await this.store.pool.query(`SELECT j.id,k.key,h.hash FROM ${schema}.graph_jobs j
@@ -110,6 +114,15 @@ export class PostgresDocumentIngestor implements IngestStore {
     if(rows[0]?.llm_scope!==this.releases.policy.scope || !rows[0]?.llm_release_id)throw new Error("Unpinned managed job; drain legacy jobs before activation");
     return this.releases.resolve(rows[0].llm_release_id);
   }
+  async repinForRegenerate(job:Job){
+    if(!this.releases)return;
+    await this.store.transaction(await this.namespaceForJob(job.id),async client=>{
+      await client.query("SELECT set_config('hermes.ingest_regenerate',$1,true)",[job.id]);
+      const result=await client.query(`UPDATE ${schema}.graph_jobs j SET llm_release_id=a.release_id FROM ${schema}.llm_active_release a
+        WHERE j.id=$1 AND j.ns=$2 AND j.token=$3 AND j.state IN ('failed','needs_review','cancelled') AND j.lease>clock_timestamp() AND j.llm_scope=a.scope AND j.publication IS NULL`,[job.id,job.ns,job.token]);
+      if(!result.rowCount)throw new Error("Lost job lease");
+    });
+  }
   private checkControlDatabase(){
     if(this.releases && databaseTarget(this.store.pool.options.connectionString!)!==this.releases.target)throw new Error("Graph ledger/control database destinations must match");
   }
@@ -136,6 +149,11 @@ export class PostgresDocumentIngestor implements IngestStore {
       [key, jobId, randomUUID(), leaseMs]);
       return rows[0];
     });
+  }
+  async embeddingJob(ns:Namespace):Promise<string|undefined> {
+    const {rows}=await this.store.pool.query(`SELECT id FROM ${schema}.graph_jobs WHERE ns=$1 AND state='completed'
+      AND embedding_status IN ('pending','failed','running') AND (token IS NULL OR lease<=clock_timestamp()) ORDER BY created,id LIMIT 1`,[namespaceKey(ns)]);
+    return rows[0]?.id;
   }
   async heartbeat(job: Job, _now?: number, leaseMs = 30000) {
     leaseDuration(leaseMs);
@@ -176,11 +194,18 @@ export class PostgresDocumentIngestor implements IngestStore {
       if (!Array.isArray(publication)) await writeGraph(postgresGraphConnection(client),job.ns,publication,raw!);
       const source = await client.query<{ bot: string }>(`SELECT bot FROM ${schema}.graph_sources WHERE ns=$1 AND id=$2 AND version=$3`, [job.ns, job.source, job.version]);
       await this.store.authorizePublication?.(client, ns, source.rows.map(row => row.bot));
-      const result = await client.query(`UPDATE ${schema}.graph_jobs j SET state='completed',token=NULL,lease=NULL,error=NULL
+      const result = await client.query(`UPDATE ${schema}.graph_jobs j SET state='completed',token=NULL,lease=NULL,error=NULL,publication=jsonb_build_object('jobId',id,'sourceVersion',version,'status','published','publishedAt',clock_timestamp())
         WHERE ns=$1 AND id=$2 AND token=$3 AND state='running' AND lease>clock_timestamp()
-        AND EXISTS (SELECT 1 FROM ${schema}.graph_sources s WHERE s.ns=j.ns AND s.id=j.source AND s.version=j.version AND NOT s.deleted)`,
+        AND EXISTS (SELECT 1 FROM ${schema}.graph_sources s WHERE s.ns=j.ns AND s.id=j.source AND s.version=j.version AND NOT s.deleted)
+        AND NOT EXISTS(SELECT 1 FROM ${schema}.graph_sources s WHERE s.ns=j.ns AND s.id=j.source AND s.version>j.version)`,
       [job.ns, job.id, job.token]);
       if (!result.rowCount) throw new Error("Lost job lease or revoked source");
+      const prior=await client.query(`SELECT data FROM ${schema}.graph_ingest_stage_artifacts WHERE job_id=$1 AND stage='publication' ORDER BY attempt DESC LIMIT 1`,[job.id]);
+      const record=publicationArtifact(job,raw?.hash??"",publication,prior.rows[0]?.data.status==="running"?prior.rows[0].data:undefined);
+      if(prior.rows[0]?.data.status!=="running")record.attempt=Number(prior.rows[0]?.data.attempt??0)+1;
+      await client.query(`INSERT INTO ${schema}.graph_ingest_stage_artifacts(id,job_id,stage,attempt,status,identity,data) VALUES($1,$2,'publication',$3,'accepted',$4,$5)
+        ON CONFLICT(id) DO UPDATE SET status='accepted',data=excluded.data`,[record.id,job.id,record.attempt,record.identity,JSON.stringify(record)]);
+
     };
     if (inputs.length) await this.store.import(ns, inputs, complete);
     else await this.store.transaction(ns, complete);
@@ -195,9 +220,9 @@ export class PostgresDocumentIngestor implements IngestStore {
     }
   }
   async fail(job: Job, validation?: import("../llm/validation/pipeline").ValidationResult) {
-    await this.store.pool.query(`UPDATE ${schema}.graph_jobs SET state=CASE WHEN attempt>=3 THEN 'failed' ELSE 'pending' END,
+    await this.store.pool.query(`UPDATE ${schema}.graph_jobs SET state=CASE WHEN $5='needs_review' THEN 'needs_review' WHEN $6 AND attempt<3 THEN 'pending' ELSE 'failed' END,
       error=$4,token=NULL,lease=NULL,available=clock_timestamp()+power(2,attempt)*interval '1 second'
-      WHERE ns=$1 AND id=$2 AND token=$3 AND state='running' AND lease>clock_timestamp()`, [job.ns, job.id, job.token, validation ? JSON.stringify(validation) : "compile_failed"]);
+      WHERE ns=$1 AND id=$2 AND token=$3 AND state='running' AND lease>clock_timestamp()`, [job.ns, job.id, job.token, validation ? JSON.stringify(validation) : "compile_failed",validation?.verdict ?? "rejected",!validation||validation.retryable===true]);
   }
   async cancelClaim(job: Job) {
     await this.store.pool.query(`UPDATE ${schema}.graph_jobs SET state='cancelled',token=NULL,lease=NULL
@@ -207,7 +232,7 @@ export class PostgresDocumentIngestor implements IngestStore {
     await this.status(ns, id);
     await this.store.transaction(ns, async client => {
       await client.query(`UPDATE ${schema}.graph_jobs SET state='cancelled',token=NULL,lease=NULL
-        WHERE ns=$1 AND id=$2 AND state IN ('pending','running','failed')`, [namespaceKey(ns), id]);
+        WHERE ns=$1 AND id=$2 AND state IN ('pending','running','failed','needs_review')`, [namespaceKey(ns), id]);
     });
   }
   async retry(ns: Namespace, id: string, documentOnly = false) {

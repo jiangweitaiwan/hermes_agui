@@ -1,5 +1,10 @@
+import { publishWithArtifact } from "./publication-artifact";
+import { MAX_OUTPUT_TOKENS, decodeGeneration, reserveGeneration,knownToken } from "../llm/generation";
+import { withStageArtifacts, ingestStage } from "./stage-runtime";
+import { taskFingerprint,ModelRegistry } from "../llm/config";
+import { executionRelease } from "../llm/execution-release";
 import { CompilerTimeout } from "./budgets";
-import { bounded } from "../llm/providers/http";
+import { bounded,responseJSON } from "../llm/providers/http";
 import { callCompiler } from "../llm/validation/compiler";
 import { withGraphRelease } from "../llm/execution-release";
 import { validatePersistence } from "../llm/validation/persistence";
@@ -28,9 +33,11 @@ export class OpenAICompilerLLM implements CompilerLLM {
     if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error("Invalid compiler URL");
     if (!options.model || !options.keyEnv || !process.env[options.keyEnv]) throw new Error("Compiler model/key required");
     validateBudget(options.timeoutMs ?? 30000, 120000);
-    validateBudget(options.maxTokens ?? 4096, 8192);
+    validateBudget(options.maxTokens ?? 4096, MAX_OUTPUT_TOKENS);
   }
   async json(stage: string, data: unknown, signal: AbortSignal) {
+    await reserveGeneration();
+    const started=Date.now();
     this.metrics.calls++;
     const response = await this.transport(`${this.options.baseUrl.replace(/\/$/, "")}/chat/completions`, {
       method: "POST", signal: AbortSignal.any([signal, AbortSignal.timeout(this.options.timeoutMs ?? 30000)]),
@@ -39,25 +46,12 @@ export class OpenAICompilerLLM implements CompilerLLM {
         response_format: { type: "json_object" }, messages: [{ role: "system", content: systemPrompt(stage) },
           { role: "user", content: JSON.stringify(data) }] }),
     });
-    if (!response.ok) throw new Error("Compiler request failed");
-    const reader = response.body?.getReader();
-    if (!reader) throw new Error("Missing compiler response");
-    const chunks: Uint8Array[] = []; let size = 0;
-    try {
-      while (true) {
-        const part = await reader.read();
-        if (part.done) break;
-        size += part.value.byteLength;
-        if (size > 131072) throw new Error("Compiler response limit");
-        chunks.push(part.value);
-      }
-    } finally { await reader.cancel(); }
-    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const body = await responseJSON(response);
     for (const [field, metric] of [["prompt_tokens", "promptTokens"], ["completion_tokens", "completionTokens"]] as const) {
       const value = body.usage?.[field];
       if (Number.isSafeInteger(value) && value >= 0) this.metrics[metric] += value;
     }
-    return JSON.parse(body.choices[0].message.content);
+    return decodeGeneration(body.choices?.[0]?.message?.content ?? "",{provider:"legacy-openai-compatible",model:this.options.model,requestedMaxTokens:this.options.maxTokens??4096,durationMs:Date.now()-started,finishReason:body.choices?.[0]?.finish_reason,usage:{inputTokens:knownToken(body.usage?.prompt_tokens),outputTokens:knownToken(body.usage?.completion_tokens),reasoningTokens:knownToken(body.usage?.completion_tokens_details?.reasoning_tokens),totalTokens:knownToken(body.usage?.total_tokens),visibleOutputTokens:Number.isSafeInteger(body.usage?.completion_tokens)&&Number.isSafeInteger(body.usage?.completion_tokens_details?.reasoning_tokens)&&body.usage.completion_tokens>=body.usage.completion_tokens_details.reasoning_tokens?body.usage.completion_tokens-body.usage.completion_tokens_details.reasoning_tokens:undefined}});
   }
 }
 
@@ -84,8 +78,8 @@ export class WikiCompiler {
       try {
         const release=await this.queue.releaseForJob(job);
         if(release)return await withGraphRelease(release,()=>withExecutionContext(job.id,job.attempt,()=>this.compileAttempt(ns,job,signal),job.version));
-      } catch {
-        await this.queue.fail(job);
+      } catch(error) {
+        await this.queue.fail(job,failure("v2-parser",error));
         return job.id;
       }
     }
@@ -110,12 +104,12 @@ export class WikiCompiler {
       combined.throwIfAborted();
       const source = await domainStage(this.graphCompilerVersion==="v2"?"v2-parser":"analysis","PERSISTENCE_CONFLICT",()=>Promise.resolve(this.queue.source(job)),"persistence");
       if (this.graphCompilerVersion === "v2") {
-        const scoped={json:(stage:string,data:unknown,signal:AbortSignal)=>this.call(stage,data,signal)};
-        const publication = await compileV2(this.queue, scoped, ns,source,combined);
-        combined.throwIfAborted();
         await validatePersistence(this.queue,ns,job,source);
+        const scoped={json:(stage:string,data:unknown,signal:AbortSignal)=>this.call(stage,data,signal)};
+        const configHash=compilerConfigHash(this.llm);
+        const publication = await withStageArtifacts(this.queue.artifacts,job,configHash,()=>compileV2(this.queue, scoped, ns,source,combined));
         combined.throwIfAborted();
-        await domainStage("v2-relations","PERSISTENCE_CONFLICT",()=>Promise.resolve(this.queue.publish(ns,job,publication,() => combined.throwIfAborted())),"persistence");
+        await publishWithArtifact(this.queue,ns,job,source,publication,combined);
         if (!publication.subjects.length && !publication.attributes.length && !publication.edges.length && !publication.events.length) {
           console.error(JSON.stringify({event:"graph_ingest",outcome:"completed_no_knowledge",jobId:job.id}));
         }
@@ -142,7 +136,7 @@ export class WikiCompiler {
       observe(execution(validation.stage,started,validation,{phase:"publication",jobId:job.id,attempt:job.attempt,sourceVersion:job.version,outcome:"failed"}));
       // Shutdown leaves the job recoverable; it never converts interruption to permanent cancellation.
       if (signal.aborted && signal.reason !== WORKER_SHUTDOWN) await this.queue.cancelClaim(job);
-      else await this.queue.fail(job,this.graphCompilerVersion==="v2"?validation:undefined);
+      else await this.queue.fail(job,signal.reason===WORKER_SHUTDOWN?{...validation,retryable:true}:this.graphCompilerVersion==="v2"?validation:undefined);
     }
     finally { controller.abort(); clearTimeout(heartbeat); await renewing; }
     return job.id;
@@ -218,4 +212,11 @@ function claimLabel(source: RawSource, claim: z.infer<typeof Claim>): string {
   if (inUser) labels.push(source.evidence.confirmed ? "user-confirmed decision" : "user-stated request");
   if (inAssistant) labels.push("assistant-unverified");
   return labels.length ? labels.join(" / ") : "unverified";
+}
+
+export function compilerConfigHash(llm:CompilerLLM):string {
+  if("registry" in llm){const registry=executionRelease()?new ModelRegistry(executionRelease()!.snapshot.llm):(llm as import("../llm/client").RegistryLLM).registry;return JSON.stringify(Object.fromEntries(Object.entries({parser:"graph_parser",subject_matcher:"graph_matcher",relation_abstractor:"graph_relations"}).map(([stage,role])=>{
+    const model=registry.model(role);return [stage,{model,provider:registry.provider(model.provider),fallback:model.fallback.map(alias=>registry.model(alias))}];
+  })));}
+  return llm instanceof OpenAICompilerLLM?JSON.stringify(llm.options):taskFingerprint();
 }

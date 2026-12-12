@@ -1,3 +1,5 @@
+import { publicationArtifact } from "./publication-artifact";
+import { SqliteStageArtifactStore } from "./sqlite-stage-artifact-store";
 import { eventMembershipBackfill, v2SqliteSchema } from "./v2-sqlite-schema";
 import { readSubjects, readAttributes, sqliteGraphConnection, writeGraphSqlite } from "./v2-store";
 import type { GraphPublication } from "./v2-types";
@@ -22,7 +24,9 @@ export interface RawSource { id: string; ns: string; version: number; hash: stri
 
 /** Only server-resolved namespaces enter this service. No browser/LLM scope is accepted. */
 export class DocumentIngestor implements IngestStore {
+  readonly artifacts: SqliteStageArtifactStore;
   constructor(readonly store: WikiStore) {
+    this.artifacts=new SqliteStageArtifactStore(store);
     store.db.exec(`CREATE TABLE IF NOT EXISTS document_sources (
       id TEXT NOT NULL, ns TEXT NOT NULL, version INTEGER NOT NULL, hash TEXT NOT NULL,
       title TEXT NOT NULL, content TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0,
@@ -126,6 +130,11 @@ export class DocumentIngestor implements IngestStore {
         if (!this.store.sourceValid(namespaceKey(ns), source)) throw new Error("Revoked provenance");
       }
       this.complete(job);
+      const prior=this.store.db.prepare("SELECT data FROM ingest_stage_artifacts WHERE job=? AND stage='publication' ORDER BY attempt DESC LIMIT 1").get(job.id);
+      const last=prior?JSON.parse(String(prior.data)):undefined;
+      const artifact=publicationArtifact(job,this.source(job).hash,publication,last?.status==="running"?last:undefined);
+      if(last?.status!=="running")artifact.attempt=Number(last?.attempt??0)+1;
+      this.store.db.prepare("INSERT INTO ingest_stage_artifacts VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data").run(artifact.id,job.id,artifact.stage,artifact.attempt,JSON.stringify(artifact));
     };
     if (inputs.length) this.store.import(ns, inputs, complete);
     else this.store.transaction(complete);
@@ -158,6 +167,11 @@ export class DocumentIngestor implements IngestStore {
       return this.status(ns, row.id);
     });
   }
+  embeddingJob(ns:Namespace):string|undefined {
+    const row=this.store.db.prepare(`SELECT j.id FROM ingest_jobs j WHERE j.ns=? AND j.state='completed' AND (j.token IS NULL OR j.lease<=?)
+      AND COALESCE((SELECT json_extract(a.data,'$.status') FROM ingest_stage_artifacts a WHERE a.job=j.id AND a.stage='embedding' ORDER BY a.attempt DESC LIMIT 1),'pending')<>'accepted' ORDER BY j.rowid LIMIT 1`).get(namespaceKey(ns),Date.now());
+    return row?String(row.id):undefined;
+  }
   heartbeat(job: Job, now = Date.now(), leaseMs = 30000) {
     const result = this.store.db.prepare("UPDATE ingest_jobs SET lease=? WHERE id=? AND token=? AND state='running' AND lease>?")
       .run(now + leaseMs, job.id, job.token, now);
@@ -178,13 +192,15 @@ export class DocumentIngestor implements IngestStore {
   }
   complete(job: Job) {
     this.source(job);
+    const latest=this.store.db.prepare("SELECT max(version) AS version FROM document_sources WHERE ns=? AND id=?").get(job.ns,job.source);
+    if(Number(latest?.version)!==job.version)throw new Error("Source changed");
     const result = this.store.db.prepare("UPDATE ingest_jobs SET state='completed',token=NULL,error=NULL WHERE id=? AND token=? AND state='running' AND lease>?")
       .run(job.id, job.token, Date.now());
     if (!result.changes) throw new Error("Lost job lease");
   }
   fail(job: Job, validation?: import("../llm/validation/pipeline").ValidationResult) {
     this.store.db.prepare("UPDATE ingest_jobs SET state=?,error=?,token=NULL,available=? WHERE id=? AND token=? AND state='running' AND lease>?")
-      .run(job.attempt >= 3 ? "failed" : "pending", validation ? JSON.stringify(validation) : "compile_failed", Date.now() + 1000 * 2 ** job.attempt, job.id, job.token, Date.now());
+      .run(validation?.verdict === "needs_review" ? "needs_review" : (!validation||validation.retryable) && job.attempt<3 ? "pending" : "failed", validation ? JSON.stringify(validation) : "compile_failed", Date.now() + 1000 * 2 ** job.attempt, job.id, job.token, Date.now());
   }
   cancelClaim(job: Job) {
     this.store.db.prepare(`UPDATE ingest_jobs SET state='cancelled',token=NULL
@@ -193,7 +209,7 @@ export class DocumentIngestor implements IngestStore {
   }
   cancel(ns: Namespace, id: string) {
     this.status(ns, id);
-    this.store.db.prepare("UPDATE ingest_jobs SET state='cancelled',token=NULL WHERE id=? AND state IN ('pending','running','failed')").run(id);
+    this.store.db.prepare("UPDATE ingest_jobs SET state='cancelled',token=NULL WHERE id=? AND state IN ('pending','running','failed','needs_review')").run(id);
   }
   retry(ns: Namespace, id: string, documentOnly = false) {
     return this.store.transaction(() => {
@@ -223,7 +239,7 @@ export class DocumentIngestor implements IngestStore {
   metrics() {
     const rows = this.store.db.prepare("SELECT state,count(*) AS n FROM ingest_jobs GROUP BY state").all();
     const oldest = this.store.db.prepare(`SELECT min(t.created) AS t FROM completion_times t JOIN ingest_jobs j ON j.id=t.job
-      WHERE j.state IN ('pending','running')`).get()?.t;
+      WHERE j.state IN ('pending','running','needs_review')`).get()?.t;
     return { states: Object.fromEntries(rows.map(r => [r.state, Number(r.n)])),
       lagMs: oldest ? Math.max(0, Date.now() - Number(oldest)) : 0 };
   }

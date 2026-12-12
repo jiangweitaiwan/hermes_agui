@@ -26,16 +26,9 @@ export class EdgeVectorIndex {
   async update(ns: Namespace, signal: AbortSignal) {
     signal.throwIfAborted();
     const key = namespaceKey(ns);
-    const rows = await this.store.connection(db => db.rows(`SELECT f.edge_id,f.data FROM graph_fact_edges f
-      LEFT JOIN graph_edge_embeddings v ON v.ns=f.ns AND v.edge_id=f.edge_id AND v.model=$1
-      WHERE f.ns=$2 AND v.edge_id IS NULL AND EXISTS (SELECT 1 FROM graph_edge_evidence e JOIN document_sources d
-      ON d.ns=e.ns AND d.id=e.source_id AND d.version=e.source_version WHERE e.ns=f.ns AND e.edge_id=f.edge_id AND NOT d.deleted)
-      ORDER BY f.edge_id LIMIT 32`,[this.key,key]));
-    if (!rows.length) return;
-    const edges: FactEdge[] = [];
-    for (const row of rows) { const read = await this.store.read(ns,String(row.edge_id)); if (read) edges.push(read.edge); }
-    if (!edges.length) return;
-    const texts = await Promise.all(edges.map(edge=>this.text(ns,edge)));
+    const pending=(await this.pending(ns,signal)).slice(0,32);
+    const edges=pending.map(p=>p.edge),texts=pending.map(p=>p.text);
+    if(!edges.length)return;
     try {
       const vectors = await boundedEmbedding(this.encoder,texts,signal,this.budgets.ingestDeadlineMs,"ingest");
       if (vectors.length !== edges.length || vectors.some(v => !validVector(v,this.encoder.dimension))) throw new Error("Invalid edge vectors");
@@ -51,6 +44,22 @@ export class EdgeVectorIndex {
         this.metrics.indexed++;
       }
     } catch { this.metrics.failures++; signal.throwIfAborted(); }
+  }
+  /** Model/dimension and content fingerprints all participate in completion. */
+  async pending(ns:Namespace,signal:AbortSignal,source?:{id:string;version:number}) {
+    const rows=await this.store.connection(db=>db.rows(`SELECT f.edge_id,f.data,v.content_hash,v.dimension FROM graph_fact_edges f
+      LEFT JOIN graph_edge_embeddings v ON v.ns=f.ns AND v.edge_id=f.edge_id AND v.model=$2
+      WHERE f.ns=$1 AND EXISTS(SELECT 1 FROM graph_edge_evidence e JOIN document_sources d
+        ON d.ns=e.ns AND d.id=e.source_id AND d.version=e.source_version WHERE e.ns=f.ns AND e.edge_id=f.edge_id AND NOT d.deleted
+        AND (CAST($3 AS TEXT) IS NULL OR (CAST(e.source_id AS TEXT)=CAST($3 AS TEXT) AND e.source_version=$4))) ORDER BY f.edge_id LIMIT 4097`,[namespaceKey(ns),this.key,source?.id??null,source?.version??null]));
+    if(rows.length>4096)throw new Error("Edge indexing scan budget exceeded");
+    const pending:{edge:FactEdge;text:string}[]=[];
+    for(const row of rows){
+      signal.throwIfAborted();const edge=decode(row.data) as FactEdge,text=await this.text(ns,edge);
+      if(row.dimension===this.encoder.dimension&&row.content_hash===digest(text))continue;
+      const current=await this.store.read(ns,String(row.edge_id));if(current)pending.push({edge:current.edge,text});
+    }
+    return pending;
   }
   async encode(text:string,signal:AbortSignal):Promise<number[]> {
     try {

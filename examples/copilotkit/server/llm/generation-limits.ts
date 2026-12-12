@@ -1,0 +1,2 @@
+export const MAX_OUTPUT_TOKENS = 65536;
+export const CANDIDATE_BYTES = 1048576;

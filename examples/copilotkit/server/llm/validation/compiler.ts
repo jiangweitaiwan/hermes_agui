@@ -1,6 +1,7 @@
+import { captureGeneratedObject,CANDIDATE_BYTES,GenerationError } from "../generation";
 import type { CompilerLLM } from "../../graph/compiler";
 import { execution, observe, type Observer } from "../observability";
-import { failure, result, validateOutput, ValidationError, issue } from "./pipeline";
+import { failure, result, validateOutput } from "./pipeline";
 /** Job scope is inherited through AsyncLocalStorage, including concurrent workers. */
 export async function callCompiler(llm:CompilerLLM,stage:string,data:unknown,signal:AbortSignal,sink:Observer=observe,route:{provider?:string;model?:string}={}){
   const started=Date.now();
@@ -11,7 +12,8 @@ export async function callCompiler(llm:CompilerLLM,stage:string,data:unknown,sig
       listener=()=>reject(signal.reason);signal.addEventListener("abort",listener,{once:true});if(signal.aborted)listener();
     })]);
     signal.throwIfAborted();
-    if(Buffer.byteLength(JSON.stringify(output)??"")>65536)throw new ValidationError(result(stage,[issue(stage,"output","OUTPUT_INVALID")]));
+    await captureGeneratedObject(output);
+    if(Buffer.byteLength(JSON.stringify(output)??"")>CANDIDATE_BYTES)throw new GenerationError("OUTPUT_SIZE_LIMIT_EXCEEDED");
     const parsed=validateOutput(stage,output);
     sink(execution(stage,started,result(stage),route));
     return parsed;

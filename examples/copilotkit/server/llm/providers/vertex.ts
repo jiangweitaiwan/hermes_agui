@@ -1,3 +1,6 @@
+import { providerFetch } from "./http";
+import { decodeGeneration, knownToken } from "../generation";
+import { reasoningParameters } from "../reasoning";
 import { usage, type Usage } from "../usage";
 import { GoogleAuth } from "google-auth-library";
 import type { ProviderConfig, ModelConfig } from "../config";
@@ -16,17 +19,20 @@ export class VertexStructuredLLMClient {
   usage:Usage=usage(null,null);
   constructor(readonly provider:Extract<ProviderConfig,{driver:"vertex"}>,readonly model:ModelConfig,readonly transport:typeof fetch=fetch,readonly token:TokenSource=adcTokenSource()){}
   async generate(system:string,data:unknown,schema:Record<string,unknown>,signal:AbortSignal){
+    const started=Date.now();
     const token=await this.token(signal);
-    const body=await responseJSON(await this.transport(vertexURL(this.provider,this.model.model,"generateContent"),{
+    const body=await responseJSON(await providerFetch(this.transport,vertexURL(this.provider,this.model.model,"generateContent"),{
       method:"POST",redirect:"error",signal,headers:{"Content-Type":"application/json",Authorization:`Bearer ${token}`},
       body:JSON.stringify({systemInstruction:{parts:[{text:system}]},contents:[{role:"user",parts:[{text:JSON.stringify(data)}]}],
-        generationConfig:{maxOutputTokens:this.model.maxTokens,responseMimeType:"application/json",responseJsonSchema:schema}}),
+        generationConfig:{...reasoningParameters(this.model,this.provider),maxOutputTokens:this.model.maxTokens,responseMimeType:"application/json",responseJsonSchema:schema}}),
     }));
     this.usage=usage(body.usageMetadata?.promptTokenCount,body.usageMetadata?.candidatesTokenCount);
     const candidate=body.candidates?.[0];
-    if(candidate?.finishReason!=="STOP"||!Array.isArray(candidate.content?.parts))throw new ProviderError("format");
-    const content=candidate.content.parts.filter((p:any)=>!p.thought).map((p:any)=>typeof p.text==="string"?p.text:"").join("");
-    try{return JSON.parse(content);}catch{throw new ProviderError("format");}
+    const content=(candidate?.content?.parts??[]).filter((p:any)=>!p.thought).map((p:any)=>typeof p.text==="string"?p.text:"").join("");
+    const visible=knownToken(body.usageMetadata?.candidatesTokenCount),reasoning=knownToken(body.usageMetadata?.thoughtsTokenCount);
+    return decodeGeneration(content,{provider:this.provider.id,model:this.model.model,finishReason:candidate?.finishReason==="MAX_TOKENS"?"length":candidate?.finishReason==="STOP"?"stop":candidate?.finishReason?"error":"unknown",
+      nativeFinishReason:candidate?.finishReason,usage:{inputTokens:knownToken(body.usageMetadata?.promptTokenCount),visibleOutputTokens:visible,reasoningTokens:reasoning,
+        outputTokens:visible!==undefined&&reasoning!==undefined?visible+reasoning:undefined,totalTokens:knownToken(body.usageMetadata?.totalTokenCount)},requestedMaxTokens:this.model.maxTokens,durationMs:Date.now()-started});
   }
 }
 export class VertexEmbeddingClient implements Encoder {
@@ -45,7 +51,7 @@ export class VertexEmbeddingClient implements Encoder {
       for(const text of texts){
         const body=await retryProvider(this.options.retries,deadline,async()=>{
           const token=await this.token(deadline);
-          return responseJSON(await this.transport(vertexURL(this.provider,this.model,"predict"),{method:"POST",redirect:"error",signal:deadline,
+          return responseJSON(await providerFetch(this.transport,vertexURL(this.provider,this.model,"predict"),{method:"POST",redirect:"error",signal:deadline,
             headers:{"Content-Type":"application/json",Authorization:`Bearer ${token}`},body:JSON.stringify({instances:[{content:text,task_type:"SEMANTIC_SIMILARITY"}],parameters:{autoTruncate:false,outputDimensionality:this.dimension}})}),4194304);
         });
         const e=body.predictions?.[0]?.embeddings;

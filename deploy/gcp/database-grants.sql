@@ -30,3 +30,7 @@ GRANT SELECT,INSERT,DELETE ON hermes_agui_runtime.graph_fact_tokens TO hermes_ru
 
 -- Runtime 017: immutable event membership bound to an exact evidence key.
 GRANT SELECT,INSERT ON hermes_agui_runtime.graph_event_edge_evidence TO hermes_runtime;
+
+-- Runtime 020: sensitive stage artifacts; API still enforces source ownership/ACL.
+GRANT SELECT,INSERT,UPDATE ON hermes_agui_runtime.graph_ingest_stage_artifacts,
+  hermes_agui_runtime.graph_ingest_call_budgets TO hermes_runtime;

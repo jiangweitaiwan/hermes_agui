@@ -1,3 +1,4 @@
+import { createIngestApi,isIngestRoute } from "./ingest-api";
 import { createDocumentApi, isDocumentRoute } from "./document-api";
 import { ProvenanceBrowser } from "./provenance-browser";
 import { V2Browser } from "./v2-browser";
@@ -38,6 +39,7 @@ function resolveRoute(request: Request) {
 /** Read-only surface, independent of GraphMemoryPort and agent run/thread scopes. */
 export function createGraphApi(options: BrowserOptions) {
   const documents = createDocumentApi(options);
+  const ingest=createIngestApi(options);
   const read = async (request: Request): Promise<Response> => {
     try {
       const management = options.management;
@@ -121,5 +123,5 @@ export function createGraphApi(options: BrowserOptions) {
         error: error instanceof BotError ? error.message : "Graph unavailable" }, status);
     }
   };
-  return (request: Request) => isDocumentRoute(new URL(request.url).pathname) ? documents(request) : read(request);
+  return (request: Request) => isIngestRoute(new URL(request.url).pathname) ? ingest(request) : isDocumentRoute(new URL(request.url).pathname) ? documents(request) : read(request);
 }
