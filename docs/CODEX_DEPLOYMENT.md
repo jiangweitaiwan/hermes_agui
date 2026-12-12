@@ -187,7 +187,8 @@ old clean bootstrap/reset/generation commands must never be run against an exist
 
 - Image-only upgrade of Host, Runtime/Worker and frontend; migration 020 must already exist.
 - No new secrets, env/config, GCP resources, credential rotation, vector changes or backfill.
-- Host build includes current and previous explicit task fingerprints. Keep existing published
+- Host startup accepts the source-owned compatible fingerprint list (configuration cannot
+  supply that field). Host build includes current and previous explicit task fingerprints. Keep existing published
   releases and prompts pinned; deterministic Matcher does not call its deprecated provider.
 - Parser/Relations, Inspector, assistant_unverified ACL, revalidation and checkpoint resume
   require the root deployment supplement's isolated smoke tests.
