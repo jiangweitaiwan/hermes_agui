@@ -21,6 +21,9 @@ Verified read-only on 2026-12-12 (recheck live state before use):
 - Queue `hermes-memory`; schedulers `hermes-worker-schedule`,
   `hermes-completion-schedule`, `hermes-reconcile-schedule` (all in asia-east1).
 - Worker scheduler calls `/internal/jobs/reconcile`; the other two invoke Jobs.
+- All three schedules are `0 9 * * 6` (existing weekly schedule). The Host event-driven
+  completion feature flag is absent/disabled. For session smoke, invoke the existing
+  `hermes-completion` Job after the chat turn; do not change the scheduling policy.
 - No deployed identity broker was present in the service inventory.
 
 ## 3. Authentication and Required Permissions
@@ -141,6 +144,12 @@ For candidate validation use `--no-traffic --tag=codex-candidate`; inspect readi
 health with the service's canonical audience before routing traffic via
 `gcloud run services update-traffic NAME --to-revisions=REVISION=100`.
 
+The Host's existing exact hostname allowlist rejects tagged hostnames with HTTP 400.
+A Ready Host candidate can therefore be checked for startup and expected hostname rejection;
+verify Host `/health` through its canonical hostname immediately after traffic promotion.
+Do not broaden the allowlist just to run a tag probe. Runtime/Worker tag health can be checked
+before promotion. Record this distinction in the deployment report.
+
 No-traffic is not a side-effect fence. Worker/scheduled delivery must be drained or paused
 when version incompatibility requires it. Record and restore only the states deliberately
 changed by this deployment. Do not overwrite existing pauses or enable an unexplained fence.
@@ -203,3 +212,9 @@ old clean bootstrap/reset/generation commands must never be run against an exist
   migration-020 artifact/budget grants and refreshed their stale integrity checksum;
   historical migration SQL was not modified. Deployment acceptance is recorded separately
   in `CICD_SIMPLIFICATION_REPORT.md`; this guide is not a success assertion.
+
+- 2026-12-12: Phase 3 independently deployed source `74ba862a203b9b7cc300edb506108adba7f2be9f`,
+  Cloud Build `692ac468-a48d-4cc2-9aa2-2f5a6eaf0022`. Host/Runtime/Worker and all three
+  existing Jobs updated by digest. No migrations, role changes or secret/config changes.
+  Actual Doc + Session ingestion, embeddings, ACL, canonical health and background Jobs
+  passed; see `deployments/2026-12-12-phase3.json`.

@@ -1,0 +1,67 @@
+{
+  "commit": "74ba862a203b9b7cc300edb506108adba7f2be9f",
+  "status": "DEPLOYED",
+  "build": "692ac468-a48d-4cc2-9aa2-2f5a6eaf0022",
+  "images": {
+    "host": "asia-east1-docker.pkg.dev/copilotkit-ag-ui/hermes/hermes-host@sha256:5a4e33fcd02ffcc4a65bd60386cc971fb7016d0c7d98fab01e090101e12c1fda",
+    "runtime": "asia-east1-docker.pkg.dev/copilotkit-ag-ui/hermes/hermes-runtime@sha256:6bc8915d348477f721d1226bde08e298944957fb1437a5f89e08fac6f1b8ae19"
+  },
+  "migrations": {
+    "required": false,
+    "status": "NOT_REQUIRED",
+    "host": 9,
+    "runtime": 20
+  },
+  "revisions": {
+    "hermes-host": "hermes-host-00018-lew",
+    "hermes-runtime": "hermes-runtime-00026-buy",
+    "hermes-worker": "hermes-worker-00018-kud"
+  },
+  "smoke_tests": {
+    "non_image_settings_preserved": true,
+    "canonical_health": {
+      "runtime": 200,
+      "host": 200,
+      "worker": 200
+    },
+    "candidate_host_tag": "400: expected exact-host allowlist; canonical health verified after promotion",
+    "document_ingest": "publication and embedding completed",
+    "normalized_quotes": "7/7 select first exact occurrence",
+    "matcher": "accepted, no provider metadata/raw response, zero LLM calls",
+    "session_ingest": "publication and embedding completed after existing completion Job delivery",
+    "session_evidence": {
+      "assistant_unverified": 16
+    },
+    "wiki_vectors": {
+      "count": 12,
+      "dimension": 2048
+    },
+    "edge_vectors": {
+      "count": 18,
+      "dimension": 2048
+    },
+    "cross_bot_evidence": 404,
+    "completion_job": "hermes-completion-5m7vx: success; session delivery hermes-completion Job also succeeded",
+    "reconcile_job": "hermes-reconcile-nfjs4: success",
+    "registry": "Active release unchanged; 5 releases, 1 draft unchanged",
+    "data": "4 original Bots retained + 1 private test Bot; 3 original threads retained + 1 test thread",
+    "queues_schedulers": "original RUNNING/ENABLED states restored",
+    "new_recovery_operation": false,
+    "github_deployment_workflow_used": false
+  },
+  "tests": {
+    "python": "157 passed, 37 files",
+    "node": "368 passed, 9 conditional skips",
+    "llm_postgres": "17 passed",
+    "llm_browser": "4 passed",
+    "graph_v2_browser": "1 passed",
+    "memory_explorer_browser": "3 passed"
+  },
+  "limitations": [
+    "Dependency audits remain failing: existing Node advisories and opentelemetry-api GHSA-mf5v-w3w3-f6cg. No audit gate suppressed.",
+    "Repository scripts/check: code health passed; existing no-tmp baseline fails in host-config.yaml and historical verification logs.",
+    "GitHub branch protection inspection returned HTTP 403; required checks cannot yet be verified.",
+    "No eligible historical parser needs_review artifact in inspected baseline; live historical revalidation was not run. Checkpoint/failure cases were verified in disposable application tests, not by injecting production failures.",
+    "Host event-driven completion flag is not enabled in the existing deployment. Weekly Scheduler configuration was preserved; the existing completion Job was invoked explicitly for session smoke."
+  ]
+}

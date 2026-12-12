@@ -1,3 +1,8 @@
+> Current operating guide: [docs/CODEX_DEPLOYMENT.md](docs/CODEX_DEPLOYMENT.md).
+> The Graph Ingest Simplification service was deployed and smoke-tested through Codex on
+> 2026-12-12; see [Phase 3 evidence](docs/deployments/2026-12-12-phase3.json).
+> The version notes below retain their original implementation-time status.
+
 # Timeout / Embedding Dimension MVP 部署
 
 本次以 `fa65b6ed70e292dc313ac9db88a03619e31c4109` 為基準。本基準未包含既有的 `CODEX_DEPLOYMENT.md`，因此新增本次操作補充；服務名稱、專案、Image 與密鑰綁定仍使用現有部署設定及 `deploy/gcp/README.md`，不建立新服務。
