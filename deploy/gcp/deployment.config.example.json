@@ -1,127 +1,16 @@
 {
-  "schemaVersion": 1,
-  "target": {
-    "project": "copilotkit-agui",
-    "region": "asia-east1",
-    "instance": "copilotkit-agui:asia-east1:REPLACE_INSTANCE",
-    "database": "hermes"
+  "project": "copilotkit-ag-ui",
+  "region": "asia-east1",
+  "imagePrefix": "asia-east1-docker.pkg.dev/copilotkit-ag-ui/hermes",
+  "buildSourceBucket": "copilotkit-ag-ui-hermes-data",
+  "services": {
+    "hermes-host": "hermes-host",
+    "hermes-runtime": "hermes-runtime",
+    "hermes-worker": "hermes-runtime"
   },
-  "applications": {
-    "hermes-host": {
-      "database": {
-        "AGUI_HOST_DATABASE_URL": "hermes_host",
-        "AGUI_LLM_DATABASE_URL": "hermes_llm_host_reader"
-      },
-      "secrets": {}
-    },
-    "hermes-runtime": {
-      "database": {
-        "AGUI_RUNTIME_DATABASE_URL": "hermes_runtime",
-        "AGUI_LLM_DATABASE_URL": "hermes_llm_runtime",
-        "AGUI_LLM_ADMIN_DATABASE_URL": "hermes_llm_admin"
-      },
-      "secrets": {}
-    },
-    "hermes-worker": {
-      "database": {
-        "AGUI_RUNTIME_DATABASE_URL": "hermes_runtime",
-        "AGUI_LLM_DATABASE_URL": "hermes_llm_reader"
-      },
-      "secrets": {}
-    },
-    "hermes-completion": {
-      "database": {
-        "AGUI_HOST_DATABASE_URL": "hermes_host"
-      },
-      "secrets": {}
-    },
-    "hermes-reconcile": {
-      "database": {
-        "AGUI_HOST_DATABASE_URL": "hermes_host"
-      },
-      "secrets": {}
-    }
-  },
-  "preparation": {
-    "databaseJob": "hermes-database-prepare",
-    "hostJob": "hermes-host-migrate",
-    "account": "hermes-preparation@copilotkit-agui.iam.gserviceaccount.com",
-    "ownerSecrets": {
-      "AGUI_HOST_DATABASE_URL": {
-        "name": "hermes-host-owner-dsn",
-        "version": "1"
-      },
-      "AGUI_RUNTIME_DATABASE_URL": {
-        "name": "hermes-runtime-owner-dsn",
-        "version": "1"
-      }
-    }
-  },
-  "roles": {
-    "hermes_host": {
-      "adoptedLogin": "hermes_host",
-      "secret": "hermes-host-dsn"
-    },
-    "hermes_runtime": {
-      "adoptedLogin": "hermes_runtime",
-      "secret": "hermes-runtime-dsn"
-    },
-    "hermes_llm_admin": {
-      "adoptedLogin": "hermes_llm_admin",
-      "secret": "hermes-llm-admin-dsn"
-    },
-    "hermes_llm_runtime": {
-      "adoptedLogin": "hermes_llm_runtime",
-      "secret": "hermes-llm-runtime-dsn"
-    },
-    "hermes_llm_reader": {
-      "adoptedLogin": "hermes_llm_reader",
-      "secret": "hermes-llm-reader-dsn"
-    },
-    "hermes_llm_host_reader": {
-      "adoptedLogin": "hermes_llm_host_reader",
-      "secret": "hermes-llm-host-reader-dsn"
-    }
-  },
-  "journal": {
-    "bucket": "copilotkit-agui-hermes-data",
-    "prefix": "deployment-journal"
-  },
-  "queues": [
-    "REPLACE_COMPLETION_QUEUE",
-    "REPLACE_GRAPH_QUEUE"
-  ],
-  "schedulers": [
-    "REPLACE_COMPLETION_SCHEDULER",
-    "REPLACE_RECONCILE_SCHEDULER",
-    "REPLACE_WORKER_SCHEDULER"
-  ],
-  "producers": [
-    "hermes-completion",
-    "hermes-host",
-    "hermes-reconcile",
-    "hermes-runtime",
-    "hermes-worker"
-  ],
-  "identity": {
-    "prefix": "hermes-app",
-    "grants": [
-      {
-        "kind": "iam.serviceAccounts",
-        "resource": "hermes-tasks@copilotkit-agui.iam.gserviceaccount.com",
-        "role": "roles/iam.serviceAccountUser"
-      }
-    ],
-    "brokerService": "hermes-identity-broker",
-    "brokerUrl": "https://REPLACE-BROKER.run.app",
-    "brokerAccount": "hermes-identity-broker@copilotkit-agui.iam.gserviceaccount.com"
-  },
-  "resetAllowlist": [
-    "hermes_agui_host",
-    "hermes_agui_host_migrations",
-    "hermes_agui_runtime",
-    "hermes_agui_runtime_migrations"
-  ],
-  "storageEpochPolicy": "database-epoch-fenced",
-  "rotationPolicy": "generation-logins"
+  "jobs": {
+    "hermes-completion": "hermes-host",
+    "hermes-reconcile": "hermes-host",
+    "hermes-runtime-migrate": "hermes-runtime"
+  }
 }

@@ -25,7 +25,8 @@ follow the documented procedure. Do not introduce deployment orchestration or re
 state machines without explicit approval. Never reset production data or perform
 destructive infrastructure changes without explicit authorization.
 GitHub CI must not need production GCP credentials; CD runs through authorized Codex
-operations. Do not delete the old deployment path until real Phase 3 acceptance succeeds.
+operations. The independent deployment passed Phase 3; the legacy deployment orchestrator is removed.
+Use `scripts/test.sh` for shared Basic CI and `scripts/acceptance.sh` for manual full acceptance.
 Runtime job recovery, graph retries, DB leases and completion delivery are application
 features: do not remove them as deployment orchestration.
 

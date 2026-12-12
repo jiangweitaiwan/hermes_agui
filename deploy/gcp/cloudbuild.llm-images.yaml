@@ -55,9 +55,10 @@ steps:
             npm ci --ignore-scripts --no-audit --no-fund
             npm test -- tests/runtime.test.ts tests/cloud.test.ts tests/llm-registry.test.ts --maxWorkers=2
             npm run build
-            node --import tsx server/storage/schema-contract.ts \
-              postgres://hermes@llm-schema-pg/postgres /workspace \
-              server/storage/schema-contract.json
+            AGUI_HOST_DATABASE_URL=postgres://hermes@llm-schema-pg/postgres \
+              /opt/hermes/.venv/bin/python -m hermes_agui.storage.migrate
+            AGUI_RUNTIME_DATABASE_URL=postgres://hermes@llm-schema-pg/postgres \
+              node --import tsx server/storage/migrate-cli.ts
           '
         docker rm -f llm-schema-pg
         docker network rm llm-schema

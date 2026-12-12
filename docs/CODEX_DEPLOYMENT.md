@@ -189,8 +189,10 @@ Reports use DEPLOYED, FAILED or NOT_COMPLETED and list limitations explicitly.
 Not part of an image upgrade. Provision SQL/pgvector, registry, storage, dedicated application
 roles and owner credentials, secrets, service IAM, Tasks and Scheduler from reviewed examples
 in `deploy/gcp/`. Run both migrators and grants. Initialize managed Runtime first, then Host
-and Worker. Existing setup scripts remain transitional/historical; inspect them carefully:
-old clean bootstrap/reset/generation commands must never be run against an existing database.
+and Worker. The old GitHub/clean bootstrap setup scripts and owner credential installers are removed.
+Provision the reviewed native GCP resources and dedicated SQL roles explicitly; never run
+historical reset/generation commands against an existing database. The retained event-driven
+setup examples are optional configuration, not part of an image-only upgrade.
 
 ## 15. Version-specific Deployment Requirements
 
@@ -205,6 +207,16 @@ old clean bootstrap/reset/generation commands must never be run against an exist
 - Parser/Relations, Inspector, assistant_unverified ACL, revalidation and checkpoint resume
   require the root deployment supplement's isolated smoke tests.
 - Old Validator 1 / matcher checkpoints invalidate downstream work; retain raw artifacts.
+
+### CI/CD simplification cleanup
+
+- No schema, config, role, secret, provider, queue or scheduler changes are required.
+- Old deployment-only CLI modules are removed from the Runtime image; application migration,
+  registry upgrade, maintenance fences, epoch checks and completion/retry paths remain.
+- Cloud Build now validates both real migration entry points in disposable pgvector PG17,
+  without generating the removed preparation engine's schema catalog.
+- Basic CI is `ci.yml` (push/PR/manual), full acceptance remains manual. Neither workflow
+  authenticates to GCP. Deployment images continue to come from Codex/Cloud Build.
 
 ## 16. Deployment Change Log
 

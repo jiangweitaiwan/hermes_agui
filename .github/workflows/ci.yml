@@ -4,7 +4,6 @@ on:
   pull_request:
   push:
   workflow_dispatch:
-  workflow_call:
 
 # No OIDC, environments, cloud credentials, or production secrets in this lane.
 permissions:

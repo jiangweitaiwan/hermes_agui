@@ -1,3 +1,8 @@
+> **Historical deployment sections:** GitHub deployment workflows and clean/recovery commands
+> in this document are superseded by [CODEX_DEPLOYMENT.md](CODEX_DEPLOYMENT.md).
+> Removed implementation references can be inspected in Git history at `6e6335e`.
+> Application behavior and the original test observations below are retained as history.
+
 # LLM Management Console 維運（Part 3 managed 自動納管）
 
 本文件是操作程序，不是 GCP 部署證明。先讀
