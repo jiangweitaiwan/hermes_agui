@@ -7,15 +7,16 @@ cd "$root"
 test -z "$(git status --porcelain --untracked-files=normal)" || { echo 'Commit or remove working-tree changes before building' >&2; exit 1; }
 commit=$(git rev-parse HEAD)
 source_dir=$(mktemp -d)
-trap 'rm -rf "$source_dir"' EXIT
+archive=$(mktemp --suffix=.tgz)
+trap 'rm -rf "$source_dir"; rm -f "$archive"' EXIT
 git archive HEAD | tar -x -C "$source_dir"
 source_hash=$(python3 scripts/ci/source_identity.py create "$source_dir")
-# An explicit ignore file prevents gcloud's implicit .gitignore expansion.
-printf '.git\n' > "$source_dir/.gcloudignore"
-# Include this generated file in the integrity inventory too.
-source_hash=$(python3 scripts/ci/source_identity.py create "$source_dir")
-gcloud builds submit "$source_dir" --project="$GCP_PROJECT" --region="$GCP_REGION" \
-  --gcs-source-staging-dir="gs://$BUILD_SOURCE_BUCKET/build-source" \
+tar -czf "$archive" -C "$source_dir" .
+source_uri="gs://$BUILD_SOURCE_BUCKET/build-source/$commit-$source_hash.tgz"
+# Small resumable chunks work through the managed outbound proxy.
+CLOUDSDK_STORAGE_UPLOAD_CHUNK_SIZE=4194304 gcloud storage cp "$archive" "$source_uri" \
+  --project="$GCP_PROJECT"
+gcloud builds submit "$source_uri" --project="$GCP_PROJECT" --region="$GCP_REGION" \
   --config="$source_dir/deploy/gcp/cloudbuild.llm-images.yaml" \
   --substitutions="_IMAGE_PREFIX=$IMAGE_PREFIX,_IMAGE_TAG=$commit,_SOURCE_COMMIT=$commit,_SOURCE_SHA256=$source_hash"
 for image in hermes-host hermes-runtime; do
