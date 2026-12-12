@@ -16,7 +16,7 @@ if not Path(os.environ['HERMES_AGUI_TEST_DB_SOCKET']).is_dir():
 import ag_ui, psycopg, psycopg_pool, pytest
 PY
 # Match the generated artifact packaged by Dockerfile.agui, including future task changes.
-(cd examples/copilotkit && node --import tsx --input-type=module -e 'import {hash,taskManifest} from "./server/llm/control-contract.ts"; console.log(JSON.stringify({taskFingerprint:hash(taskManifest())}));' > ../../hermes_agui/core/llm_task_contract.json)
+(cd examples/copilotkit && node --import tsx --input-type=module -e 'import {deployedTaskContract} from "./server/llm/control-contract.ts"; console.log(JSON.stringify(deployedTaskContract()));' > ../../hermes_agui/core/llm_task_contract.json)
 "$HERMES_PYTHON" -m scripts.ci.rollout_policy --baseline "$COMPATIBILITY_BASE_COMMIT" > "$CI_EVIDENCE_DIR/policy.json"
 "$HERMES_PYTHON" -m scripts.ci.migration_gate > "$CI_EVIDENCE_DIR/migrations.json"
 AGUI_HOST_DATABASE_URL="$AGUI_LLM_TEST_ADMIN_URL" "$HERMES_PYTHON" -m hermes_agui.storage.migrate
