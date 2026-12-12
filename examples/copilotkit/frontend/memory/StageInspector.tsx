@@ -4,8 +4,8 @@ export interface Correction {path:string;startOffset:number;endOffset:number}
 export function StageInspector({artifact,onCorrections}:{artifact:StageArtifact;onCorrections:(c:Correction[])=>void}) {
  const [tab,setTab]=useState("Validation"),[selected,setSelected]=useState<Record<string,Correction>>({}),[copyStatus,setCopyStatus]=useState("");
  const usage=artifact.metadata?.usage;
- const deterministic=artifact.stage==="subject_matcher" && artifact.validatorVersion==="2" && !artifact.metadata && !artifact.promptHash && Array.isArray(artifact.checkpoint) && artifact.checkpoint.every((m:{status?:string})=>m.status==="matched"||m.status==="create");
- const matches=deterministic?artifact.checkpoint as {status:string}[]:[];
+ const deterministic=artifact.stage==="subject_matcher" && artifact.validatorVersion==="2" && !artifact.metadata && !artifact.promptHash && Array.isArray(artifact.normalizedOutput) && artifact.normalizedOutput.every((m:{status?:string})=>m.status==="matched"||m.status==="create");
+ const matches=deterministic?artifact.normalizedOutput as {status:string}[]:[];
  return <section aria-label="Stage Inspector"><h4>{artifact.stage} · Attempt {artifact.attempt}</h4>
  {deterministic&&<p>Deterministic · matched {matches.filter(m=>m.status==="matched").length} · create {matches.filter(m=>m.status==="create").length} · LLM calls 0</p>}
  <div role="tablist">{["Validation","Raw Output","Normalized JSON","Token Usage","Metadata"].map(name=><button role="tab" aria-selected={tab===name} key={name} onClick={()=>setTab(name)}>{name}</button>)}</div>
