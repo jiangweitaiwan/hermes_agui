@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # Build only committed source; never upload the operator's working directory.
 set -euo pipefail
+umask 022
 : "${GCP_PROJECT:?}" "${GCP_REGION:?}" "${IMAGE_PREFIX:?}" "${BUILD_SOURCE_BUCKET:?}"
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 test -z "$(git status --porcelain --untracked-files=normal)" || { echo 'Commit or remove working-tree changes before building' >&2; exit 1; }
 commit=$(git rev-parse HEAD)
 source_dir=$(mktemp -d)
+chmod 755 "$source_dir"
 archive=$(mktemp --suffix=.tgz)
 trap 'rm -rf "$source_dir"; rm -f "$archive"' EXIT
-git archive HEAD | tar -x -C "$source_dir"
+git archive HEAD | tar -xp -C "$source_dir"
 source_hash=$(python3 scripts/ci/source_identity.py create "$source_dir")
 tar -czf "$archive" -C "$source_dir" .
 source_uri="gs://$BUILD_SOURCE_BUCKET/build-source/$commit-$source_hash.tgz"

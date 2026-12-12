@@ -105,7 +105,8 @@ Do not invoke database reset, credential installation or old recovery commands.
 ## 8. Image Build
 
 Commit the phase changes first. `scripts/deploy/build.sh` archives tracked HEAD, hashes
-its contents with the existing source identity utility, submits Cloud Build, and prints
+its contents with the existing source identity utility, preserves tracked executable/read
+permissions (including under a restrictive operator umask), submits Cloud Build, and prints
 registry digests. It never submits the operator working directory.
 
 ```bash
@@ -147,7 +148,8 @@ changed by this deployment. Do not overwrite existing pauses or enable an unexpl
 ## 11. Frontend Deployment
 
 Production frontend is https://hermes-agui.vercel.app/ on Vercel, separate from Cloud Run. Verify the connected Vercel project,
-public variables and backend URL before deploying the exact committed frontend. Build with
+public variables and backend URL before deploying the exact committed frontend. The user
+confirmed on 2026-12-12 that updates to this repository's main auto-deploy Vercel. Build with
 `npm run build`. Never add backend credentials to Vite/public variables. If credentials or
 project linkage are unavailable, explicitly report frontend deployment as NOT_COMPLETED;
 a successful local build does not prove production frontend compatibility.
