@@ -35,6 +35,7 @@ Do not create a new service account or rotate database logins for an image upgra
 ```bash
 export GCP_PROJECT=copilotkit-ag-ui GCP_REGION=asia-east1
 export IMAGE_PREFIX=asia-east1-docker.pkg.dev/copilotkit-ag-ui/hermes
+export BUILD_SOURCE_BUCKET=copilotkit-ag-ui-hermes-data
 bash scripts/deploy/preflight.sh
 ```
 

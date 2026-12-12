@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build only committed source; never upload the operator's working directory.
 set -euo pipefail
-: "${GCP_PROJECT:?}" "${GCP_REGION:?}" "${IMAGE_PREFIX:?}"
+: "${GCP_PROJECT:?}" "${GCP_REGION:?}" "${IMAGE_PREFIX:?}" "${BUILD_SOURCE_BUCKET:?}"
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 test -z "$(git status --porcelain --untracked-files=normal)" || { echo 'Commit or remove working-tree changes before building' >&2; exit 1; }
@@ -15,6 +15,7 @@ printf '.git\n' > "$source_dir/.gcloudignore"
 # Include this generated file in the integrity inventory too.
 source_hash=$(python3 scripts/ci/source_identity.py create "$source_dir")
 gcloud builds submit "$source_dir" --project="$GCP_PROJECT" --region="$GCP_REGION" \
+  --gcs-source-staging-dir="gs://$BUILD_SOURCE_BUCKET/build-source" \
   --config="$source_dir/deploy/gcp/cloudbuild.llm-images.yaml" \
   --substitutions="_IMAGE_PREFIX=$IMAGE_PREFIX,_IMAGE_TAG=$commit,_SOURCE_COMMIT=$commit,_SOURCE_SHA256=$source_hash"
 for image in hermes-host hermes-runtime; do
