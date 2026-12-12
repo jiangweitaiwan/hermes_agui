@@ -1,0 +1,139 @@
+{
+  "backendSource": "397b8b4bd382734e2f45869a321394af8b57c279",
+  "buildId": "f6556f88-8765-42d7-91bc-8f3a226b088c",
+  "project": "copilotkit-ag-ui",
+  "region": "asia-east1",
+  "hostDigest": "sha256:29331109798882a33649f41a0e8270b44893351ca122204fa25cc36ae4f2e279",
+  "runtimeDigest": "sha256:22e50cd751fe9c3ffc8fb8ce17475561958ec5d7bd715a0f882682f4939f32a2",
+  "revisions": {
+    "hermes-host": "hermes-host-00020-qid",
+    "hermes-runtime": "hermes-runtime-00028-siv",
+    "hermes-worker": "hermes-worker-00020-nep"
+  },
+  "api": {
+    "document": {
+      "state": "completed",
+      "embedding": "completed",
+      "cross_bot_status": 404
+    },
+    "session": {
+      "state": "completed",
+      "embedding": "completed",
+      "cross_bot_status": 404
+    },
+    "bot_api": 200
+  },
+  "checks": {
+    "canonicalHealth": [
+      {
+        "canonicalHealth": 200,
+        "service": "worker"
+      },
+      {
+        "canonicalHealth": 200,
+        "service": "host"
+      },
+      {
+        "canonicalHealth": 200,
+        "service": "runtime"
+      }
+    ],
+    "database": [
+      {
+        "query": "SELECT * FROM hermes_agui_runtime.deployment_fence",
+        "rows": [
+          {
+            "closed": false,
+            "jobs_closed": false,
+            "singleton": true
+          }
+        ]
+      },
+      {
+        "query": "SELECT * FROM hermes_agui_host.deployment_fence",
+        "rows": [
+          {
+            "closed": false,
+            "deliveries_closed": false,
+            "singleton": true
+          }
+        ]
+      },
+      {
+        "query": "SELECT (SELECT count(*)::int FROM hermes_agui_runtime.bot_registry) bots,(SELECT count(*)::int FROM hermes_agui_runtime.thread_mappings) threads,(SELECT count(*)::int FROM hermes_agui_runtime.llm_releases) releases,(SELECT count(*)::int FROM hermes_agui_runtime.llm_drafts) drafts",
+        "rows": [
+          {
+            "bots": 5,
+            "drafts": 1,
+            "releases": 5,
+            "threads": 4
+          }
+        ]
+      },
+      {
+        "query": "SELECT scope,release_id FROM hermes_agui_runtime.llm_active_release",
+        "rows": [
+          {
+            "release_id": "release-1a13689f-29b3-4898-9adb-aa7729203c57",
+            "scope": "deployment"
+          }
+        ]
+      },
+      {
+        "query": "SELECT state,embedding_status,llm_release_id FROM hermes_agui_runtime.graph_jobs WHERE id=ANY($1::uuid[])",
+        "rows": [
+          {
+            "embedding_status": "completed",
+            "llm_release_id": "release-1a13689f-29b3-4898-9adb-aa7729203c57",
+            "state": "completed"
+          },
+          {
+            "embedding_status": "completed",
+            "llm_release_id": "release-1a13689f-29b3-4898-9adb-aa7729203c57",
+            "state": "completed"
+          }
+        ]
+      },
+      {
+        "query": "SELECT dimension,count(*)::int n FROM hermes_agui_runtime.graph_edge_embeddings WHERE ns IN (SELECT id FROM hermes_agui_runtime.graph_namespaces WHERE metadata->>'botId'=$1) GROUP BY dimension",
+        "rows": [
+          {
+            "dimension": 2048,
+            "n": 18
+          }
+        ]
+      },
+      {
+        "query": "SELECT min(public.vector_dims(vector)) dims_min,max(public.vector_dims(vector)) dims_max,count(*)::int n FROM hermes_agui_runtime.graph_embeddings WHERE ns IN (SELECT id FROM hermes_agui_runtime.graph_namespaces WHERE metadata->>'botId'=$1)",
+        "rows": [
+          {
+            "dims_max": 2048,
+            "dims_min": 2048,
+            "n": 12
+          }
+        ]
+      },
+      {
+        "query": "SELECT data->>'attribution' attribution,count(*)::int n FROM hermes_agui_runtime.graph_edge_evidence WHERE source_id=$1 GROUP BY 1",
+        "rows": [
+          {
+            "attribution": "assistant_unverified",
+            "n": 16
+          }
+        ]
+      }
+    ]
+  },
+  "completion": "hermes-completion-mgq5w",
+  "reconcile": "hermes-reconcile-rlrb2",
+  "migrationApplied": false,
+  "activeReleasePreserved": true,
+  "frontendSource": "ede6693b37a6fe8c9e524737c4edc0cd70f34f4d",
+  "frontendDelivery": "Existing Vercel main integration; post-merge checks linked on PR 11",
+  "limitations": [
+    "Existing dependency audits fail",
+    "Repository baseline no-tmp findings",
+    "Branch protection inspection returned 403",
+    "No production fault injection or unrelated historical revalidation"
+  ]
+}

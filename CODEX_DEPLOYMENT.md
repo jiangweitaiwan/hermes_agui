@@ -1,6 +1,7 @@
 > Current operating guide: [docs/CODEX_DEPLOYMENT.md](docs/CODEX_DEPLOYMENT.md).
 > The Graph Ingest Simplification service was deployed and smoke-tested through Codex on
 > 2026-12-12; see [Phase 3 evidence](docs/deployments/2026-12-12-phase3.json).
+> Final cleanup deployment: [implementation report](docs/CICD_SIMPLIFICATION_REPORT.md).
 > The version notes below retain their original implementation-time status.
 
 # Timeout / Embedding Dimension MVP 部署

@@ -234,3 +234,10 @@ setup examples are optional configuration, not part of an image-only upgrade.
   existing Jobs updated by digest. No migrations, role changes or secret/config changes.
   Actual Doc + Session ingestion, embeddings, ACL, canonical health and background Jobs
   passed; see `deployments/2026-12-12-phase3.json`.
+
+- 2026-12-12: Final cleanup backend source `397b8b4` deployed via Cloud Build
+  `f6556f88-8765-42d7-91bc-8f3a226b088c`; see final report for digests/revisions.
+  Temporary candidate tags removed. The old mounted maintenance script's smoke mode
+  references the retired ingest-candidate tag: use canonical health/API checks above;
+  retain its status/migration operations. Frontend-only Inspector normalizedOutput fix
+  ships through Vercel on main; no additional GCP build or migration is required.
