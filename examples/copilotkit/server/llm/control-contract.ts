@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { canonical, isOpenRouter, ModelRegistry, RegistryConfig, taskRegistry } from "./config";
-import { baselineSystemPrompt as systemPrompt } from "./prompts/registry";
+import { baselineSystemPrompt as systemPrompt, legacyIngestSystemPrompt } from "./prompts/registry";
 import { promptManifest, PromptEdits } from "./prompt-contract";
 import { schemas, outputSchema } from "./schema/registry";
 
@@ -23,6 +23,13 @@ export function taskManifest() {
   return Object.fromEntries(Object.entries(taskRegistry).map(([stage, contract]) =>
     [stage, { ...contract, prompt: systemPrompt(stage), schema: outputSchema(schemas[stage]) }]));
 }
+function legacyTaskManifest(){
+  return Object.fromEntries(Object.entries(taskManifest()).map(([stage,task])=>[stage,{...task,prompt:legacyIngestSystemPrompt(stage)}]));
+}
+/** Shipped code owns the finite compatibility list; deployment input cannot expand it. */
+export function deployedTaskContract(){
+  return {taskFingerprint:hash(taskManifest()),compatibleTaskFingerprints:[hash(legacyTaskManifest())]};
+}
 export const SnapshotSchema = z.object({
   version: z.literal(1), contract: z.enum(["management-part-2"]), llm: RegistryConfig,
   modelFingerprint: z.string().regex(/^[a-f0-9]{64}$/), taskFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
@@ -39,7 +46,7 @@ export function candidate(raw: unknown, policy: ControlPolicy, prompts?: unknown
     throw new ControlError(422,error instanceof Error ? error.message : "Invalid registry configuration");
   }
 }
-function buildCandidate(raw:unknown,policy:ControlPolicy,edits?:unknown):Snapshot{
+function buildCandidate(raw:unknown,policy:ControlPolicy,edits?:unknown,manifest=taskManifest()):Snapshot{
   const registry = new ModelRegistry(raw), approved = new ModelRegistry(policy.approved);
   for (const role of roles) registry.model(role);
   for (const provider of registry.config.providers) {
@@ -65,14 +72,16 @@ function buildCandidate(raw:unknown,policy:ControlPolicy,edits?:unknown):Snapsho
   if (embedding.dimension !== baseline.dimension || embedding.version !== baseline.version) {
     throw new ControlError(422, "Embedding dimension/version is read only");
   }
-  const prompts=PromptEdits.parse(edits ?? {}), tasks=promptManifest(taskManifest(),prompts);
+  const prompts=PromptEdits.parse(edits ?? {}), tasks=promptManifest(manifest,prompts);
   return {version:1,contract:"management-part-2",llm:registry.config,modelFingerprint:registry.fingerprint,
-    taskFingerprint:hash(tasks),tasks,prompts,codeTaskFingerprint:hash(taskManifest())};
+    taskFingerprint:hash(tasks),tasks,prompts,codeTaskFingerprint:hash(manifest)};
 }
 export function verifySnapshot(raw: unknown, fingerprint: string, policy: ControlPolicy): Snapshot {
   try{
     const snapshot = SnapshotSchema.parse(raw);
-    if (hash(snapshot) !== fingerprint || canonical(candidate(snapshot.llm, policy, snapshot.prompts)) !== canonical(snapshot)) {
+    const current=candidate(snapshot.llm,policy,snapshot.prompts);
+    const legacy=()=>buildCandidate(snapshot.llm,policy,snapshot.prompts,legacyTaskManifest());
+    if (hash(snapshot) !== fingerprint || (canonical(current) !== canonical(snapshot) && canonical(legacy()) !== canonical(snapshot))) {
       throw new ControlError(503, "Release contract incompatible");
     }
     return snapshot;

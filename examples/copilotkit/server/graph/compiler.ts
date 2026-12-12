@@ -215,7 +215,7 @@ function claimLabel(source: RawSource, claim: z.infer<typeof Claim>): string {
 }
 
 export function compilerConfigHash(llm:CompilerLLM):string {
-  if("registry" in llm){const registry=executionRelease()?new ModelRegistry(executionRelease()!.snapshot.llm):(llm as import("../llm/client").RegistryLLM).registry;return JSON.stringify(Object.fromEntries(Object.entries({parser:"graph_parser",subject_matcher:"graph_matcher",relation_abstractor:"graph_relations"}).map(([stage,role])=>{
+  if("registry" in llm){const registry=executionRelease()?new ModelRegistry(executionRelease()!.snapshot.llm):(llm as import("../llm/client").RegistryLLM).registry;return JSON.stringify(Object.fromEntries(Object.entries({parser:"graph_parser",relation_abstractor:"graph_relations"}).map(([stage,role])=>{
     const model=registry.model(role);return [stage,{model,provider:registry.provider(model.provider),fallback:model.fallback.map(alias=>registry.model(alias))}];
   })));}
   return llm instanceof OpenAICompilerLLM?JSON.stringify(llm.options):taskFingerprint();

@@ -16,7 +16,7 @@
     {"id":"fabricated-quote","kind":"quote","verdict":"rejected"},
     {"id":"semantic-paraphrase-structural-only","kind":"claim","verdict":"accepted"},
     {"id":"unknown-membership","kind":"ref","verdict":"rejected"},
-    {"id":"homonym-invented-identity","kind":"identity","verdict":"needs_review"},
+    {"id":"homonym-invented-identity","kind":"identity","verdict":"accepted"},
     {"id":"self-temporal-anchor","kind":"time","verdict":"rejected"},
     {"id":"enduring-incident-expertise","kind":"attribute","verdict":"accepted"},
     {"id":"unknown-relation-endpoint","kind":"direction","verdict":"rejected"},

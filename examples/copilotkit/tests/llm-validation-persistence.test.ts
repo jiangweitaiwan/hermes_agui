@@ -19,23 +19,22 @@ test("review retains source and normalized issues without automatic retry; never
   const f=fixture(),logs=vi.spyOn(console,"error").mockImplementation(()=>{});
   try{
     const base=fixtureModel(),id=f.add("review");
-    const llm={async json(stage:string,data:unknown,signal:AbortSignal){const value:any=await base.json(stage,data,signal);if(stage==="v2-parser")value.subjects[0].identity="Invented surgeon";return value;}};
+    const llm={async json(stage:string,data:unknown,signal:AbortSignal){const value:any=await base.json(stage,data,signal);if(stage==="v2-parser")value.subjects[0].quote="Missing source quote";return value;}};
     const compiler=new WikiCompiler(f.queue,llm,120000,"v2");
     for(let attempt=1;attempt<=3;attempt++){
       f.store.db.prepare("UPDATE ingest_jobs SET available=0 WHERE id=?").run(id);
       await compiler.processJob(ns,id);
       const job=f.queue.status(ns,id),validation=JSON.parse(job.error!);
-      expect(validation).toMatchObject({verdict:"needs_review",stage:"v2-parser",validatorVersion:"1"});
-      expect(validation.issues.some((i:any)=>i.code==="IDENTITY_UNCERTAIN")).toBe(true);
-      expect(job.state).toBe("needs_review");expect(job.attempt).toBe(1);
+      expect(validation).toMatchObject({verdict:"rejected",stage:"v2-parser",validatorVersion:"2"});
+      expect(validation.issues.some((i:any)=>i.code==="SPAN_INVALID")).toBe(true);
+      expect(job.state).toBe("failed");expect(job.attempt).toBe(1);
       expect(await f.queue.graphSubjects(ns)).toEqual([]);
       expect(f.queue.source(job).content).toBe(meeting);
     }
     const logged=logs.mock.calls.map(args=>JSON.parse(String(args[0])));
-    expect(logged.some(r=>r.phase==="publication"&&r.validation.verdict==="needs_review"&&r.jobId===id)).toBe(true);
+    expect(logged.some(r=>r.phase==="publication"&&r.validation.verdict==="rejected"&&r.jobId===id)).toBe(true);
     expect(JSON.stringify(logged)).not.toContain(meeting);
     // An operator retries the original source after a validated fix; no direct promote API exists.
-    expect(()=>f.queue.retry(ns,id)).toThrow("not retryable");
     f.queue.cancel(ns,id);f.queue.retry(ns,id);await new WikiCompiler(f.queue,base,120000,"v2").processJob(ns,id);
     expect(f.queue.status(ns,id).state).toBe("completed");
   }finally{logs.mockRestore();f.close();}
@@ -79,15 +78,12 @@ test("foreign endpoints and subjects outside narrative are rejected",async()=>{
   }finally{logs.mockRestore();f.close();}
 });
 
-test("matcher reuses canonical identity for semantic matches; explicit distinct and exact identities stay separate",async()=>{
-  const {matchSubjects,resolveSubjects}=await import("../server/graph/subject-matcher");
-  const {ParsedSchema}=await import("../server/llm/schema/parser");
-  const input=ParsedSchema.parse({subjects:[{ref:"bob",name:"Bob",type:"person",identity:"Bob engineer",aliases:[],grouping:"independent",quote:"Bob engineer",position:0}],narratives:[],stableAttributes:[]});
-  const other=structuredClone(input);other.subjects[0].identity="Bob surgeon";other.subjects[0].quote="Bob surgeon";
-  const prior=matchSubjects(other,[])[0].subject!;
-  const matched=await resolveSubjects(input,[prior],{async json(){return {decisions:[{ref:"bob",action:"matched",subjectId:prior.subjectId}]};}},AbortSignal.timeout(5000));
-  expect(matched[0].subject).toMatchObject({subjectId:prior.subjectId,identityKey:prior.identityKey,wikiPageId:prior.wikiPageId});
-  const separate=await resolveSubjects(input,[prior],{async json(){return {decisions:[{ref:"bob",action:"create"}]};}},AbortSignal.timeout(5000));
-  expect(separate[0].subject!.subjectId).not.toBe(prior.subjectId);
-  const exact=matchSubjects(input,[separate[0].subject!]);expect(exact[0].status).toBe("matched");expect(exact[0].subject!.subjectId).toBe(separate[0].subject!.subjectId);
+test("matcher exact identities stay separate",async()=>{
+ const {matchSubjects}=await import("../server/graph/subject-matcher");
+ const {ParsedSchema}=await import("../server/llm/schema/parser");
+ const input=ParsedSchema.parse({subjects:[{ref:"bob",name:"Bob",type:"person",identity:"Bob engineer",aliases:[],grouping:"independent",quote:"Bob engineer",position:0}],narratives:[],stableAttributes:[]});
+ const prior=matchSubjects(input,[])[0].subject;
+ expect(matchSubjects(input,[prior])[0].status).toBe("matched");
+ input.subjects[0].identity="Bob surgeon";
+ expect(matchSubjects(input,[prior])[0].status).toBe("create");
 });

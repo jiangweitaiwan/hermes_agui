@@ -75,7 +75,7 @@ export function LLMManagement() {
       <p>草稿 revision {draft.revision} · Active generation {draft.generation}。Embedding 維度、Schema、Validator 唯讀；Prompt 於 Prompts 分頁編輯。</p>
       {["Agent", "Ingest", "Retrieval", "Embedding"].map(name => <fieldset key={name} disabled={busy}>
         <legend>{name}</legend>{draft.config.models.filter(model => active?.roles.includes(model.alias) && group(model.alias) === name).map(model =>
-          <fieldset key={model.alias}><legend>{model.alias}</legend>
+          <fieldset key={model.alias}><legend>{model.alias}{model.alias==="graph_matcher"?" (Inactive / Deprecated)":""}</legend>
             <label>Provider<select disabled={name === "Embedding" && !active?.embedding?.editable} value={model.provider} onChange={e => {
               const provider = providers.find(p => p.id === e.target.value)!;
               change(model.alias, { provider: provider.id, model: provider.modelInputMode==="manual"?"":provider.modelsByRole[model.alias][0] });

@@ -106,12 +106,12 @@ test("cancellation, revoke during parse and invented quote cannot publish",async
   expect(f.queue.status(ns,invalid).state).toBe("failed");expect(await f.queue.graphSubjects(ns)).toEqual([]);
  }finally{f.close();}
 });
-test("stable identity survives fresh store and homonymous alias remains unresolved",async()=>{
+test("stable identity survives fresh store and different identity creates independently",async()=>{
  const f=fixture();try{
   const id=f.add(profile,"profile"),source=f.queue.source(f.queue.status(ns,id));const parsed=await parseSource(fixtureModel(),source,new AbortController().signal);
   await new WikiCompiler(f.queue,fixtureModel(),120000,"v2").processJob(ns,id);
   const subjects=await f.queue.graphSubjects(ns),collision=structuredClone(parsed);collision.subjects[0].identity="FeatureHub of unrelated company";
-  expect(matchSubjects(collision,subjects).find(m=>m.ref==="hub")?.status).toBe("unresolved");
+  expect(matchSubjects(collision,subjects).find(m=>m.ref==="hub")?.status).toBe("create");
   const second=new WikiStore(f.store.root);try{expect(await new DocumentIngestor(second).graphSubjects(ns)).toEqual(subjects);}finally{second.close();}
  }finally{f.close();}
 });
@@ -185,7 +185,7 @@ test("same-named components of independently identified systems never share a Su
  const f=fixture();try{
   const id=f.add(profile,"identity"),source=f.queue.source(f.queue.status(ns,id));const parsed=await parseSource(fixtureModel(),source,new AbortController().signal);
   const first=matchSubjects(parsed,[]).map(m=>m.subject!);const second=structuredClone(parsed);second.subjects[0].identity="FeatureHub of another organization";
-  const matches=matchSubjects(second,first,new Set(second.subjects.map(s=>s.ref)));
+  const matches=matchSubjects(second,first);
   expect(matches.every(m=>m.status==="create")).toBe(true);
   expect(matches.some(m=>first.some(s=>s.subjectId===m.subject?.subjectId))).toBe(false);
   expect(new Set(matches.map(m=>m.subject?.wikiPageId)).size).toBe(1);

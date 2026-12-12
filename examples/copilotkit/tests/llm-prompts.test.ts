@@ -42,9 +42,9 @@ test("Python Host accepts the dynamic snapshot only with its deployed code contr
   const {llm,policy}=controlFixture(),baseline=candidate(llm,policy),snapshot=candidate(llm,policy,{agent_primary:"native slot", "v2-parser":"candidate"});
   const host=spawnSync(process.env.HERMES_PYTHON ?? resolve("../../.venv/bin/python"),["-c",`
 import json,sys
-from hermes_agui.core.managed_llm import validate_snapshot,native_instruction
+from hermes_agui.core.managed_llm import validate_snapshot,native_instruction,source_control_policy
 v=json.load(sys.stdin)
-validate_snapshot(v['snapshot'],v['hash'],v['policy'])
+validate_snapshot(v['snapshot'],v['hash'],source_control_policy(v['policy']))
 assert native_instruction(v['snapshot'])=='native slot'
 v['policy']['taskFingerprint']='0'*64
 try:

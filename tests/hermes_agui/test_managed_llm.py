@@ -165,3 +165,20 @@ def test_graph_only_release_does_not_reinitialize_native_prompt_and_tools(tmp_pa
         requests = server.main_requests()
         assert requests[0]["messages"][0] == requests[1]["messages"][0]
         assert requests[0]["tools"] == requests[1]["tools"]
+
+
+def test_deployed_contract_accepts_previous_release_without_yaml_expansion():
+    import json
+    from pathlib import Path
+    from hermes_agui.core.managed_llm import source_control_policy, validate_snapshot, canonical_hash
+
+    fixture = json.loads((Path(__file__).parents[1] / "fixtures" / "llm-control-golden.json").read_text())
+    policy = source_control_policy(fixture["policy"])
+    assert policy["taskFingerprint"] != fixture["snapshot"]["codeTaskFingerprint"]
+    assert validate_snapshot(fixture["snapshot"], fixture["releaseFingerprint"], policy) == fixture["snapshot"]["llm"]
+    changed = deepcopy(fixture["snapshot"])
+    changed["codeTaskFingerprint"] = "0" * 64
+    with pytest.raises(ValueError, match="contract"):
+        validate_snapshot(changed, canonical_hash(changed), policy)
+    with pytest.raises(ValueError, match="policy"):
+        source_control_policy({**fixture["policy"], "compatibleTaskFingerprints": ["0" * 64]})

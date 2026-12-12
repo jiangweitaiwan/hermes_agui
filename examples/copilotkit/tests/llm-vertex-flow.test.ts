@@ -1,5 +1,5 @@
 import {parseSource} from "../server/graph/parser";
-import {resolveSubjects} from "../server/graph/subject-matcher";
+import {matchSubjects} from "../server/graph/subject-matcher";
 import {spawnSync} from "node:child_process";
 import {test,expect} from "vitest";
 import {createServer} from "node:http";
@@ -49,7 +49,7 @@ test("Vertex mock HTTP → session ingest → real worker/evidence persistence �
   const parsed=await parseSource(model,queue.source(queue.status(ns,id!)),AbortSignal.timeout(5000));
   const alice=(await queue.graphSubjects(ns)).find(s=>s.canonicalName==="Alice")!;
   const ambiguous={...alice,subjectId:"other-alice",identityKey:"person:another alice"};
-  const matches=await resolveSubjects(parsed,[ambiguous],new RegistryLLM(config(),"graph_parser",deps),AbortSignal.timeout(5000));
+  const matches=await matchSubjects(parsed,[ambiguous]);
   expect(matches.find(m=>m.ref==="alice")?.subject?.subjectId).not.toBe(ambiguous.subjectId);
   const encoder=embeddingClient({registry:config(),role:"graph_embedding"},deps),wiki=new VectorIndex(store,encoder),provider=new WikiGraphProvider(store,5000,{vectors:wiki});
   const oldEncoder={model:encoder.model,dimension:encoder.dimension,version:encoder.version,embed:encoder.embed.bind(encoder)};
@@ -66,7 +66,8 @@ test("Vertex mock HTTP → session ingest → real worker/evidence persistence �
   const teller=new Storyteller(new RegistryLLM(config(),"graph_story",deps));expect((await teller.tell(result.net,AbortSignal.timeout(5000))).status).toBe("model");
   outage=true;expect((await parser.parse("Bob",AbortSignal.timeout(5000))).status).toBe("fallback");expect((await teller.tell(result.net,AbortSignal.timeout(5000))).status).toBe("deterministic");expect(await wiki.search([],"Bob",AbortSignal.timeout(5000))).toEqual([]);
   const lexical=await provider.query(scope,{text:"Bob",limit:10},AbortSignal.timeout(5000));expect(lexical.status).toBe("ok");if(lexical.status==="ok")expect(lexical.hits.length).toBeGreaterThan(0);
-  expect(calls).toEqual(expect.arrayContaining(["v2-parser","v2-subject-disambiguation","v2-relations","v3-query","v3-story","embedding"]));
+  expect(calls).not.toContain("v2-subject-disambiguation");
+  expect(calls).toEqual(expect.arrayContaining(["v2-parser","v2-relations","v3-query","v3-story","embedding"]));
  }finally{store.close();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));rmSync(root,{recursive:true,force:true});}
 },90000);
 const live=process.env.AGUI_VERTEX_SMOKE_CONFIG;

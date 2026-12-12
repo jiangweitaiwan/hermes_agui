@@ -1,12 +1,12 @@
 import { ingestStage } from "./stage-runtime";
-import { domainStage, requireAccepted, ValidationError, result, issue } from "../llm/validation/pipeline";
+import { domainStage, requireAccepted } from "../llm/validation/pipeline";
 import { validateIntegrity } from "../llm/validation/integrity";
 import type { CompilerLLM } from "./compiler";
 import type { IngestStore } from "./ingest-store";
 import type { RawSource } from "./ingest-queue";
 import type { Namespace } from "./types";
 import { parseSource, evidence } from "./parser";
-import { resolveSubjects } from "./subject-matcher";
+import { matchSubjects } from "./subject-matcher";
 import { abstractRelations } from "./relation-abstractor";
 import { rewriteWiki, sourceProvenance } from "./wiki-rewriter";
 import { validateMerge } from "./wiki-merger";
@@ -22,12 +22,10 @@ export async function compileV2(queue: IngestStore, llm: CompilerLLM, ns: Namesp
   }
   signal.throwIfAborted();
   const existing = await queue.graphSubjects(ns);
-  const revisions=await Promise.all([...new Set(existing.map(s=>s.wikiPageId))].map(async id=>({id,revision:(await queue.current(ns,id))?.revision??null})));
-  const matches = await ingestStage("subject_matcher",source,{parsed,existing,revisions},()=>domainStage("v2-subject-disambiguation","IDENTITY_UNCERTAIN",()=>resolveSubjects(parsed,existing,llm,signal)));
-  if (matches.some(m => m.status === "unresolved")) throw new ValidationError(result("v2-subject-disambiguation",[issue("v2-subject-disambiguation","domain","IDENTITY_UNCERTAIN","needs_review")]));
-  const subjects = [...new Map(matches.map(m => [m.subject!.subjectId,m.subject!])).values()];
+  const matches = await ingestStage("subject_matcher",source,{parsed,existing},()=>domainStage("subject_matcher","REF_INVALID",async()=>{signal.throwIfAborted();return matchSubjects(parsed,existing);}));
+  const subjects = [...new Map(matches.map(m => [m.subject.subjectId,m.subject])).values()];
   const attributes: Attribute[] = parsed.stableAttributes.map(a => {
-    const subjectId = matches.find(m => m.ref === a.subjectRef)!.subject!.subjectId;
+    const subjectId = matches.find(m => m.ref === a.subjectRef)!.subject.subjectId;
     return {attributeId:`attr_${digest(JSON.stringify([subjectId,a.kind,a.text]))}`,subjectId,kind:a.kind,text:a.text,
       evidence:evidence(source,{quote:a.quote,position:a.position})};
   });
@@ -35,7 +33,7 @@ export async function compileV2(queue: IngestStore, llm: CompilerLLM, ns: Namesp
   // Existing subjects with only new events do not acquire another Wiki revision.
   for (const match of matches.filter(m => m.status === "create")) {
     const item = parsed.subjects.find(s => s.ref === match.ref)!;
-    const subject = match.subject!;
+    const subject = match.subject;
     attributes.push({attributeId:`attr_${digest(JSON.stringify([subject.subjectId,"identity"]))}`,subjectId:subject.subjectId,
       kind:"background",text:subject.canonicalName,evidence:evidence(source,{quote:item.quote,position:item.position})});
   }

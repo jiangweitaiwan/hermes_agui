@@ -8,6 +8,7 @@ import { DocumentIngestor,type Job,type RawSource } from "./ingest-queue";
 import { claimInspection,finishInspection } from "./ingest-inspector-store";
 import { ingestStages, type IngestStage,type StageArtifact } from "./stage-artifact-store";
 import { ingestStage,withStageArtifacts } from "./stage-runtime";
+import { ParserLLMOutputSchema } from "../llm/schema/parser";
 import { validateParserCandidate } from "./parser";
 import type { Namespace } from "./types";
 export interface EvidenceCorrection {path:string;startOffset:number;endOffset:number}
@@ -26,10 +27,11 @@ export async function ingestAction(evolution:MemoryEvolution,ns:Namespace,id:str
    next="pending";return;
   }
   const {stage,last,start}=await actionableArtifact(queue,artifacts,input);
+  if(last.sourceHash!==source.hash || last.sourceVersion!==source.version)throw new BotError(409,"Source changed");
   const supersede=async()=>{for(const a of artifacts.filter(a=>ingestStages.indexOf(a.stage)>=start)){const full=await queue.artifacts.get(id,a.id);if(full){full.status="superseded";await queue.artifacts.update(job,full);}}};
   if(action==="regenerate"){if(!(queue instanceof DocumentIngestor))await queue.repinForRegenerate(job);await supersede();next="pending";return;}
-  if(action!=="revalidate"||stage!=="parser"||last.rawOutput===null)throw new BotError(409,"Parser candidate required");
-  if(last.errorCode==="OUTPUT_TRUNCATED"||last.errorCode==="OUTPUT_SIZE_LIMIT_EXCEEDED")throw new BotError(409,"Regenerate incomplete output");
+  if(action!=="revalidate"||stage!=="parser")throw new BotError(409,"Parser candidate required");
+  if(!usableParserRaw(last)){await supersede();next="pending";return;}
   const {value,corrections,effective}=evidenceCorrections(last,source,input.corrections??[]);
   await supersede();
   await revalidate(evolution,job,source,last,value,corrections,[...effective.values()],actor);
@@ -73,4 +75,11 @@ async function actionableArtifact(queue:MemoryEvolution["queue"],artifacts:Stage
  const last=summary?await queue.artifacts.get(summary.jobId,summary.id):undefined;
  if(!last||last.id!==input.artifactId||!["failed","needs_review"].includes(last.status))throw new BotError(409,"Artifact changed or is not actionable");
  const start=ingestStages.indexOf(stage);if(start<1||start>3)throw new BotError(409,"Only compiler stages can regenerate");return {stage,last,start};
+}
+
+function usableParserRaw(artifact:StageArtifact):boolean {
+ if(["OUTPUT_TRUNCATED","OUTPUT_SIZE_LIMIT_EXCEEDED"].includes(artifact.errorCode??""))return false;
+ let raw:unknown;
+ try{raw=artifact.rawOutput===null?undefined:JSON.parse(artifact.rawOutput);}catch{return false;}
+ return ParserLLMOutputSchema.safeParse(raw).success;
 }

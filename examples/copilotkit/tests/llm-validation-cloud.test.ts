@@ -14,9 +14,9 @@ test.skipIf(!url||!bucket)("REAL PG/GCS: durable review summary, original source
   const ns={principal:randomUUID(),projectId:"llm-part2-review",botId:"test",visibility:"bot_private" as const};
   try{
     await queue.ready();const id=await queue.enqueue(ns,{title:"review",content:meeting,mime:"text/plain",idempotencyKey:randomUUID()});
-    const base=fixtureModel(),llm={async json(stage:string,data:unknown,signal:AbortSignal){const output:any=await base.json(stage,data,signal);if(stage==="v2-parser")output.subjects[0].identity="Invented surgeon";return output;}};
+    const base=fixtureModel(),llm={async json(stage:string,data:unknown,signal:AbortSignal){const output:any=await base.json(stage,data,signal);if(stage==="v2-parser")output.subjects[0].quote="Missing source quote";return output;}};
     await new WikiCompiler(queue,llm,120000,"v2").processJob(ns,id);
-    const job=await queue.status(ns,id);expect(job.state).toBe("pending");expect(JSON.parse(job.error!).verdict).toBe("needs_review");
+    const job=await queue.status(ns,id);expect(job.state).toBe("failed");expect(JSON.parse(job.error!).verdict).toBe("rejected");
     expect(await queue.graphSubjects(ns)).toEqual([]);expect((await queue.source(job)).content).toBe(meeting);
     await expect(queue.status({...ns,botId:"other"},id)).rejects.toThrow();
     await queue.revoke(ns,job.source);

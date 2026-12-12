@@ -37,31 +37,25 @@ export async function validateParserCandidate(value:unknown,source:RawSource,cor
   if (refs.size !== parsed.subjects.length || new Set(parsed.narratives.map(n => n.ref)).size !== parsed.narratives.length) throw new Error("Duplicate refs");
   for (const item of [...parsed.subjects, ...parsed.narratives, ...parsed.stableAttributes]) evidence(source, { quote: item.quote, position: item.position });
   for (const s of parsed.subjects) if (s.parentRef && (!refs.has(s.parentRef) || s.parentRef === s.ref || s.grouping !== "component-of")) throw new Error("Invalid parent ref");
-  for (const s of parsed.subjects) if (s.parentRef) {
-    const parent = parsed.subjects.find(p => p.ref === s.parentRef)!;
-    if (!s.quote.includes(parent.name)) throw new Error("Grouping requires parent evidence in source span");
-  }
   for (const n of parsed.narratives) if (n.subjectRefs.some(r => !refs.has(r))) throw new Error("Unknown subject ref");
   if (parsed.stableAttributes.some(a => !refs.has(a.subjectRef))) throw new Error("Unknown attribute subject");
   return parsed;
 }
 
-/** Ambiguous repeated quotes cannot be located safely without more source context. */
+/** Select the first exact span with valid UTF-16 boundaries. */
 export function resolveQuotePosition(source: string, quote: string): number {
-  const position = source.indexOf(quote);
-  if (!quote || position < 0) throw new ValidationError(result("v2-parser", [issue("v2-parser", "evidence", "SPAN_INVALID")]));
-  if (source.indexOf(quote, position + 1) >= 0) throw new ValidationError(result("v2-parser", [issue("v2-parser", "evidence", "SEMANTIC_UNCERTAIN", "needs_review")]));
-  return position;
+  if (quote) for (let at=source.indexOf(quote);at>=0;at=source.indexOf(quote,at+1)) {
+    if(validateSpan({content:source} as RawSource,{quote,position:at}).verdict==="accepted")return at;
+  }
+  throw new ValidationError(result("v2-parser",[issue("v2-parser","evidence","SPAN_INVALID")]));
 }
 function parserCandidate(raw: z.infer<typeof ParserLLMOutputSchema>, source: RawSource, corrections:Record<string,number>={}) {
   const issues:import("../llm/validation/pipeline").Issue[]=[];
   const locate = <T extends {quote:string}>(item:T,path:string) => {
     const selected=corrections[path];
     if(selected!==undefined){requireAccepted(validateSpan(source,{quote:item.quote,position:selected}));return {...item,position:selected};}
-    const positions:number[]=[];
-    if(item.quote)for(let at=source.content.indexOf(item.quote);at>=0 && positions.length<100;at=source.content.indexOf(item.quote,at+1))positions.push(at);
-    if(positions.length!==1)issues.push({...issue("v2-parser","evidence",positions.length?"SEMANTIC_UNCERTAIN":"SPAN_INVALID",positions.length?"needs_review":"rejected"),path,details:{candidatePositions:positions,quote:item.quote}});
-    return {...item,position:positions.length===1?positions[0]:-1};
+    try{return {...item,position:resolveQuotePosition(source.content,item.quote)};}
+    catch(error){if(!(error instanceof ValidationError))throw error;issues.push({...issue("v2-parser","evidence","SPAN_INVALID"),path});return {...item,position:-1};}
   };
   const candidate={
     subjects:raw.subjects.map((s,i)=>locate({...s,aliases:s.aliases??[],grouping:s.parentRef?"component-of":"independent"},`subjects[${i}].evidence`)),

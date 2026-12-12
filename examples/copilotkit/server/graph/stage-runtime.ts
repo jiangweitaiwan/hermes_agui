@@ -1,9 +1,10 @@
+import { matcherAlgorithmVersion } from "./subject-matcher";
 import { systemPrompt } from "../llm/prompts/registry";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { canonical } from "../llm/config";
 import { executionRelease } from "../llm/execution-release";
 import { withGenerationCapture } from "../llm/generation";
-import { failure, result } from "../llm/validation/pipeline";
+import { failure, result, validatorVersion } from "../llm/validation/pipeline";
 import { digest } from "./wiki-store";
 import type { Job, RawSource } from "./ingest-queue";
 import type { IngestStage, StageArtifactStore } from "./stage-artifact-store";
@@ -21,22 +22,23 @@ export async function ingestStage<T>(stage:IngestStage,source:RawSource,input:un
   const superseded=history.filter(a=>a.stage===stage && a.status==="superseded").at(-1)?.id;
   let taskConfig:unknown=c.configHash;
   try { const config=JSON.parse(c.configHash);taskConfig=config[stage]??(config.parser?"deterministic":config); }catch { /* Injected clients use an opaque fingerprint. */ }
-  const taskId=({parser:"v2-parser",subject_matcher:"v2-subject-disambiguation",relation_abstractor:"v2-relations"} as Partial<Record<IngestStage,string>>)[stage];
+  if(stage==="subject_matcher")taskConfig={algorithm:matcherAlgorithmVersion};
+  const taskId=({parser:"v2-parser",relation_abstractor:"v2-relations"} as Partial<Record<IngestStage,string>>)[stage];
   const promptHash=taskId?digest(systemPrompt(taskId)):undefined;
   const identity=digest(canonical({stage,superseded,sourceHash:source.hash,sourceVersion:source.version,input,upstream,configHash:taskConfig,
-    promptHash,schema:"1",validator:"1",ns:c.job.ns}));
+    promptHash,schema:"1",validator:validatorVersion,algorithm:stage==="subject_matcher"?matcherAlgorithmVersion:undefined,ns:c.job.ns}));
   const latest=history.filter(a=>a.stage===stage).at(-1);
   const prior=latest?.status==="accepted"?await c.store.get(c.job.id,latest.id):latest;
   if(reuse && prior?.status==="accepted" && prior.identity===identity && prior.checkpoint!==undefined){
     prior.reused=true;await c.store.update(c.job,prior);c.upstream.push(prior.id);return prior.checkpoint as T;
   }
-  let a=await c.store.start(c.job,{stage,identity,sourceVersion:source.version,sourceHash:source.hash,upstreamArtifactIds:upstream,operation:c.operation,releaseId:executionRelease()?.release_id,promptHash,schemaVersion:"1",validatorVersion:"1",taskConfigHash:digest(canonical(taskConfig))});
+  let a=await c.store.start(c.job,{stage,identity,sourceVersion:source.version,sourceHash:source.hash,upstreamArtifactIds:upstream,operation:c.operation,releaseId:executionRelease()?.release_id,promptHash,schemaVersion:"1",validatorVersion,taskConfigHash:digest(canonical(taskConfig))});
   let calls=0;
   try {
     const value=await candidate.run({context:c,artifact:a},()=>withGenerationCapture({
       reserve:async(metadata)=>{
         // Each provider attempt has its own immutable output, including transient failures.
-        if(calls++>0){a.status="failed";a.finishedAt=new Date().toISOString();await c.store.update(c.job,a);a=await c.store.start(c.job,{stage,identity,sourceVersion:source.version,sourceHash:source.hash,upstreamArtifactIds:upstream,operation:c.operation,releaseId:executionRelease()?.release_id,promptHash,schemaVersion:"1",validatorVersion:"1",taskConfigHash:digest(canonical(taskConfig))});candidate.getStore()!.artifact=a;}
+        if(calls++>0){a.status="failed";a.finishedAt=new Date().toISOString();await c.store.update(c.job,a);a=await c.store.start(c.job,{stage,identity,sourceVersion:source.version,sourceHash:source.hash,upstreamArtifactIds:upstream,operation:c.operation,releaseId:executionRelease()?.release_id,promptHash,schemaVersion:"1",validatorVersion,taskConfigHash:digest(canonical(taskConfig))});candidate.getStore()!.artifact=a;}
         await c.store.reserve(c.job,identity);
         if(metadata){a.metadata=metadata;await c.store.update(c.job,a);}
       },

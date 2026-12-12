@@ -2,7 +2,7 @@ import { test, expect } from "vitest";
 import { ParserLLMOutputSchema } from "../server/llm/schema/parser";
 import { schemas, outputSchema } from "../server/llm/schema/registry";
 import { parseSource, resolveQuotePosition, type Parsed } from "../server/graph/parser";
-import { matchSubjects, resolveSubjects } from "../server/graph/subject-matcher";
+import { matchSubjects } from "../server/graph/subject-matcher";
 import type { RawSource } from "../server/graph/ingest-queue";
 import type { CompilerLLM } from "../server/graph/compiler";
 const signal = () => AbortSignal.timeout(5000);
@@ -24,10 +24,10 @@ test("parser normalizes optional fields and UTF-16 evidence while accepting sema
   expect(schema.properties.subjects.items.properties).not.toHaveProperty("position");
   expect(()=>ParserLLMOutputSchema.parse({...output,subjects:[{...output.subjects[0],position:3}]})).toThrow();
 });
-test("quote resolution rejects missing, repeated, overlapping and split UTF-16 evidence", async () => {
+test("quote resolution accepts repeated and overlapping but rejects missing and split UTF-16 evidence", async () => {
   expect(resolveQuotePosition("😀 unique", "unique")).toBe(3);
-  expect(()=>resolveQuotePosition("Bob. Bob.","Bob")).toThrow("needs_review");
-  expect(()=>resolveQuotePosition("aaa","aa")).toThrow("needs_review");
+  expect(resolveQuotePosition("Bob. Bob.","Bob")).toBe(0);
+  expect(resolveQuotePosition("aaa","aa")).toBe(0);
   expect(()=>resolveQuotePosition("Bob","Alice")).toThrow("SPAN_INVALID");
   const raw={...output,subjects:[{...output.subjects[0],quote:"\ude00"}],narratives:[],stableAttributes:[]};
   await expect(parseSource({json:async()=>raw},source("😀"),signal())).rejects.toThrow("SPAN_INVALID");
@@ -36,32 +36,32 @@ function incoming(identity?:string):Parsed {
   return {subjects:[{ref:"hub",name:"FH",type:"system",identity,aliases:[],grouping:"independent",quote:"FH is the FeatureHub service",position:0}],narratives:[],stableAttributes:[]};
 }
 const canonical=()=>matchSubjects({...incoming("FeatureHub production service"),subjects:[{...incoming("FeatureHub production service").subjects[0],name:"FeatureHub"}]},[])[0].subject!;
-const decide=(decisions:unknown[]):CompilerLLM=>({json:async()=>({decisions})});
-test("missing identities never share placeholder keys or auto-match by name", async () => {
-  expect(matchSubjects(incoming(),[])[0].status).toBe("unresolved");
-  const prior=canonical();
-  expect(matchSubjects(incoming(),[prior])[0].status).toBe("unresolved");
-  await expect(resolveSubjects(incoming(),[],decide([{ref:"hub",action:"create"}]),signal())).rejects.toThrow("IDENTITY_UNCERTAIN");
-  const nameOnly={...incoming("FH")};
-  const named=matchSubjects(nameOnly,[])[0].subject!;
-  expect(matchSubjects(nameOnly,[named])[0].status).toBe("unresolved");
+test("identity keys use name fallback and exact normalized matching only",()=>{
+  const named=matchSubjects(incoming(),[])[0].subject;
+  expect(named.identityKey).toBe("system:fh");
+  expect(matchSubjects(incoming(),[named])[0].status).toBe("matched");
+  expect(matchSubjects(incoming("ＦＨ"),[named])[0].subject.subjectId).toBe(named.subjectId);
+  expect(matchSubjects(incoming("different"),[named])[0].status).toBe("create");
+  expect(matchSubjects(incoming(),[canonical()])[0].status).toBe("create");
 });
-test("semantic matching preserves canonical IDs, key, Wiki, section and aliases", async () => {
-  const prior={...canonical(),aliases:["FeatureHub Service"]};
-  for(const identity of [undefined,"FH production service"]){
-    const input=incoming(identity);
-    const matches=await resolveSubjects(input,[prior],decide([{ref:"hub",action:"matched",subjectId:prior.subjectId}]),signal());
-    expect(matches[0].subject).toEqual({...prior,aliases:["FeatureHub Service","FH"]});
-    expect(input.subjects[0].identity).toBe(identity);
-  }
+test("matcher accumulates batch aliases and preserves canonical metadata",()=>{
+  const parsed=incoming();
+  parsed.subjects.push({...parsed.subjects[0],ref:"second",name:"Another",identity:"FH",aliases:["Service"]});
+  const matches=matchSubjects(parsed,[]);
+  expect(matches.map(m=>m.status)).toEqual(["create","matched"]);
+  expect(matches[0].subject).toEqual(matches[1].subject);
+  expect(matches[1].subject).toMatchObject({canonicalName:"FH",aliases:["Service","Another"]});
 });
-test("matcher rejects foreign candidates, duplicate or missing decisions and parent changes", async () => {
+test("matcher rejects empty identities, missing/cyclic parents, duplicate keys and ID conflicts",()=>{
+  expect(()=>matchSubjects(incoming(" "),[])).toThrow("Empty");
   const prior=canonical();
-  for(const decisions of [[],[{ref:"hub",action:"matched",subjectId:"foreign"}],[{ref:"hub",action:"unresolved"}],
-    [{ref:"hub",action:"matched",subjectId:prior.subjectId},{ref:"hub",action:"create"}]]){
-    await expect(resolveSubjects(incoming(),[prior],decide(decisions),signal())).rejects.toThrow();
-  }
-  await expect(resolveSubjects(incoming(),[{...prior,parentSubjectId:"different-parent"}],decide([{ref:"hub",action:"matched",subjectId:prior.subjectId}]),signal())).rejects.toThrow("parent/type");
+  expect(()=>matchSubjects(incoming("FeatureHub production service"),[prior,{...prior,subjectId:"other"}])).toThrow("Duplicate");
+  const parsed=incoming();parsed.subjects[0].parentRef="missing";
+  expect(()=>matchSubjects(parsed,[])).toThrow("Missing");
+  parsed.subjects[0].parentRef="hub";
+  expect(()=>matchSubjects(parsed,[])).toThrow("cycle");
+  const named=matchSubjects(incoming(),[])[0].subject;
+  expect(()=>matchSubjects(incoming(),[{...named,identityKey:"other"}])).toThrow("ID conflict");
 });
 
 test("parent grouping is derived with unknown child identity and time references remain structural",async()=>{
@@ -96,8 +96,10 @@ test("abstractor maps semantic self edges, state aliases and certainty without c
   expect(()=>RelationOutputSchema.parse({edges:[{...proposal,relation:"related_to"}]})).toThrow();
   await expect(compile({stateProperty:"status"})).rejects.toThrow("STATE_EVENT_CONFLICT");
   await expect(compile({fromRef:"foreign"})).rejects.toThrow("REF_INVALID");
-  await expect(abstractRelations({json:async()=>({edges:[proposal]})},parsed,matches,
-    {...raw,provenance:{} as RawSource["provenance"],evidence:{user:"",confirmed:false,assistants:[raw.content]}},undefined,signal())).rejects.toThrow("ATTRIBUTION_UNCERTAIN");
+  const unverified=await abstractRelations({json:async()=>({edges:[proposal]})},parsed,matches,
+    {...raw,provenance:{} as RawSource["provenance"],evidence:{user:"",confirmed:false,assistants:[raw.content]}},undefined,signal());
+  expect(unverified.edges[0].attribution).toBe("assistant_unverified");
+  expect(unverified.edges[0].evidence[0].attribution).toBe("assistant_unverified");
 });
 
 test("temporal views keep inferred/disputed states and associations out of confirmed state and event anchors", async()=>{
@@ -120,4 +122,38 @@ test("temporal views keep inferred/disputed states and associations out of confi
   const association={...base,edgeId:"association",factKind:"event" as const,stateSlotKey:undefined,relationType:"association" as const};
   expect(temporalView([base,association],{mode:"current"}).find(r=>r.edge.edgeId==="known")?.view).toBe("latest");
   expect(resolveQueryTime({kind:"after_event",confidence:"uncertain"},undefined,[association]).confidence).toBe("uncertain");
+});
+
+test("minimal validator accepts normalized names/aliases and contextual parent with repeated evidence",async()=>{
+ const raw={subjects:[
+  {ref:"p",name:"FeatureHub",type:"system",quote:"FH is a service."},
+  {ref:"c",name:"Cache component",identity:"stable cache",aliases:["fast storage"],type:"component",parentRef:"p",quote:"It uses Redis."},
+ ],narratives:[],stableAttributes:[]};
+ const parsed=await parseSource({json:async()=>raw},source("FH is a service. It uses Redis. It uses Redis."),signal());
+ expect(parsed.subjects[1]).toMatchObject({name:"Cache component",identity:"stable cache",position:17,aliases:["fast storage"]});
+ expect(resolveQuotePosition("😀 \ude00","\ude00")).toBe(3);
+ expect(()=>resolveQuotePosition("😀","\ud83d")).toThrow("SPAN_INVALID");
+ const matches=matchSubjects(parsed,[]);
+ expect(matches[1].subject.wikiPageId).toBe(matches[0].subject.wikiPageId);
+ for(const parentRef of ["missing","c"]){
+  await expect(parseSource({json:async()=>({...raw,subjects:[raw.subjects[0],{...raw.subjects[1],parentRef}]})},source("FH is a service. It uses Redis."),signal())).rejects.toThrow("parent");
+ }
+});
+
+test("person and system exact names match while component parents stay separate",()=>{
+ for(const type of ["person","system"] as const){
+  const parsed=incoming();parsed.subjects[0].type=type;
+  const subject=matchSubjects(parsed,[])[0].subject;
+  expect(matchSubjects(parsed,[subject])[0]).toMatchObject({status:"matched",subject});
+ }
+ const parsed=incoming();parsed.subjects=[
+  {...parsed.subjects[0],ref:"p1",identity:"first"},
+  {...parsed.subjects[0],ref:"p2",identity:"second"},
+  {...parsed.subjects[0],ref:"c1",name:"Cache",type:"component",parentRef:"p1",grouping:"component-of"},
+  {...parsed.subjects[0],ref:"c2",name:"Cache",type:"component",parentRef:"p2",grouping:"component-of"},
+ ];
+ const matches=matchSubjects(parsed,[]);
+ expect(matches[2].subject.subjectId).not.toBe(matches[3].subject.subjectId);
+ expect(matches[2].subject.wikiPageId).toBe(matches[0].subject.wikiPageId);
+ expect(matches[3].subject.wikiPageId).toBe(matches[1].subject.wikiPageId);
 });

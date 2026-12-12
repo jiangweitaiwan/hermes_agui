@@ -1,3 +1,5 @@
+import {captureGeneration} from "../server/llm/generation";
+import {ValidationError,result,issue} from "../server/llm/validation/pipeline";
 import { afterEach,expect,test } from "vitest";
 import { mkdtempSync,rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +13,7 @@ afterEach(async()=>{for(const close of cleanup.splice(0).reverse())await close()
 async function fixture(){
  const root=mkdtempSync(join(tmpdir(),"ingest-inspector-api-")),store=new WikiStore(join(root,"wiki")),provider=new WikiGraphProvider(store);
  const app=createApplication(Object.fromEntries(["a","b"].map(id=>[id,{agentUrl:"http://localhost/agent",token:"fixture",memory:{key:"fixture",principal:"owner",projectId:"project"}}])),{
- graph:{provider,authorize:()=>true},evolutionTimer:false,evolution:{provider,graphCompilerVersion:"v2",compiler:{async json(){return {subjects:[{ref:"a",name:"Alice",type:"person",identity:"Alice",aliases:[],quote:"Alice"}],narratives:[],stableAttributes:[]};}}},
+ graph:{provider,authorize:()=>true},evolutionTimer:false,evolution:{provider,graphCompilerVersion:"v2",compiler:{async json(){const raw={subjects:[{ref:"a",name:"Alice",type:"person",identity:"Alice",aliases:[],quote:"Alice"}],narratives:[],stableAttributes:[]};await captureGeneration(JSON.stringify(raw),{provider:"fixture",model:"legacy",durationMs:1});throw new ValidationError(result("v2-parser",[issue("v2-parser","evidence","SEMANTIC_UNCERTAIN","needs_review")]));}}},
  management:{registryPath:join(root,"bots.sqlite"),hostUrl:"http://localhost",hostToken:"fixture",users:[{ownerId:"owner",principal:"owner",projectId:"project",token:"owner-token"}],templates:[]}});
  await app.ready;cleanup.push(async()=>{await app.close();store.close();rmSync(root,{recursive:true,force:true});});
  const ns={principal:"owner",projectId:"project",botId:"a",visibility:"project_shared" as const},queue=app.evolution!.queue;

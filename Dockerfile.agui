@@ -11,7 +11,7 @@ WORKDIR /contract
 COPY examples/copilotkit/package.json examples/copilotkit/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY examples/copilotkit/server/ server/
-RUN node --import tsx --input-type=module -e 'import {hash,taskManifest} from "./server/llm/control-contract.ts"; console.log(JSON.stringify({taskFingerprint:hash(taskManifest())}));' > llm_task_contract.json
+RUN node --import tsx --input-type=module -e 'import {deployedTaskContract} from "./server/llm/control-contract.ts"; console.log(JSON.stringify(deployedTaskContract()));' > llm_task_contract.json
 
 FROM debian:trixie-20261020@sha256:4c25275446ca371766b8b093c696782eabce06263fccacb8d5d813b3dc44b308 AS sqlite_build
 ARG SQLITE_AUTOCONF_VERSION=3530400

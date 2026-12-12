@@ -11,7 +11,6 @@ export function validateParsed(source:RawSource,parsed:Parsed) {
   const refs=new Set(parsed.subjects.map(s=>s.ref));
   for(const item of [...parsed.subjects,...parsed.narratives,...parsed.stableAttributes])issues.push(...validateSpan(source,item).issues);
   if(refs.size!==parsed.subjects.length||new Set(parsed.narratives.map(n=>n.ref)).size!==parsed.narratives.length)issues.push(issue(stage,"domain","REF_INVALID"));
-  issues.push(...identityIssues(parsed));
   for(const n of parsed.narratives){
     if(n.subjectRefs.some(r=>!refs.has(r)))issues.push(issue(stage,"domain","REF_INVALID"));
     if(n.timeText && !n.quote.includes(n.timeText))issues.push(issue(stage,"domain","TEMPORAL_INVALID"));
@@ -22,25 +21,6 @@ export function validateParsed(source:RawSource,parsed:Parsed) {
     if(!refs.has(a.subjectRef))issues.push(issue(stage,"domain","REF_INVALID"));
   }
   return result(stage,issues,["evidence","domain"]);
-}
-
-/** A grouped component may omit a modifier ("本機快取" → "快取"), never invent characters. */
-function subsequence(name:string,quote:string):boolean {
-  let position=0;
-  for(const character of name){const next=quote.indexOf(character,position);if(next<0)return false;position=next+character.length;}
-  return true;
-}
-
-function identityIssues(parsed:Parsed):Issue[]{
-  const stage="v2-parser",issues:Issue[]=[];
-  for(const s of parsed.subjects){
-    const canonicalComponent=s.type==="component" && !!s.parentRef && (s.identity===undefined || s.identity===s.name) && subsequence(s.name,s.quote);
-    if(((s.identity !== undefined && !s.quote.includes(s.identity))||!s.quote.includes(s.name))&&!canonicalComponent)issues.push(issue(stage,"domain","IDENTITY_UNCERTAIN","needs_review"));
-    for(const alias of s.aliases){
-      if(alias.normalize("NFKC").toLowerCase()!==s.name.normalize("NFKC").toLowerCase() && !s.quote.includes(`${s.name}（${alias}）`) && !s.quote.includes(`${s.name} (${alias})`))issues.push(issue(stage,"domain","IDENTITY_UNCERTAIN","needs_review"));
-    }
-  }
-  return issues;
 }
 
 function utf16Boundary(text:string,position:number):boolean {

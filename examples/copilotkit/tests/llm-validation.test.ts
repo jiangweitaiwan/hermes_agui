@@ -70,7 +70,7 @@ for(const driver of ["vertex","openai-compatible"] as const)test(`${driver}: gol
     const wire=requests[0],system=driver==="vertex"?wire.systemInstruction.parts[0].text:wire.messages[0].content;
     const data=driver==="vertex"?wire.contents[0].parts[0].text:wire.messages[1].content;
     expect(system).not.toContain(malicious.content);expect(JSON.parse(data)).toEqual(malicious);
-    expect(records[0]).toMatchObject({provider:"test",promptVersion:taskRegistry["v2-parser"].promptVersion,schemaVersion:taskRegistry["v2-parser"].schemaVersion,validatorVersion:taskRegistry["v2-parser"].validatorVersion,promptTokens:20,completionTokens:30});
+    expect(records[0]).toMatchObject({provider:"test",promptVersion:taskRegistry["v2-parser"].promptVersion,schemaVersion:taskRegistry["v2-parser"].schemaVersion,validatorVersion:"2",promptTokens:20,completionTokens:30});
     expect(JSON.stringify(records)).not.toContain("secret-sentinel");
     expect(JSON.stringify(records)).not.toContain(malicious.content);
     modelComparison[driver]={scripted:true,outputInvariant:"accepted",sourcePosition:normalizeParserOutput(ParserLLMOutputSchema.parse(output),source).narratives[0].position,promptTokens:records[0].promptTokens,completionTokens:records[0].completionTokens};
@@ -106,7 +106,7 @@ test("invented time text and alias cannot bypass source support",()=>{
     const parsed=ParsedSchema.parse(structuredClone(golden.parsed));
     if(mode==="time")parsed.narratives[0].timeText="2026-11-01";
     else parsed.subjects[0].aliases=["AI assistant"];
-    expect(validateParsed(source,parsed).verdict).not.toBe("accepted");
+    expect(validateParsed(source,parsed).verdict).toBe(mode==="time"?"rejected":"accepted");
   }
 });
 

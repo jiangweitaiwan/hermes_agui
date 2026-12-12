@@ -5,7 +5,7 @@ import type { ControlStore, Release } from "./control-store";
 import { RegistryLLM, type ClientDependencies } from "./client";
 import { withRelease } from "./execution-release";
 import { parseSource, type Parsed } from "../graph/parser";
-import { resolveSubjects } from "../graph/subject-matcher";
+import { matchSubjects } from "../graph/subject-matcher";
 import { abstractRelations } from "../graph/relation-abstractor";
 import { QueryParser } from "../graph/query-parser";
 import { Storyteller } from "../memory/storyteller";
@@ -37,11 +37,11 @@ export async function playgroundSnapshot(snapshot:Snapshot,input:z.infer<typeof 
         const parsed:Parsed=input.mode==="v2-parser"||input.mode==="ingest"?await parseSource(llm,source,bounded):{subjects:[],narratives:[],stableAttributes:[]};
         if(input.mode==="v2-parser")output=parsed;
         else if(input.mode==="v2-subject-disambiguation"){
-          // Force the production matcher path with a bounded synthetic homonym collision.
+          // Retain the legacy playground mode as a deterministic matcher preview.
           parsed.subjects=[{ref:"s",name:"Bob",identity:"Bob engineer",type:"person",aliases:[],grouping:"independent",quote:"Bob engineer",position:0}];
-          output=await resolveSubjects(parsed,[{subjectId:"synthetic-bob",canonicalName:"Bob",type:"person",identityKey:"person:bob doctor",aliases:[],wikiPageId:"synthetic",sectionKey:"synthetic"}],llm,bounded);
+          output=matchSubjects(parsed,[{subjectId:"synthetic-bob",canonicalName:"Bob",type:"person",identityKey:"person:bob doctor",aliases:[],wikiPageId:"synthetic",sectionKey:"synthetic"}]);
         }else{
-          const matches=await resolveSubjects(parsed,[],llm,bounded);
+          const matches=matchSubjects(parsed,[]);
           output=await abstractRelations(llm,parsed,matches,source,undefined,bounded);
         }
       }

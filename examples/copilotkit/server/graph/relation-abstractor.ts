@@ -1,5 +1,5 @@
 import { validateRelation } from "../llm/validation/relation";
-import { requireAccepted, issue, result } from "../llm/validation/pipeline";
+import { requireAccepted } from "../llm/validation/pipeline";
 import { promptFor } from "../llm/prompts/registry";
 import type { CompilerLLM } from "./compiler";
 import type { Parsed } from "./parser";
@@ -25,7 +25,6 @@ export async function abstractRelations(llm: CompilerLLM, parsed: Parsed, matche
     const from = subjects.get(proposal.fromRef), to = subjects.get(proposal.toRef);
     if (!n || !n.subjectRefs.includes(proposal.fromRef) || !n.subjectRefs.includes(proposal.toRef)) throw new Error("Relation outside narrative");
     if (!from || !to) throw new Error("Unresolved relation subject");
-    if(evidence(source,{quote:n.quote,position:n.position}).attribution==="assistant_unverified")requireAccepted(result("v2-relations",[issue("v2-relations","evidence","ATTRIBUTION_UNCERTAIN","needs_review")]));
     const time = times.get(n.ref)!;
     const eventId = `event_${digest(JSON.stringify([source.hash,n.eventRef,reference?.instant ?? source.id])).slice(0,32)}`;
     if (!events.has(eventId)) events.set(eventId,{eventId,title:n.text,summary:n.text,time});

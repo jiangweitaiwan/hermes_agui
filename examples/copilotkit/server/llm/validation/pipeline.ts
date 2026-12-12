@@ -6,7 +6,7 @@ export type Layer = "output" | "evidence" | "domain" | "persistence";
 export type IssueCode = "OUTPUT_TRUNCATED" | "OUTPUT_SIZE_LIMIT_EXCEEDED" | "CALL_BUDGET_EXHAUSTED" | "REQUEST_ABORTED" | "PROVIDER_AUTH" | "PROVIDER_QUOTA" | "PROVIDER_UNAVAILABLE" | "OUTPUT_INVALID" | "SPAN_INVALID" | "SOURCE_CHANGED" | "REF_INVALID" | "IDENTITY_UNCERTAIN" | "SEMANTIC_UNCERTAIN" | "ATTRIBUTION_UNCERTAIN" | "TEMPORAL_INVALID" | "STATE_EVENT_CONFLICT" | "PERSISTENCE_CONFLICT";
 export interface Issue { stage:string; layer:Layer; code:IssueCode; verdict:Exclude<Verdict,"accepted">; path?:string; details?:Record<string,unknown> }
 export interface ValidationResult { stage:string; validatorVersion:string; checkedLayers:Layer[]; verdict:Verdict; issues:Issue[]; retryable?:boolean; category?:string; code?:string }
-export const validatorVersion="1";
+export const validatorVersion="2";
 export function result(stage:string, issues:Issue[]=[],checkedLayers:Layer[]=["output"]):ValidationResult {
   return {stage,validatorVersion,checkedLayers,verdict:issues.some(i=>i.verdict==="rejected")?"rejected":issues.length?"needs_review":"accepted",issues};
 }

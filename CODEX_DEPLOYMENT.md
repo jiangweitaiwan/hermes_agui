@@ -113,3 +113,40 @@ Jobs created before Inspector show “Stage details unavailable. This job was cr
 Ingest Inspector was enabled.” No historical LLM calls are fabricated. Drain older workers
 before enabling review operations; an older UI does not understand `needs_review`. Prefer a
 forward fix after migration 020 instead of dropping tables, pins or review data during rollback.
+
+## Graph Memory Ingest Simplification MVP（2026-12-12）
+
+本次只完成程式與回歸驗證，未部署 production、未清除資料。部署新版
+Runtime/API、Graph Worker、Frontend 與 Python Host（依現有服務映像發布流程）。
+Host 映像重建會由既有 contract build stage 打包目前與上一版明確契約 fingerprint，
+以便舊 release 與新 Parser prompt release 均能載入；不新增部署服務或配置權限。沿用已部署的 migration 020，沒有新增 migration，也不需更動
+embedding 維度、token budgets、retry、Cloud Tasks 或基礎設施。
+
+本節更新前一節 smoke 的政策預期：重複 quote 與非逐字 identity/alias 不再
+觸發 needs_review，Matcher 改為 deterministic，assistant_unverified 可發布並保留標記。
+既有 Matcher 模型/registry/已發布設定暫留，前端標示 Inactive / Deprecated，
+不用刪除設定或新增 provider。Matcher 舊為條件式呼叫，不代表每筆固定省一次 LLM。
+
+部署後使用隔離測試 namespace 執行以下 smoke：
+
+1. Document 輸入計畫書的 Alice / FeatureHub / Redis 範例，保留兩個相同
+   `FeatureHub 使用 Redis。`。確認 Parser accepted、重複 quote 定位第一個有效位置，
+   identity 可為 `FeatureHub maintainer Alice`，Redis 可無 identity。
+2. Inspector 確認既有 stage 邊界、Raw Output、Normalized JSON、Issues、Token Usage
+   仍可讀。subject_matcher 顯示 matched/create 與 0 LLM calls，沒有 provider attempt/token。
+   活躍生成僅 Parser/Relations，Publish 及 Embedding accepted。
+3. Session 使用只出現在 Assistant 回覆的測試知識，確認 Publish/Embedding 完成，
+   Edge/Evidence 仍為 assistant_unverified；確認其他 Bot/namespace 看不到原始證據。
+4. 讀取舊 Published Config，確認可啟動與新 ingest，不呼叫 Matcher provider。
+   舊設定/prompt 不回寫；如需新 Parser prompt，沿用既有 Draft → Validate → Publish，
+   同步既有 Host code-contract 配置產生流程。舊 release 的 prompt 保持原 pin。
+5. 找一筆有完整 Raw Output 的舊 parser needs_review，選原 artifact → Revalidate Evidence
+   （可不指定重複 quote correction）。確認舊 artifact 保留、新 accepted artifact 的
+   Validator 為 2，worker 繼續完成。Raw 缺失/無效時重新執行 Parser；無效 correction、
+   source 變更、lease 衝突仍拒絕。不直接修改 job verdict 或 Raw JSON。
+6. 模擬 Relations/provider 或 publication 失敗，使用既有 Resume；確認相容 checkpoint
+   重用，舊 Validator 1 / Matcher 舊演算法 checkpoint 不重用，其下游同步失效。
+   completed job 不重新 publish；Embedding 故障使用 Retry Embedding，只補缺失向量。
+
+無歷史 Graph 批次重跑或 migration。詳細測試與限制見
+`docs/GRAPH_MEMORY_INGEST_SIMPLIFICATION_MVP_REPORT.md`。

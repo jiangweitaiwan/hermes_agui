@@ -22,7 +22,8 @@ def source_control_policy(raw):
     if secret is not None and (not isinstance(secret, str) or not re.fullmatch(r"projects/[a-zA-Z0-9-]+/secrets/[a-zA-Z0-9_-]+", secret)):
         raise ValueError("Invalid credential secret")
     contract = json.loads(Path(__file__).with_name("llm_task_contract.json").read_text())
-    return {**raw, "taskFingerprint": contract["taskFingerprint"]}
+    return {**raw, "taskFingerprint": contract["taskFingerprint"],
+            "compatibleTaskFingerprints": contract.get("compatibleTaskFingerprints", [])}
 
 
 class ManagedResolver:
@@ -75,7 +76,8 @@ def validate_snapshot(snapshot, expected_hash, policy):
         raise ValueError("Invalid release contract")
     if (type(snapshot["version"]) is not int or snapshot["version"] != 1 or snapshot["contract"] != "management-part-2"
             or canonical_hash(snapshot) != expected_hash
-            or snapshot["codeTaskFingerprint"] != policy["taskFingerprint"]
+            or snapshot["codeTaskFingerprint"] not in [policy["taskFingerprint"],
+                *policy.get("compatibleTaskFingerprints", [])]
             or canonical_hash(snapshot["tasks"]) != snapshot["taskFingerprint"]):
         raise ValueError("Incompatible release contract")
     registry = parse_registry(snapshot["llm"])

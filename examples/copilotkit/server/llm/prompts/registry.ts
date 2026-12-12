@@ -12,7 +12,7 @@ const rules: Readonly<Record<string,string>> = Object.freeze({
 });
 export interface Prompt { readonly id:string; readonly version:string; readonly rule:string }
 const grounding:Readonly<Record<string,string>>=Object.freeze({
-  "v2-parser":" Semantic narrative and stable attribute text may be rewritten for clarity without adding unsupported facts. Every item needs an exact, continuous source quote sufficient to support its complete meaning. Include enough context to locate a unique quote; split narratives when a single continuous quote cannot support the whole meaning. Identity and aliases require explicit quoted support. Never generate positions, grouping, database IDs, hashes, UTC timestamps or timeExpression.",
+  "v2-parser":" Semantic narrative and stable attribute text may be rewritten for clarity without adding unsupported facts. Every item needs an exact, continuous source quote sufficient to support its complete meaning. Repeated quotes are allowed; use enough supporting context; split narratives when a single continuous quote cannot support the whole meaning. Names, identities and aliases may be semantically normalized from source context; parent relationships may be inferred from context. Never invent unsupported facts. Prefer stable identity without transient events, dates or versions. Example: Alice 是 FeatureHub 的主要維護人。 supports identity FeatureHub maintainer Alice. Never generate positions, grouping, database IDs, hashes, UTC timestamps or timeExpression.",
   "v2-relations":" Every edge must be supported by its narrative original evidence. Descriptions and relation labels may be rewritten for clarity without introducing unsupported facts. narrativeRef is the only evidence reference; never generate source IDs, database IDs, timestamps or hashes. Preserve reported, inferred or disputed certainty; never relabel inference or disputes as reported. Assistant content remains unverified.",
 });
 const legacy = new Set(["analysis","generation","merge"]);
@@ -32,4 +32,11 @@ export function promptFor(stage:string, version?:string):Prompt {
 }
 export function systemPrompt(stage:string):string {
   return (promptContext()?.tasks[stage] as PromptSelection|undefined)?.prompt ?? baselineSystemPrompt(stage);
+}
+
+/** Previous deployed contract is accepted only when verifying immutable published releases. */
+export function legacyIngestSystemPrompt(stage:string):string {
+  if(stage!=="v2-parser")return baselineSystemPrompt(stage);
+  const groundingV1=" Semantic narrative and stable attribute text may be rewritten for clarity without adding unsupported facts. Every item needs an exact, continuous source quote sufficient to support its complete meaning. Include enough context to locate a unique quote; split narratives when a single continuous quote cannot support the whole meaning. Identity and aliases require explicit quoted support. Never generate positions, grouping, database IDs, hashes, UTC timestamps or timeExpression.";
+  return `${instruction}\n${rules[stage]}${groundingV1}\n${stage}`;
 }

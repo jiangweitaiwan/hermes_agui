@@ -18,7 +18,7 @@ export function LLMPrompts({tab,onSaved}:Props){
     return ()=>{current=false;controller.current?.abort();};
   },[task,tab]);
   return <section aria-label={tab}>
-    <label>Task<select value={task} onChange={e=>setTask(e.target.value)}>{tasks.filter(t=>tab!=="Schemas"||t!=="agent_primary").map(t=><option key={t}>{t}</option>)}</select></label>
+    <label>Task<select value={task} onChange={e=>setTask(e.target.value)}>{tasks.filter(t=>tab!=="Schemas"||t!=="agent_primary").map(t=><option key={t} value={t}>{t}{t==="v2-subject-disambiguation"?" (Inactive / Deprecated)":""}</option>)}</select></label>
     {busy&&<p role="status">處理中…</p>}{error&&<p role="alert">{error}</p>}
     {tab==="Prompts"&&data&&<>
       <p>Active {data.active?.promptVersion??"legacy/unknown"} → Draft {data.draft.promptVersion}</p>
@@ -38,7 +38,7 @@ export function LLMPrompts({tab,onSaved}:Props){
     {tab==="Schemas"&&view!=null&&<><p>唯讀 Zod provider projection；完整語義規則由 server validators 執行。</p><pre>{JSON.stringify(view,null,2)}</pre><button onClick={()=>void action(async()=>navigator.clipboard.writeText(JSON.stringify(view,null,2)))}>複製</button></>}
     {tab==="Playground"&&<>
       <p>Baseline / candidate 使用相同輸入及 synthetic upstream context。無資料發布、工具或 Cloud Tasks。Matcher/relations/story 的單 stage 使用固定 synthetic context；retrieval 不執行向量搜尋。</p>
-      <label>Mode<select value={mode} onChange={e=>setMode(e.target.value)}>{[...tasks.filter(t=>t.startsWith("v")),"ingest","retrieval"].map(t=><option key={t}>{t}</option>)}</select></label>
+      <label>Mode<select value={mode} onChange={e=>setMode(e.target.value)}>{[...tasks.filter(t=>t.startsWith("v")),"ingest","retrieval"].map(t=><option key={t} value={t}>{t}{t==="v2-subject-disambiguation"?" (Inactive / Deprecated)":""}</option>)}</select></label>
       <label>Synthetic input<textarea maxLength={4000} rows={6} value={input} onChange={e=>setInput(e.target.value)}/></label>
       <label><input type="checkbox" checked={egress} onChange={e=>setEgress(e.target.checked)}/>確認向已批准 Provider 傳送此測試文字（勿輸入真實 session 或秘密）</label>
       <button disabled={busy||!egress||!input.trim()} onClick={()=>void action(async()=>{
