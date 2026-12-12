@@ -278,8 +278,8 @@ def test_durable_host_delegates_and_redelivers_graph_completion(tmp_path, native
             with httpx.Client(timeout=10) as client:
                 dispatcher = GraphCompletionDispatcher(profiles, client, completion_url, graph_token)
                 assert client.post(completion_url, json={}).status_code == 401
-                # Deliver both turns after terminal. The short child answer is
-                # skipped by the same Graph policy used for stream ingestion.
+                # Deliver both nonempty turns after terminal. Assistant-only knowledge
+                # is retained as unverified under the simplification policy.
                 with closing(sqlite3.connect(tmp_path / "graph" / "wiki.sqlite")) as graph:
                     assert graph.execute("SELECT count(*) FROM ingest_jobs").fetchone() == (0,)
                 first = outbox.dispatch_once(dispatcher)
@@ -320,8 +320,10 @@ def test_durable_host_delegates_and_redelivers_graph_completion(tmp_path, native
                 assert retry is not None and retry.id == lost_ack.id and retry.attempt == 2
                 assert outbox.claim() is None
             with closing(sqlite3.connect(tmp_path / "graph" / "wiki.sqlite")) as graph:
-                assert graph.execute("SELECT count(*) FROM ingest_jobs").fetchone() == (1,)
-                assert knowledge in graph.execute("SELECT content FROM document_sources").fetchone()[0]
+                assert graph.execute("SELECT count(*) FROM ingest_jobs").fetchone() == (2,)
+                contents = [row[0] for row in graph.execute("SELECT content FROM document_sources")]
+                assert sum(knowledge in content for content in contents) == 1
+                assert all("Assistant-unverified finding" in content for content in contents)
             request = payload(runId=str(uuid4()), messages=[{"id": "next", "role": "user", "content": "continue"}])
             response = httpx.post(f"{runtime_url}/api/copilotkit/agent/researcher/run", json=request, timeout=90)
             output = events(response)
