@@ -42,7 +42,7 @@ steps:
         docker network create llm-schema
         docker run -d --name llm-schema-pg --network llm-schema \
           --env POSTGRES_USER=hermes --env POSTGRES_HOST_AUTH_METHOD=trust \
-          postgres:17@sha256:b60e90042aa6b8dbecd58e224b3e36114dbf8ad754465264c2476ad58a86e45c
+          pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
         for attempt in $$(seq 1 30); do
           docker exec llm-schema-pg pg_isready -U hermes && break
           sleep 1

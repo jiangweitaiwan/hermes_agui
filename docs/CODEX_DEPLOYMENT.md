@@ -146,7 +146,7 @@ changed by this deployment. Do not overwrite existing pauses or enable an unexpl
 
 ## 11. Frontend Deployment
 
-Production frontend is Vercel, separate from Cloud Run. Verify the connected Vercel project,
+Production frontend is https://hermes-agui.vercel.app/ on Vercel, separate from Cloud Run. Verify the connected Vercel project,
 public variables and backend URL before deploying the exact committed frontend. Build with
 `npm run build`. Never add backend credentials to Vite/public variables. If credentials or
 project linkage are unavailable, explicitly report frontend deployment as NOT_COMPLETED;
@@ -187,6 +187,7 @@ old clean bootstrap/reset/generation commands must never be run against an exist
 
 - Image-only upgrade of Host, Runtime/Worker and frontend; migration 020 must already exist.
 - No new secrets, env/config, GCP resources, credential rotation, vector changes or backfill.
+- Cloud Build schema validation uses the same pinned pgvector PG17 image as CI.
 - Host startup accepts the source-owned compatible fingerprint list (configuration cannot
   supply that field). Host build includes current and previous explicit task fingerprints. Keep existing published
   releases and prompts pinned; deterministic Matcher does not call its deprecated provider.
