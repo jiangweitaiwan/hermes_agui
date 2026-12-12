@@ -1,3 +1,8 @@
+> **Historical deployment sections:** GitHub deployment workflows and clean/recovery commands
+> in this document are superseded by [CODEX_DEPLOYMENT.md](CODEX_DEPLOYMENT.md).
+> Removed implementation references can be inspected in Git history at `6e6335e`.
+> Application behavior and the original test observations below are retained as history.
+
 # Event-driven Execution 實作報告
 
 日期：2026-11-28（Asia/Taipei）。本報告記錄 source 與本機驗收；沒有部署 GCP Staging、執行 Production SQL、修改 Production 排程或 Push main。

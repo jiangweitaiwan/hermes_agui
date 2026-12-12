@@ -39,7 +39,7 @@ await store.pool.query(`INSERT INTO hermes_agui_runtime.bot_registry(id,principa
 process.env.AGUI_LLM_DATABASE_URL=url.href;
 process.env.AGUI_LLM_ADMIN_DATABASE_URL=url.href;
 const {openControl}=await import("../../server/llm/control-bootstrap");
-const runtimeControl=await openControl(policy,llm);
+const runtimeControl=await openControl(policy,llm,true,false);
 await runtimeControl.releases!.close();await runtimeControl.adminStore!.close();
 let auth=new BotAuthentication([{ownerId:"prompt-owner",principal:"prompt-browser-admin",projectId:"project",token:"local-browser-prompt-only"},{ownerId:"owner",principal:"deployment-admin",projectId:"project",token:"local-browser-admin-only"},
   {ownerId:"member",principal:"ordinary-owner",projectId:"project",token:"local-browser-member-only"}]);

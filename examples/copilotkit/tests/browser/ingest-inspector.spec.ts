@@ -1,5 +1,5 @@
 import {test,expect} from "@playwright/test";
-test("Inspector browses raw/usage/history and corrects evidence through real API without Parser regeneration",async({page})=>{
+test("Inspector browses raw/usage/history and revalidates historical evidence through real API without Parser regeneration",async({page})=>{
  const errors:string[]=[];page.on("pageerror",e=>errors.push(e.message));
  await page.goto("/");await page.getByLabel("存取金鑰").fill("owner-secret");await page.getByRole("button",{name:"登入",exact:true}).click();
  await page.getByRole("button",{name:"Graph Memory",exact:true}).click();await page.getByRole("button",{name:"Ingest Jobs",exact:true}).click();
@@ -12,6 +12,10 @@ test("Inspector browses raw/usage/history and corrects evidence through real API
  await page.request.post("/api/testing/ingest/tick");
  await expect(page.getByRole("button",{name:/parser · accepted/})).toBeVisible();
  await page.getByRole("button",{name:/parser · accepted/}).click();await expect(page.getByText(/Checkpoint reused/).first()).toBeVisible();
+ await page.getByRole("button",{name:/subject matcher · accepted/}).click();
+ await expect(page.getByText(/Deterministic · matched \d+ · create \d+ · LLM calls 0/)).toBeVisible();
+ await page.getByRole("tab",{name:"Token Usage",exact:true}).click();await expect(page.getByText("Not applicable · deterministic stage",{exact:true})).toBeVisible();
+ await page.getByRole("button",{name:/parser · accepted/}).click();
  await expect(page.getByLabel("Historical Attempt").locator("option")).toHaveCount(2);
  await page.getByLabel("Historical Attempt").selectOption({label:"Attempt 1 · superseded"});await page.getByRole("tab",{name:"Raw Output",exact:true}).click();await expect(page.getByRole("region",{name:"Stage Inspector"}).getByText(/"quote":"Alice"/,{exact:false})).toBeVisible();
  await page.getByRole("button",{name:"View Source",exact:true}).click();await expect(page.getByText("Alice Alice",{exact:true})).toBeVisible();

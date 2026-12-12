@@ -66,7 +66,7 @@ test.skipIf(!databaseUrl)("PostgreSQL wiki publication fences competing revision
     ]);
     expect(updates.filter(result => result.status === "fulfilled")).toHaveLength(1);
     expect(updates.find(result => result.status === "rejected")).toMatchObject({ reason: new Error("Revision conflict") });
-    expect(await second.indexEmbeddings("test-model", originalSections, [[1]])).toBe(0);
+    expect(await second.indexEmbeddings("test-model", originalSections, [Array(2048).fill(1)])).toBe(0);
     expect(await second.indexedEmbeddings(namespaceId, "test-model")).toEqual([]);
     const active = await second.active(namespaceId, "database");
     expect(active?.revision).not.toBe(revision);

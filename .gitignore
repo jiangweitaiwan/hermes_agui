@@ -346,3 +346,6 @@ infografico/
 apps/desktop/.dist-build*
 
 draft/
+
+# Local Codex scratch, never included in build archives.
+/work/

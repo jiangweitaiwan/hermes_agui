@@ -1,10 +1,11 @@
 # Cloud Run deployment package
 
-The [LLM console CI/CD workflow](../../.github/workflows/llm-images.yml) builds and publishes images.
-Manual GitHub dispatch can also deploy the three existing Cloud Run services after managed rollout confirmation.
-See [pipeline setup and rollout gates](../../docs/llm-management-console-operations.md#github-actions--cloud-build--cloud-run-管線)
-and the [latest local acceptance report](../../docs/cloud-native-part-2-final-acceptance.md).
-Images and three entrypoint startup checks pass locally with SDK doubles; the complete L01–L10 gate has not passed. Real cloud tests remain NOT RUN.
+Current deployment: [Codex Deployment Guide](../../docs/CODEX_DEPLOYMENT.md).
+GitHub runs `scripts/test.sh`; authorized Codex operations build tracked source in Cloud Build
+and update existing Cloud Run resources by immutable digest. Full acceptance is manual.
+
+> Historical deployment/setup instructions below are superseded by the current guide.
+> Application configuration, migrations, grants and backup/data-retention constraints remain relevant.
 
 | Artifact | Consumer |
 |---|---|

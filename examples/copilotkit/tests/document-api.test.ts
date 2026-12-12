@@ -7,6 +7,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { Pool } from "pg";
+import { execFileSync } from "node:child_process";
 import { createApplication } from "../server/application";
 import { WikiStore } from "../server/graph/wiki-store";
 import { WikiGraphProvider } from "../server/graph/provider";
@@ -17,12 +19,22 @@ const ns:Namespace={principal:"owner",projectId:"project",botId:"a",visibility:"
 const database=process.env.HERMES_AGUI_TEST_RUNTIME_DATABASE_URL;
 async function fixture(postgres=false) {
   const root=mkdtempSync(join(tmpdir(),"document-api-"));
-  const store=postgres ? new PostgresWikiStore(database!,new FilesystemGraphObjects(join(root,"objects"))) : new WikiStore(join(root,"wiki"));
+  let target=database;
+  if(postgres) {
+    const admin=new Pool({connectionString:database!,max:1});
+    const name=`documents_${randomUUID().replaceAll("-","")}`;
+    await admin.query(`CREATE DATABASE ${name} ENCODING 'UTF8' TEMPLATE template0`);
+    const url=new URL(database!);url.pathname=`/${name}`;target=url.href;
+    cleanup.push(async()=>{await admin.query(`DROP DATABASE ${name} WITH (FORCE)`);await admin.end();});
+    execFileSync(process.execPath,["--import","tsx","server/storage/migrate-cli.ts"],{
+      env:{...process.env,AGUI_RUNTIME_DATABASE_URL:target},stdio:"pipe"});
+  }
+  const store=postgres ? new PostgresWikiStore(target!,new FilesystemGraphObjects(join(root,"objects"))) : new WikiStore(join(root,"wiki"));
   const provider=new WikiGraphProvider(store);
   const app=createApplication(Object.fromEntries(["a","b"].map(id=>[id,{agentUrl:"http://localhost/agent",token:"secret",memory:{key:"key",principal:"owner",projectId:"project"}}])),{
     graph:{provider,authorize:()=>true},evolutionTimer:false,...(postgres?{graphCompletionToken:"fixture-completion-secret-0123456789"}:{}),
     evolution:{provider,compiler:{async json(){throw new Error("Not used");}}},
-    management:{...(postgres?{postgres:{url:database!,credentialSeed:"93".repeat(32)}}:{}),registryPath:join(root,"bots.sqlite"),hostUrl:"http://localhost",hostToken:"secret",users:[{ownerId:"owner",principal:"owner",projectId:"project",token:"token"}],templates:[]},
+    management:{...(postgres?{postgres:{url:target!,credentialSeed:"93".repeat(32)}}:{}),registryPath:join(root,"bots.sqlite"),hostUrl:"http://localhost",hostToken:"secret",users:[{ownerId:"owner",principal:"owner",projectId:"project",token:"token"}],templates:[]},
   });
   await app.ready;
   cleanup.push(async()=>{await app.close();await store.close();rmSync(root,{recursive:true,force:true});});
@@ -99,7 +111,7 @@ test.skipIf(!database)("PostgreSQL HTTP documents persist versions/owners/jobs; 
   await queue.cancel({...ns,visibility:"project_shared"},first.jobId);
   expect((await f.call(`b/jobs/${first.jobId}/retry`,"POST",{visibility:"project_shared"})).status).toBe(404);
   const updated=await f.upload({visibility:"project_shared",sourceId:first.sourceId,content:"Updated durable content"});expect(updated.version).toBe(2);
-  const another=new PostgresWikiStore(database!,store.objects),restored=new PostgresDocumentIngestor(another);
+  const another=new PostgresWikiStore(store.pool.options.connectionString!,store.objects),restored=new PostgresDocumentIngestor(another);
   try {expect(await restored.latestSource({...ns,visibility:"project_shared"},first.sourceId)).toMatchObject({version:2,content:"Updated durable content",botId:"a"});expect((await restored.status({...ns,visibility:"project_shared"},updated.jobId)).state).toBe("pending");} finally {await another.close();}
   const docs=await(await f.call("b/documents")).json();expect(docs.documents.find((d:any)=>d.sourceId===first.sourceId)).toMatchObject({version:2,ownerBotId:"a",canManage:false});
   await store.pool.query("UPDATE hermes_agui_runtime.deployment_fence SET jobs_closed=true");

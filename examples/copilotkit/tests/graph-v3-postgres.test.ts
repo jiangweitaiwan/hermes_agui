@@ -33,7 +33,7 @@ test.skipIf(!url)("PG V3 parity: authorized Net, wiki sections, vector version s
  const context=JSON.parse(Buffer.from(envelope.payload,"base64url").toString()).context;
  expect(context.version).toBe(2);expect(context.records.length).toBeGreaterThan(0);
  expect(result.net.edges.every(e=>JSON.stringify(context).includes(e.description))).toBe(true);
- const encoder={model:"mock",dimension:2,version:"1",async embed(texts:string[]){return texts.map(()=>[1,0]);}};
+ const encoder={model:"mock",dimension:2048,version:"1",async embed(texts:string[]){return texts.map(()=>[1,...Array(2047).fill(0)]);}};
  const v2=new EdgeVectorIndex(provider.facts,encoder),v3=new EdgeVectorIndex(provider.facts,encoder,"v3");await v2.update(ns,new AbortController().signal);expect(await v3.search(ns,"event",new AbortController().signal)).toEqual([]);await v3.update(ns,new AbortController().signal);expect(await v3.search(ns,"event",new AbortController().signal)).toHaveLength(5);
  provider.facts.retained=()=>false;expect(await memory.validateNet(scope,result.net)).toMatchObject({status:"ok",net:{edges:[],wikiSections:[]}});provider.facts.retained=()=>true;
  await queue.revoke(ns,(await queue.status(ns,job)).source);expect(await memory.validateNet(scope,result.net)).toMatchObject({status:"ok",net:{edges:[]}});
