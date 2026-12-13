@@ -1,0 +1,195 @@
+{
+  "schemaVersion": 1,
+  "environment": {
+    "project": "copilotkit-ag-ui",
+    "region": "asia-east1",
+    "imagePrefix": "asia-east1-docker.pkg.dev/copilotkit-ag-ui/hermes",
+    "buildSourceBucket": "copilotkit-ag-ui-hermes-data"
+  },
+  "policies": {
+    "topology": "managed",
+    "configuration": "preserve",
+    "buildInputs": "source-derived",
+    "migrations": "source-derived",
+    "taskContract": "source-derived",
+    "unknownResources": "report-only"
+  },
+  "images": {
+    "host": {
+      "name": "hermes-host"
+    },
+    "runtime": {
+      "name": "hermes-runtime"
+    }
+  },
+  "build": {
+    "definition": "deploy/gcp/cloudbuild.llm-images.yaml",
+    "inputPolicy": "derive complete inputs from build definition, Dockerfiles, contexts, ignore files, locks and shared contracts; unknown equivalence requires build"
+  },
+  "services": {
+    "hermes-host": {
+      "image": "host"
+    },
+    "hermes-runtime": {
+      "image": "runtime"
+    },
+    "hermes-worker": {
+      "image": "runtime"
+    }
+  },
+  "jobs": {
+    "hermes-completion": {
+      "image": "host",
+      "executeOnImageUpdate": false
+    },
+    "hermes-reconcile": {
+      "image": "host",
+      "executeOnImageUpdate": false
+    },
+    "hermes-runtime-migrate": {
+      "image": "runtime",
+      "executeOnImageUpdate": false
+    }
+  },
+  "database": {
+    "instance": "hermes-db",
+    "name": "hermes",
+    "migrationPolicy": "source-ledger",
+    "destructiveReset": false,
+    "hostSql": "hermes_agui/storage/migrations",
+    "runtimeSql": "examples/copilotkit/server/storage/migrations",
+    "hostLedger": "hermes_agui_host_migrations.host",
+    "runtimeLedger": "hermes_agui_runtime_migrations.runtime"
+  },
+  "configuration": {
+    "defaultPolicy": "preserve",
+    "secretVersionPolicy": "preserve live pins; changes require contract need and authorization",
+    "requiredSecretReferences": {
+      "hermes-host": {
+        "environment": {
+          "AGUI_BOT_CREDENTIAL_SEED": "hermes-bot-credential-seed",
+          "AGUI_HOST_MANAGEMENT_TOKEN": "hermes-host-management-token",
+          "AGUI_GRAPH_COMPLETION_TOKEN": "hermes-graph-completion-token",
+          "AGUI_DELEGATION_TOKEN": "hermes-delegation-token",
+          "AGUI_HOST_DATABASE_URL": "hermes-host-dsn",
+          "AGUI_LLM_DATABASE_URL": "hermes-llm-host-reader-dsn"
+        },
+        "configSecret": "hermes-host-config"
+      },
+      "hermes-runtime": {
+        "environment": {
+          "AGUI_BOT_CREDENTIAL_SEED": "hermes-bot-credential-seed",
+          "AGUI_HOST_MANAGEMENT_TOKEN": "hermes-host-management-token",
+          "AGUI_GRAPH_COMPLETION_TOKEN": "hermes-graph-completion-token",
+          "AGUI_DELEGATION_TOKEN": "hermes-delegation-token",
+          "AGUI_RUNTIME_DATABASE_URL": "hermes-runtime-dsn",
+          "AGUI_LLM_DATABASE_URL": "hermes-llm-runtime-dsn",
+          "AGUI_LLM_ADMIN_DATABASE_URL": "hermes-llm-admin-dsn",
+          "AGUI_WORKER_TOKEN": "hermes-worker-token"
+        },
+        "configSecret": "hermes-runtime-config"
+      },
+      "hermes-worker": {
+        "environment": {
+          "AGUI_BOT_CREDENTIAL_SEED": "hermes-bot-credential-seed",
+          "AGUI_HOST_MANAGEMENT_TOKEN": "hermes-host-management-token",
+          "AGUI_GRAPH_COMPLETION_TOKEN": "hermes-graph-completion-token",
+          "AGUI_DELEGATION_TOKEN": "hermes-delegation-token",
+          "AGUI_RUNTIME_DATABASE_URL": "hermes-runtime-dsn",
+          "AGUI_LLM_DATABASE_URL": "hermes-llm-reader-dsn",
+          "AGUI_WORKER_TOKEN": "hermes-worker-token"
+        },
+        "configSecret": "hermes-runtime-config"
+      },
+      "hermes-completion": {
+        "environment": {
+          "AGUI_BOT_CREDENTIAL_SEED": "hermes-bot-credential-seed",
+          "AGUI_HOST_MANAGEMENT_TOKEN": "hermes-host-management-token",
+          "AGUI_GRAPH_COMPLETION_TOKEN": "hermes-graph-completion-token",
+          "AGUI_DELEGATION_TOKEN": "hermes-delegation-token",
+          "AGUI_HOST_DATABASE_URL": "hermes-host-dsn",
+          "AGUI_LLM_DATABASE_URL": "hermes-llm-host-reader-dsn"
+        },
+        "configSecret": "hermes-host-config"
+      },
+      "hermes-reconcile": {
+        "environment": {
+          "AGUI_BOT_CREDENTIAL_SEED": "hermes-bot-credential-seed",
+          "AGUI_HOST_MANAGEMENT_TOKEN": "hermes-host-management-token",
+          "AGUI_GRAPH_COMPLETION_TOKEN": "hermes-graph-completion-token",
+          "AGUI_DELEGATION_TOKEN": "hermes-delegation-token",
+          "AGUI_HOST_DATABASE_URL": "hermes-host-dsn",
+          "AGUI_LLM_DATABASE_URL": "hermes-llm-host-reader-dsn"
+        },
+        "configSecret": "hermes-host-config"
+      },
+      "hermes-runtime-migrate": {
+        "maintenanceScript": "inspect existing mounted owner script and DSN references before execution; never execute on image update"
+      }
+    },
+    "requiredEnvironment": {
+      "hermes-host": {
+        "AGUI_STORAGE_BACKEND": "gcp",
+        "AGUI_GCS_BUCKET": "copilotkit-ag-ui-hermes-data"
+      },
+      "hermes-runtime": {
+        "AGUI_STORAGE_BACKEND": "gcp",
+        "AGUI_GCS_BUCKET": "copilotkit-ag-ui-hermes-data",
+        "AGUI_BOTS_CONFIG": "preserve existing mounted Runtime config path"
+      },
+      "hermes-worker": {
+        "AGUI_STORAGE_BACKEND": "gcp",
+        "AGUI_GCS_BUCKET": "copilotkit-ag-ui-hermes-data",
+        "AGUI_BOTS_CONFIG": "preserve existing mounted Runtime config path"
+      },
+      "hermes-completion": {
+        "AGUI_STORAGE_BACKEND": "gcp",
+        "AGUI_GCS_BUCKET": "copilotkit-ag-ui-hermes-data"
+      },
+      "hermes-reconcile": {
+        "AGUI_STORAGE_BACKEND": "gcp",
+        "AGUI_GCS_BUCKET": "copilotkit-ag-ui-hermes-data"
+      }
+    },
+    "sourceContracts": [
+      "deploy/gcp/host.managed.example.yaml",
+      "deploy/gcp/runtime.managed.example.json",
+      "deploy/gcp/host.env.example",
+      "deploy/gcp/runtime.env.example",
+      "deploy/gcp/worker.env.example"
+    ],
+    "configContentPolicy": "source-derived; preserve live content unless an incompatible contract requires authorized update",
+    "providerSecretContract": {
+      "resource": "projects/copilotkit-ag-ui/secrets/hermes-llm-openrouter-api-key",
+      "when": "managed OpenRouter approved in config",
+      "policy": "preserve resource; process TTL/version access is source-defined; never mount key value as public env"
+    },
+    "entrypointContract": {
+      "host": "preserve --bots-config mounted path; required config parsed by hermes_agui.host",
+      "runtime": "AGUI_BOTS_CONFIG must reference existing mounted Runtime config; preserve production/require-existing-control flags",
+      "worker": "same Runtime config and worker entrypoint; preserve Tasks audience and token contract",
+      "hostJobs": "preserve completion_delivery/reconcile entrypoints and existing config mounts",
+      "migrationJob": "inspect owner maintenance script and bindings separately; no implicit execution"
+    }
+  },
+  "delivery": {
+    "queue": "hermes-memory",
+    "schedulers": [
+      "hermes-worker-schedule",
+      "hermes-completion-schedule",
+      "hermes-reconcile-schedule"
+    ],
+    "schedulePolicy": "preserve",
+    "queueStatePolicy": "preserve"
+  },
+  "compatibility": {
+    "hostRuntimeContract": "source-defined",
+    "embeddingDimension": 2048,
+    "preserveActiveRelease": true
+  },
+  "frontend": {
+    "provider": "vercel",
+    "branch": "main",
+    "deployment": "automatic"
+  }
+}
