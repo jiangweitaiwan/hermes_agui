@@ -1,159 +1,251 @@
-# Codex Stateful Deployment MVP 重構計畫
+# Hermes AG-UI — Stateful Codex Deployment MVP 實作計畫書
 
 - Repository: https://github.com/jiangweitaiwan/hermes_agui.git
-- Target branch: `main`（實作前確認最新 HEAD）
-- 日期：2026-12-13
-- 主要入口：`docs/CODEX_DEPLOYMENT.md`
+- Branch: `main`
+- 建議存放：`docs/CODEX_STATEFUL_DEPLOYMENT_MVP_PLAN.md`
+- 執行者：Codex
 
-## 1. 目標與原則
+## 1. 背景與目標
 
-將現有 Codex + 原生 GCP 部署路徑改為依期望狀態與實際狀態差異決策的部署方式。Codex 應能在取得授權的 GCP CLI 環境中，依文件完成盤點、規劃、必要測試、建置或重用映像、遷移、部署及驗證。沒有差異的資源不應被重建或更新。
+既有 CI/CD 已精簡為 GitHub Actions 應用測試與 Codex 使用 GCP 原生工具部署。此次不重建部署框架，而是將累加式部署文件改成維護當前期望狀態的規格，使 Codex 能比較目標 Git 版本、Desired State 與 Actual State，只執行必要操作。
 
-- Desired State：Git 中當前版本的部署契約。
-- Actual State：每次部署時從 GCP、Cloud SQL、Vercel 查詢的即時狀態。
-- Deployment Evidence：歷史部署紀錄，只供追溯，不作為執行鎖或唯一真實來源。
-- Codex 負責差異判斷及原生 CLI 操作；腳本只提供可重用的基礎能力。
-- 不新增部署控制器、Recovery State Machine、Deployment Journal、Broker、Terraform 或新的 CI/CD framework。
-- 不重新引入全面 IAM 預檢作為一般部署的阻擋條件；實際必要權限不足時，報告具體操作及錯誤，不自動擴權。
-- 本計畫不授權重置資料庫、刪除雲端資源、輪替 Secret 或直接修改正式環境。
+核心目標：統一部署入口、結構化部署拓撲、重用可信 Image 與測試證據、按差異更新資源、按 Ledger 執行 Migration、選擇性 Smoke Test，以及中斷後重新盤點實際狀態。
+
+非目標：Deployment Controller、State Machine、Journal、Recovery Framework、Terraform/Pulumi、部署資料庫、Credential Rotation、新 IAM 稽核框架、自動無人值守部署。Codex 是決策與執行者，不另寫程式模擬其決策。
 
 ## 2. 實作前盤點
 
-以最新 main 為準，核對下列路徑及其實際內容；若已改名，沿用現有對應檔案，不建立平行工具。
+先核對最新 main、AGENTS.md、部署文件、Cloud Build、Dockerfile、Migration CLI、測試與現有 helper。取得授權後唯讀核對 GCP 實際狀態。前次審查所見環境為 project `copilotkit-ag-ui`、region `asia-east1`，不是舊專案 `copilotkit-agui`。以下拓撲為待核對基準，不是最新線上狀態證明。
 
-| 路徑 | 用途 |
+| 資源 | 基準 |
 |---|---|
-| `docs/CODEX_DEPLOYMENT.md` | 唯一正式部署入口 |
-| 根目錄 `CODEX_DEPLOYMENT.md`（若存在） | 舊版指引，確認引用後整併 |
-| `AGENTS.md` | 開發者與 Codex 維護規則 |
-| `scripts/deploy/preflight.sh` | 唯讀資源盤點 |
-| `scripts/deploy/build.sh` | 建置與 digest 輸出 |
-| `deploy/gcp/` | Cloud Build、部署設定、SQL 等既有設施 |
-| `scripts/test.sh`、`scripts/acceptance.sh` | 既有測試入口 |
-| `docs/deployments/` | 歷史部署證據 |
+| Artifact Registry | asia-east1-docker.pkg.dev/copilotkit-ag-ui/hermes |
+| Cloud SQL | copilotkit-ag-ui:asia-east1:hermes-db；DB hermes |
+| GCS | copilotkit-ag-ui-hermes-data |
+| Host Image | hermes-host、hermes-completion、hermes-reconcile |
+| Runtime Image | hermes-runtime、hermes-worker、hermes-runtime-migrate |
+| Cloud Tasks | hermes-memory |
+| Scheduler | hermes-worker-schedule、hermes-completion-schedule、hermes-reconcile-schedule |
+| Frontend | Vercel main 自動部署 |
 
-核對所有 service/job 的 image family、Docker build context、shared contracts、migration entry points、queue/scheduler 消費者、Secret mount、前端部署方式。不得直接將先前討論的示意拓撲當作正式設定。尤其 project ID 應以實際 repo 配置與授權環境確認（歷史環境為 `copilotkit-agui`），不可使用未確認的拼字或資源名稱。
+核對 Service Account、Secret Reference、Config Contract、Migration Ledger、Image Provenance、Traffic、Job 狀態及現有 Fence。不得把歷史 Secret 版本或 Image Digest 當作目標值。若無 GCP 權限，完成 repo 重構與唯讀計畫驗證，報告未驗證項目，不宣稱正式環境已驗收。
 
-## Part 1 — 重整 CODEX_DEPLOYMENT.md
+## 3. 架構與權威來源
 
-### 1.1 文件結構
+```text
+Target Git Commit + Desired State + Live Actual State
+                         |
+                 Codex Compare / Plan
+                         |
+       Test / Build or Reuse / Migration / Update
+                         |
+                   Verify / Report
+```
 
-重寫為當前有效的 Runbook，包含：
-
-1. Scope、唯一入口與必要工具／登入方式。
-2. Desired State 來源與管理邊界。
-3. 固定目標 Git commit、環境確認及唯讀盤點命令。
-4. 差異分類及決策表。
-5. 測試、build/reuse、migration、service/job update 的可執行命令與順序。
-6. 背景任務相容性、必要隔離及恢復條件。
-7. Smoke test、最終狀態核對、失敗處置及部署證據。
-8. 版本維護規則。
-
-命令須根據現有腳本及真實資源名稱提供，說明執行目錄、必要參數、輸出及成功判定；不得留下必須翻閱歷史報告才能理解的必要步驟。
-
-### 1.2 歷史說明整併
-
-將 Version-specific Deployment Requirements、Deployment Change Log 中仍有效的契約整合進對應章節；已完成的一次性操作由 Git history 或歷史報告保留。尚未套用的特殊遷移不可直接刪除，須保留其觸發條件與驗證方式，直到所有支援的部署起點均不再需要。
-
-若根目錄有同名文件，先搜尋引用、遷移仍有效的 smoke/migration 規則，更新引用後改成簡短指向正式入口，或安全移除。不得保留兩份互相矛盾的 Runbook。
-
-### 1.3 AGENTS.md 維護契約
-
-要求每次開發涉及部署拓撲、環境變數、Secret 引用、migration、相容性、背景任務或驗證方式時，同一變更內更新相應的部署契約；一般程式改動無需增加版本備註。不得把已部署 digest、即時 Secret 版本或實際 GCP 狀態當作 Desired State 持續覆寫。
-
-交付：重整後 Runbook、AGENTS.md、必要引用修正。
-
-## Part 2 — 精簡 Desired State
-
-### 2.1 規格位置
-
-優先擴充既有結構化 deployment config；若既有 example config 無法直接作為正式規格，新增 `deploy/gcp/deployment.state.json` 並明確劃分兩者用途。相同欄位只保留一個權威來源，避免兩份配置同步維護。
-
-### 2.2 最小資料模型
-
-| 欄位 | 內容 |
+| 資訊 | 唯一權威來源 |
 |---|---|
-| schemaVersion | 規格格式版本 |
-| environment | project、region、必要環境識別 |
-| images | image family、repository、build input/contract 來源 |
-| services / jobs | 資源名稱、image family、必要依賴、管理欄位 |
-| database | migration 來源、ledger/entry point、特殊遷移觸發規則的引用 |
-| configuration | 受管理的 env/Secret reference/config 契約，未管理欄位保留 |
-| background | queue、scheduler、consumer 關係及相容性規則引用 |
-| frontend | 部署來源、驗證入口 |
+| 目標程式 | Git Target Commit |
+| 期望拓撲與管理契約 | deploy/gcp/deployment.state.json |
+| 操作與決策規則 | docs/CODEX_DEPLOYMENT.md |
+| 實際 Image、Traffic、Secret Reference | Cloud Run / Secret Manager |
+| 建置來源 | Cloud Build / Artifact Registry |
+| 期望 Schema | Repository Migration SQL |
+| 已執行 Migration | PostgreSQL Migration Ledger |
+| LLM Active Release | PostgreSQL |
+| 歷史部署證據 | docs/deployments/ |
 
-欄位值由實際 repo 核對填入，不猜測現有 GCP 值。既有 SQL、Dockerfile、Cloud Build、runtime config schema 是其領域的權威來源，規格應引用而非複製。敏感值不得進 Git 或輸出報告。
+Desired State 是宣告式規格，不是部署執行狀態。Report 只作歷史證據，不作下一次部署控制輸入。
 
-管理語意：明確宣告的欄位才進行差異修正；未宣告欄位預設保留；額外資源只報告，不自動刪除。Secret 只管理名稱、引用與必要版本政策，不保存內容。資料庫 migration 以 source 與實際 ledger 比對，不手工列出全部版本。目標 image digest 由目標 commit 的可靠建置證據決定。
+## Part 1 — 重構部署指南
 
-交付：單一結構化規格、欄位說明與最小格式驗證（優先沿用既有測試工具）。
+修改 `docs/CODEX_DEPLOYMENT.md` 為唯一正式 Current-state Oriented Runbook。包含部署原則、Desired State、認證、Live Discovery、Change Detection、決策規則、測試、Image Build/Reuse、Migration、Config、Cloud Run、Vercel、Smoke、失敗處理、Fresh Installation、Report、規格維護。
+
+- 移除 append-only Version-specific Requirements 與 Deployment Change Log 模式。
+- 將仍有效的規則整合至對應章節：2048 embedding dimension、Parser/Matcher 相容性、Graph Smoke 等。
+- 已完成歷史操作留在 Git history 或既有 deployment reports；仍適用於舊版本升級的操作改為有明確觸發條件的規則，不得直接刪除。
+- Migration 版本由 SQL 與 Ledger 推導，不手工複製版本清單。
+- 根目錄 `CODEX_DEPLOYMENT.md` 在有效內容遷移後改成簡短 redirect；同步更新 `AGENTS.md`、`deploy/gcp/README.md` 與相關引用，移除失效的舊 CI/CD 操作入口。
+- 保留可用的 fresh installation 指引與現有安全限制；日常部署不必閱讀歷史補充文件。
+
+驗收：唯一正式入口；當前規則完整；歷史操作不會被誤判為待執行；無失效引用。
+
+## Part 2 — Desired State
+
+新增 `deploy/gcp/deployment.state.json`，基於現有 `deploy/gcp/deployment.config.example.json` 擴充。檢查所有消費端後才整合或移除舊 example。以下是建議最小結構，實作時以真實 repo 與環境契約修正。
+
+```json
+{
+  "schemaVersion": 1,
+  "environment": {
+    "project": "copilotkit-ag-ui",
+    "region": "asia-east1",
+    "imagePrefix": "asia-east1-docker.pkg.dev/copilotkit-ag-ui/hermes",
+    "buildSourceBucket": "copilotkit-ag-ui-hermes-data"
+  },
+  "images": {
+    "host": {"name": "hermes-host"},
+    "runtime": {"name": "hermes-runtime"}
+  },
+  "services": {
+    "hermes-host": {"image": "host"},
+    "hermes-runtime": {"image": "runtime"},
+    "hermes-worker": {"image": "runtime"}
+  },
+  "jobs": {
+    "hermes-completion": {"image": "host"},
+    "hermes-reconcile": {"image": "host"},
+    "hermes-runtime-migrate": {"image": "runtime", "executeOnImageUpdate": false}
+  },
+  "database": {"instance": "hermes-db", "name": "hermes", "migrationPolicy": "source-ledger", "destructiveReset": false},
+  "configuration": {"defaultPolicy": "preserve", "requiredSecretReferences": {}, "requiredEnvironment": {}},
+  "delivery": {"queue": "hermes-memory", "schedulers": ["hermes-worker-schedule", "hermes-completion-schedule", "hermes-reconcile-schedule"], "schedulePolicy": "preserve"},
+  "compatibility": {"hostRuntimeContract": "source-defined", "embeddingDimension": 2048, "preserveActiveRelease": true},
+  "frontend": {"provider": "vercel", "branch": "main", "deployment": "automatic"}
+}
+```
+
+補齊實際必要 Config/Secret Reference 契約及 build input 來源指引；空物件只是示意，不代表沒有必要配置。避免重複 Cloud Build 已宣告的 Dockerfile/context。
+
+管理政策：`managed` 明確要求符合期望值（如資源與 Image mapping）；`preserve` 保留線上值（如未指定的 scaling、IAM、scheduler、Secret pin）；`source-derived` 由原始碼推導（Migration、Build Inputs、Task Contract）。未知資源只報告，不自動刪除。
+
+不得儲存歷史 commit、digest、revision、build ID、部署狀態、Recovery ID、Secret Value、Token、Password、Active Release ID 或 Migration 執行結果。Secret 更新僅在契約要求且授權時進行，不全面切換 latest。不得覆蓋使用者手動調整的 preserve 欄位。
+
+驗收：合法 JSON、拓撲核對、必要契約可辨識、無敏感資訊、無重複執行狀態。MVP 不建立獨立 schema validator framework。
 
 ## Part 3 — Diff-based Deployment
 
-### 3.1 固定目標及盤點
+### 3.1 操作順序
 
-確認 Git HEAD、工作區狀態、project/region、部署授權。以固定 commit 建置，不混入未提交檔案。擴充既有 preflight（必要時）以唯讀、結構化輸出：Cloud Run service/job 的 image digest、revision/traffic、受管理配置、Secret references、queue/scheduler 狀態、Artifact Registry/Cloud Build provenance。SQL ledger 透過既有安全連線或 migration status 入口查詢；不得為盤點新增永久高權限帳號。Vercel 狀態於相關變更時查詢。
+Read Target → Discover → Compare → Plan → Test → Apply → Verify → Report。使用現有腳本與 gcloud，不新增統一 deploy CLI。
 
-區分查詢失敗、資源不存在、無差異；不得把 UNKNOWN 當作相符。不得輸出 Secret payload、完整敏感環境變數或 DB URL。盤點範圍限本次部署相關資源，不新增全面安全稽核。
+### 3.2 Live Discovery
 
-### 3.2 決策規則
+小幅優化 `scripts/deploy/preflight.sh`，保持唯讀，優先 `gcloud --format=json`：Git SHA/working tree、Cloud Run serving revisions/digests/traffic、Jobs image/execution、相關 Cloud Build、Queue/Scheduler。按需要查 Artifact Registry provenance、Secret Reference、DB Ledger、Schema Grants、Admission Fence、Pending/Running Jobs、Active Release 相容性。避免每次全域 IAM 稽核。暫存輸出可放 gitignored `work/deployment/`，不保存敏感值，不作下次必要輸入。
 
-| 差異 | 必要操作 | 可跳過 |
-|---|---|---|
-| 無差異且來源可證明 | 最小狀態核對，輸出 NO_OP | build、migration、更新、完整驗收 |
-| 純文件 | 文件/規格驗證 | 雲端寫入 |
-| 純前端 | 前端測試及 Vercel 版本驗證 | Backend build/update、SQL |
-| Host 或 Runtime build input 改變 | 對應測試、build/reuse、更新相關消費者 | 未受影響且相容的 image family |
-| 受管理配置差異 | 更新受影響消費者並驗證 | 無關 image build、Secret 輪替 |
-| Pending migration | 檢查相容性、執行必要 migration、核對 ledger | 已套用 migration |
-| shared contract / fingerprint 改變 | 協調相關 Host/Runtime/Worker/Jobs rollout | 無關資源 |
-| 來源或相容性未知 | 補查證據；必要時保守重建或停止 | 不可直接宣稱無差異 |
+### 3.3 Image 與 Build
 
-### 3.3 Image reuse 與 selective build
+- 比較實際部署 Image 的可信來源與 target commit 的完整 build inputs：Dockerfile、context、source、lockfiles、shared contracts、build config 等。不能只看目錄名或 tag；未知來源或無法證明等價則保守 build。
+- 若 Artifact Registry 已有符合目標且具可信 Cloud Build/source identity 與測試證據的 immutable digest，直接重用。
+- 否則使用 `scripts/deploy/build.sh`；保留 clean tree、tracked archive、source identity 驗證與現有 Cloud Build 跨元件驗證。
+- 無 backend 變更則跳過 build；只有一個元件受影響時只部署受影響資源。現有雙 Image Build 可保留；只有少量安全修改即可支援 selective build 時才做。Selective Deployment 優先。
+- 確認 Host/Runtime protocol、shared dependencies、DB、LLM Task Contract、Worker checkpoint 相容後才能跳過另一元件。
 
-以不可變 digest 部署。重用映像需有可信 build provenance、目標 commit 或等價 build inputs 證據、相容的測試證據；tag 或歷史報告本身不足。檢查 Dockerfile、build context、lockfile、共用程式碼、schema/protocol/task fingerprint 等傳遞依賴。
+### 3.4 Migration 與配置
 
-優先沿用現有 Cloud Build；若它只支援雙 image 建置，可先保留雙建置作為保守 fallback，但不必更新無差異的服務。只有能安全沿用既有 build 定義時才加入簡單 image 選擇參數，不建立新 pipeline。每個 image family 可有不同來源 commit，報告須分別記錄。
+比較 tracked Migration SQL 與 live ledger：全部一致則跳過；pending 則依現有 migrator 套用；checksum 不符、schema/ledger 不一致、部分失敗則停止診斷。無法讀取 ledger 不得宣稱無 pending。重用 `python -m hermes_agui.storage.migrate`、`node --import tsx server/storage/migrate-cli.ts`、既有 migration gate 與必要 grants SQL，實際命令以 repo 為準。檢查 migration job 的維護腳本與舊 tag 引用，不盲目執行歷史 smoke 模式。
 
-### 3.4 Migration 與 rollout
+Managed drift 才規劃修正；preserve 保留；source-derived 按契約比較。只更新受影響的配置與消費端。Active Release 相容則保留，不相容則停止直接推進並診斷。禁止 destructive reset。
 
-比較實際 ledger 和目標 source，確認 pending、checksum、相容性及必要前置條件。不得因 image 更新就一律執行 migration job。若 migration 或 protocol 不相容，依現有 Runbook 停止相關 producer/consumer、等待必要的 in-flight 工作、執行 migration、依依賴順序更新並驗證後恢復。相容的普通更新不需全面暫停。
+### 3.5 Deployment Plan 與決策矩陣
 
-保留既有非受管理配置及 Secret references；使用精準更新命令，避免整份 replace 意外清除設定。執行前重新核對關鍵 live state，避免其他部署造成計畫過期。正式部署應單一操作者協調，不新增分散式鎖。
+修改正式環境前輸出簡短 plan：target SHA、每個資源的 observed/desired、BUILD/REUSE/UPDATE/SKIP/MIGRATE 與理由、相容性、測試、維護策略。已授權的正常非破壞性部署不逐步重複確認；超出授權的 infra 變更或破壞性操作另行確認。
 
-### 3.5 測試及證據
-
-沿用 `scripts/test.sh`、`scripts/acceptance.sh` 與既有 Cloud Build tests；按影響範圍選擇測試，若無可靠細分入口則使用既有完整測試，不為省時任意略過必要測試。部署後確認 ready revision、traffic、digest、相關 job/config、ledger、背景任務及必要功能 smoke。Graph ingest、embedding 或 schema 改變時執行對應場景；普通更新不強制完整 browser/security suite。
-
-每次部署輸出計畫與結果：target commit、環境、盤點時間、各 image provenance/digest、差異、執行及跳過理由、migration 結果、smoke 結果、未解決問題。沿用 `docs/deployments/` 格式；失敗不得標記成功。NO_OP 不需強制產生新的 Git commit。
-
-失敗時停止後續依賴操作、保留證據、重新盤點實際狀態，再決定最小後續操作。不得盲目 rollback 已不相容的 schema 或重跑 destructive 操作。無需重建舊 recovery 機制。
-
-## Part 4 — 驗收與效率驗證
-
-先以 fixture 或唯讀盤點演練，不需為測試而修改正式 GCP。沿用現有測試框架，避免建立大型模擬平台。
-
-| 情境 | 通過條件 |
+| 類型 | 操作 |
 |---|---|
-| No-op | 已證明狀態一致；零 build、零 migration、零雲端寫入 |
-| Runtime-only | 正確識別受影響 consumer；相容 Host 保留；無 pending migration 不執行 |
-| Schema change | 只執行 pending migration；必要隔離、順序、ledger 與 smoke 明確 |
-| Config drift | 只更新受管理欄位，保留未管理設定與 Secret |
-| Unknown provenance / 查詢失敗 | 不誤判 NO_OP；有明確補查、保守重建或阻擋原因 |
-| Shared contract change | 不錯誤跳過相依 image/service/job |
-| Partial failure | 不宣稱成功；重盤點後能規劃剩餘必要操作 |
+| NO_OP | 不 build、不更新資源、不產生 revision |
+| FRONTEND_ONLY | 驗證 Vercel target commit 與 API compatibility |
+| HOST_ONLY | Host、Completion、Reconcile；確認 Runtime 相容 |
+| RUNTIME_ONLY | Runtime、Worker、Migration Job image；確認 Host 相容 |
+| BACKEND_FULL | 更新必要的全部 backend 資源 |
+| CONFIG_CHANGE | 只更新受影響配置及消費端 |
+| SCHEMA_CHANGE | 必要 Migration、相容性 rollout |
+| INFRA_CHANGE | 只更新明確授權的資源 |
 
-驗收報告應比較各情境的 build 次數、更新資源數、migration 次數、測試範圍及不必要操作數；無實測不得填造時間或節省比例。若具備正式環境授權，可選擇一次正常版本更新驗證；未獲授權則明確標記 live deployment 未驗證，不阻礙本次文件與工具重構交付。
+類型可組合，不是持久化狀態機。Migration Job image 更新不等於執行 Migration。已符合 target 的資源跳過更新。
 
-## 5. 最終交付與完成定義
+### 3.6 Test Policy
 
-- 更新 `docs/CODEX_DEPLOYMENT.md`、`AGENTS.md`、必要的舊文件引用。
-- 一份權威的結構化 Desired State（沿用或新增既有配置）。
-- 必要的最小 preflight/build 修改及對應測試；無必要不修改。
-- 新增 `docs/CODEX_STATEFUL_DEPLOYMENT_MVP_REPORT.md`：實際變更檔案、規格權威來源、決策案例、測試結果、未驗證事項、後續限制。
+保留 `scripts/test.sh`、`scripts/acceptance.sh`。相同 target commit 的可信 Basic CI PASS 可重用，否則執行 Basic CI。保留 Cloud Build 既有驗證。Schema 更新須 Migration Integrity 與 PostgreSQL tests；重大跨元件變更須必要 integration/acceptance。Full Acceptance 按風險或手動執行，不強制每次重跑。已知 dependency audit 失敗、未執行測試與限制必須如實記錄，不標記為 PASS。
 
-完成標準：Codex 只需從正式 Runbook 出發，即可找到全部必要命令、規格及決策依據；每次版本更新以修改現行契約取代追加歷史備註；可證明無差異時不執行不必要操作；不引入新的部署狀態機或大型框架。
+### 3.7 Rollout 與 Maintenance
 
-## 6. 給 Codex 的執行指令
+相容 Image-only 優先原生 Cloud Run revision rollout，不預設暫停所有背景工作。不相容 schema、protocol、task contract、checkpoint 或新舊 worker 混跑風險時才使用既有 drain/fence/pause；無法證明相容則保守隔離。No-traffic 不等於 side-effect fence。依 schema 相容性安排 migration 與 rollout 順序；不能安全回退 schema 時不得盲目回滾 image。完成後只恢復本次主動改變且確認安全的狀態，保留原本停用的 queue/scheduler。遇到其他部署進行中或未知 fence，先診斷，不並行修改。
 
-依 Part 1 → 2 → 3 → 4 實作。先核對最新 main 與實際檔案，盡量重用現有工具，僅修改達成 MVP 必需的內容。遇到與本計畫示意不符的資源名稱或拓撲，以可驗證的 repo 與 live evidence 為準，並在報告說明。不要擴大重構至應用程式功能、Graph Memory 或 IAM 架構。未經授權不執行正式環境寫入。完成後提供變更摘要、測試證據、可供下一次 Codex 部署使用的入口及剩餘限制。
+### 3.8 Selective Smoke Test
+
+所有變更 backend 資源確認 Ready、實際 serving digest、traffic、authenticated health、相關 DB 連線與背景工作錯誤。Host tagged hostname 可能被 allowlist 拒絕，依現有規則於 promotion 後驗證 canonical health；不得以 tag health 400 直接判定程式故障。
+
+| 變更 | 功能 Smoke |
+|---|---|
+| Host | Chat、Session、Completion |
+| Runtime API | Bot、Thread、相關 API |
+| Graph Parser | Document/Session Ingest |
+| Matcher | Subject Match/Create |
+| Abstractor | Edge Publication |
+| Embedding | 2048 dimension、Indexing |
+| Retrieve | Query、Storyteller、Memory Retrieval |
+| LLM Management | Registry、Active Release、Provider |
+| Schema | Ledger、Schema、Grants、資料保留 |
+| Frontend | Vercel、API compatibility |
+
+只執行受影響功能與必要跨元件回歸；測試寫入使用隔離 Test Bot/Thread/Namespace，清理僅限本次測試資料且符合授權。確認背景 job 真正完成，而非只確認已觸發。
+
+### 3.9 中斷處理
+
+重新讀取 target/desired/live state，重新計算差異。已建置 Image 驗證後重用；已更新且健康的 Runtime 跳過；尚未更新的 Worker 補齊；已成功 Migration 依 Ledger 跳過。部分 Migration、未知 fence、未完成執行或 smoke failure 必須診斷。不得盲目重跑、解除 fence 或依歷史 report 假設實際狀態。不新增 Recovery Operation ID 或框架。
+
+## Part 4 — Report 與維護契約
+
+沿用 `docs/deployments/`，實際部署產生精簡 JSON，避免覆蓋歷史證據。記錄 target SHA、時間、status（DEPLOYED/NO_CHANGE/FAILED/NOT_COMPLETED）、部署類型、build/reused digests、更新 resources、migration/config、skip reasons、observed images/revisions/ledger、CI/health/smoke 結果、limitations。記錄必要 provenance 與驗證證據；不含敏感值。Report 不是部署控制狀態。
+
+更新 `AGENTS.md`，要求：
+
+1. `docs/CODEX_DEPLOYMENT.md` 為唯一正式 runbook；`deploy/gcp/deployment.state.json` 為當前 desired topology/contracts。
+2. 變更 infra、config、secret、migration、service dependency、build inputs 或相容性時，同一 change 檢查並更新相關現有規格；以原始碼可推導者不重複記錄。
+3. 取代過時規則，不追加版本部署註解；普通應用變更若不影響部署契約，不必修改部署文件。
+4. 每次部署比較 target/desired/live，只執行必要操作，保留未受管理的設定與資料。
+5. Report 僅為歷史證據；未經明確批准不新增 controller、journal、recovery state machine 或 orchestration framework。
+
+## Part 5 — MVP 驗收
+
+| Scenario | 驗收結果 |
+|---|---|
+| A No-op | 無 build、migration、secret/IAM、queue 或 revision 變更 |
+| B Frontend-only | 無 GCP build/update；驗證 Vercel |
+| C Runtime-only | build/reuse runtime；更新 Runtime/Worker/相關 job；Host 保留；無 pending 則不 migrate |
+| D Additive Schema | 識別 pending、integrity、適當維護策略、ledger/schema 驗證、保留資料 |
+| E Partial Deployment | Runtime 已符合則跳過；補齊 Worker；不依賴歷史 recovery report |
+
+優先以唯讀實際盤點驗證 A；B–E 可使用現有 Git 差異與 dry plan/隔離測試驗證。不得為驗收刻意破壞 production、建立無用資源或製造部署失敗。若無實際新版本或部署授權，將正式 rollout 驗收列為未完成，留待下一次真實部署。
+
+完成條件：
+- [ ] 唯一正式指南，只保留有效規則及條件式升級規則。
+- [ ] Desired State 合法、必要契約與實際拓撲核對。
+- [ ] No-op 與 frontend-only 不觸發不必要 GCP 操作。
+- [ ] Image reuse 有可信來源與測試證據。
+- [ ] Selective deployment 不更新無關資源。
+- [ ] Migration 依 live ledger 判斷。
+- [ ] Config/Secret/IAM 預設保留。
+- [ ] 中斷後可重新比較實際狀態。
+- [ ] 既有 Basic CI 正常，失敗或未執行項目明確記錄。
+- [ ] AGENTS.md 維護契約完成，未新增部署框架。
+
+## 6. 預期檔案變更
+
+| 檔案 | 操作 |
+|---|---|
+| docs/CODEX_DEPLOYMENT.md | 重構 |
+| deploy/gcp/deployment.state.json | 新增 |
+| deploy/gcp/deployment.config.example.json | 核對引用後整合 |
+| scripts/deploy/preflight.sh | 小幅唯讀優化 |
+| scripts/deploy/build.sh | 必要時小幅修改 |
+| 現有 cloudbuild.llm-images.yaml | 優先保留 |
+| AGENTS.md | 更新 |
+| CODEX_DEPLOYMENT.md | Redirect |
+| deploy/gcp/README.md | 更新入口 |
+| docs/deployments/ | 保留 |
+| scripts/test.sh、scripts/acceptance.sh | 原則上不修改 |
+
+不新增 deploy.sh、reconcile.py、state_manager.py 或類似部署框架。若發現必須超出範圍的重構，先說明原因與最小替代方案。
+
+## 7. Codex 交付要求
+
+依 Part 1 → 2 → 3 → 4 → 5 實作。先核對 repo 實況再修改；保持改動最小、避免破壞現有測試及部署路徑。完成後提交 `docs/CODEX_STATEFUL_DEPLOYMENT_MVP_REPORT.md`，包含修改檔案、最終拓撲、Desired State、決策範例、各 scenario 驗證、實際測試結果、未驗證項目、與本計畫的偏差及理由。區分 repo 實作完成、唯讀驗證完成、實際部署驗證完成三種結果。
+
+本計畫基於前次 repo 審查，未直接核對最新 GCP live state；JSON 格式與欄位為 MVP 設計選擇，Codex 須以真實契約修正。Selective Build 為條件式優化，不是強制交付。
+
+## 8. 未來日常部署指令
+
+> 讀取 docs/CODEX_DEPLOYMENT.md 與 deploy/gcp/deployment.state.json，比較最新 main 與 GCP 實際部署狀態，完成已授權的必要差異部署與驗證。跳過不必要的 Build、Migration、Config 與資源更新，保留正式環境資料，最後輸出 Deployment Report。
+
+核心原則：維護當前部署規格，而不是維護一套部署系統；以實際狀態為基礎，每次只執行必要差異。
