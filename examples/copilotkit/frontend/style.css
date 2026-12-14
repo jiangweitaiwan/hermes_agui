@@ -70,6 +70,13 @@ nav button[aria-current] { background: #193e34; color: white; }
 .memory-explorer pre { overflow: auto; }
 .memory-explorer dl { display: flex; gap: 1rem; flex-wrap: wrap; }
 .memory-explorer dd { margin: 0; }
-.memory-graph { width: 100%; max-height: 480px; border: 1px solid #708399; touch-action: none; }
+.memory-graph { width: 100%; max-height: 480px; border: 1px solid #708399; touch-action: none; background: #fafbfa; }
 .memory-graph g { cursor: grab; }
+.memory-graph .memory-graph-edge { cursor: pointer; }
+.memory-explorer button[aria-pressed="true"] { background: #193e34; color: white; border-color: #193e34; }
+.memory-detail { margin: 1rem 0; }
+.event-focus-header, .event-focus-banner { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; justify-content: space-between; padding: .5rem .75rem; background: #f3effb; border: 1px solid #c4b5fd; border-radius: 8px; margin-bottom: .75rem; }
+.memory-event-item { padding: .5rem .75rem; border: 1px solid #d8e0da; border-radius: 8px; margin: .5rem 0; }
+.memory-search-results { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1rem 0; }
+@media (max-width: 760px) { .memory-search-results { grid-template-columns: 1fr; } }
 @media (max-width: 600px) { .memory-graph { display: none; } .memory-explorer label { display: flex; flex-wrap: wrap; } }
