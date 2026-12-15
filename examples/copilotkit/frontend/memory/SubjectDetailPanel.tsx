@@ -5,11 +5,13 @@ import { graph, type FactsResult, type PageDetail, type Scope } from "../api/gra
 import {
   edgeKey,
   edgeLabel,
+  subjectKey,
   type EventItem,
   type FactEdgeItem,
   type SubjectItem,
   type Visibility,
 } from "./explorer-types";
+import { RawDataPanel } from "./RawDataPanel";
 import { RelatedEvents, SourcePanel } from "./SourcePanel";
 
 interface SubjectDetailPanelProps {
@@ -19,6 +21,7 @@ interface SubjectDetailPanelProps {
   subjectId: string;
   pageId: string;
   initialSubject?: SubjectItem;
+  onOpenWikiFocus?: (visibility: Visibility, pageId: string, title?: string) => void;
   onSelectWiki: (visibility: Visibility, pageId: string) => void;
   onSelectSubject: (subject: SubjectItem) => void;
   onSelectEdge: (edge: FactEdgeItem) => void;
@@ -59,6 +62,7 @@ export function SubjectDetailPanel({
   subjectId,
   pageId,
   initialSubject,
+  onOpenWikiFocus,
   onSelectWiki,
   onSelectSubject,
   onSelectEdge,
@@ -68,16 +72,20 @@ export function SubjectDetailPanel({
   const [localView, setLocalView] = useState("current");
   const [cursor, setCursor] = useState("");
   const [facts, setFacts] = useState<FactsResult>();
+  const [factsError, setFactsError] = useState("");
+  const [retryNonce, setRetryNonce] = useState(0);
   const [wiki, setWiki] = useState<PageDetail>();
 
   useEffect(() => {
     setCursor("");
+    setFactsError("");
   }, [bot, visibility, subjectId, localView]);
 
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
     setFacts(undefined);
+    setFactsError("");
     const params = new URLSearchParams({ scope: visibility, subjectId, view: localView, limit: "50" });
     if (cursor) params.set("cursor", cursor);
     void graph<FactsResult>(bot, "facts", params, controller.signal)
@@ -85,15 +93,22 @@ export function SubjectDetailPanel({
         if (active) setFacts(v);
       })
       .catch(e => {
-        if (active) onFailure(e.message);
+        if (!active) return;
+        const msg = (e as Error).message;
+        if (msg.includes("Unauthorized")) onFailure(msg);
+        else setFactsError(msg);
       });
     return () => {
       active = false;
       controller.abort();
     };
-  }, [bot, visibility, subjectId, localView, cursor]);
+  }, [bot, visibility, subjectId, localView, cursor, retryNonce]);
 
   useEffect(() => {
+    if (!pageId) {
+      setWiki(undefined);
+      return;
+    }
     let active = true;
     const controller = new AbortController();
     setWiki(undefined);
@@ -127,21 +142,62 @@ export function SubjectDetailPanel({
     ? facts.edges.slice().sort((a, b) => (a.time.occurredFrom ?? "9999").localeCompare(b.time.occurredFrom ?? "9999"))
     : [];
 
+  const targetWikiPageId = subject?.wikiPageId || pageId;
+
   return (
     <article aria-label="Subject Detail">
       <h3>Subject Detail</h3>
       {subject ? (
-        <>
+        <p>
+          <strong>{subject.canonicalName}</strong> · {subject.type} · {subject.visibility}
+        </p>
+      ) : (
+        <p>
+          <strong>{subjectId}</strong> · {visibility}
+        </p>
+      )}
+
+      {targetWikiPageId && (
+        <p>
+          所屬 Wiki：
+          <button type="button" onClick={() => onSelectWiki(visibility, targetWikiPageId)}>
+            {wiki?.title || targetWikiPageId}
+          </button>
+          {onOpenWikiFocus && (
+            <button type="button" onClick={() => onOpenWikiFocus(visibility, targetWikiPageId, wiki?.title)}>
+              Open Wiki Focus
+            </button>
+          )}
+        </p>
+      )}
+
+      {wiki && (
+        <section aria-label="Related Wiki section">
+          <h4>Related Wiki Section</h4>
+          {sectionMarkdown ? (
+            <Markdown remarkPlugins={[remarkGfm]} skipHtml urlTransform={url => (/^https?:/i.test(url) ? url : "")}>
+              {sectionMarkdown}
+            </Markdown>
+          ) : (
+            <p>未找到獨立章節標題，請點選上方按鈕檢視完整 Wiki 頁面。</p>
+          )}
+        </section>
+      )}
+
+      <RelatedEvents bot={bot} scope={visibility} subjectId={subjectId} onSelectEvent={onSelectEvent} />
+
+      <RawDataPanel
+        selectionKey={subjectKey(visibility, subjectId)}
+        title="Raw Data, Subject Facts & Sources"
+        data={{ subject: subject ?? { subjectId, visibility, wikiPageId: targetWikiPageId }, facts }}
+        partial={Boolean(facts?.partial || facts?.nextCursor)}
+      >
+        <section aria-label="Subject technical metadata">
+          <h4>Technical Metadata</h4>
           <p>
-            <strong>{subject.canonicalName}</strong> · {subject.type} · {subject.visibility}
-          </p>
-          <p>
-            subjectId: {subject.subjectId} · wikiPageId:{" "}
-            <button type="button" onClick={() => onSelectWiki(visibility, subject.wikiPageId)}>
-              {subject.wikiPageId}
-            </button>{" "}
-            · sectionKey: {subject.sectionKey}
-            {subject.parentSubjectId && (
+            subjectId: {subject?.subjectId ?? subjectId} · wikiPageId: {targetWikiPageId || "—"} · sectionKey:{" "}
+            {subject?.sectionKey || "—"}
+            {subject?.parentSubjectId && (
               <>
                 {" "}
                 · parentSubjectId:{" "}
@@ -155,85 +211,68 @@ export function SubjectDetailPanel({
               </>
             )}
           </p>
-        </>
-      ) : (
-        <p>
-          subjectId: {subjectId} · wikiPageId:{" "}
-          <button type="button" onClick={() => onSelectWiki(visibility, pageId)}>
-            {pageId}
-          </button>
-        </p>
-      )}
+        </section>
 
-      {wiki && (
-        <section aria-label="Related Wiki section">
-          <h4>Related Wiki Section</h4>
-          <p>
-            所屬 Wiki：
-            <button type="button" onClick={() => onSelectWiki(visibility, wiki.pageId)}>
-              {wiki.title}
-            </button>
-          </p>
-          {sectionMarkdown ? (
-            <Markdown remarkPlugins={[remarkGfm]} skipHtml urlTransform={url => (/^https?:/i.test(url) ? url : "")}>
-              {sectionMarkdown}
-            </Markdown>
+        <section aria-label="Subject Fact Edges">
+          <h4>Fact Edges（進階完整清單）</h4>
+          <label>
+            時間檢視（僅影響此詳情）
+            <select
+              value={localView}
+              onChange={e => {
+                setLocalView(e.target.value);
+                setCursor("");
+              }}
+            >
+              <option value="current">只看最新狀態</option>
+              <option value="history">查看歷史</option>
+            </select>
+          </label>
+          {factsError && (
+            <p role="alert">
+              {factsError}{" "}
+              <button type="button" onClick={() => setRetryNonce(n => n + 1)}>
+                重試
+              </button>
+            </p>
+          )}
+          {!facts && !factsError ? (
+            <p role="status">Loading subject facts…</p>
           ) : (
-            <p>未找到獨立章節標題，請點選上方按鈕檢視完整 Wiki 頁面。</p>
+            facts && (
+              <>
+                {!sortedEdges.length && <p>此 Subject 目前範圍沒有相關 Fact Edge。</p>}
+                <ol>
+                  {sortedEdges.map(e => (
+                    <li key={edgeKey(e.visibility, e.edgeId)}>
+                      <button type="button" onClick={() => onSelectEdge(e)}>
+                        {e.time.occurredFrom ?? "時間未知"}
+                        {e.time.occurredTo ? ` — ${e.time.occurredTo}` : ""} · {e.fromSubject.canonicalName} → {e.toSubject.canonicalName} ·{" "}
+                        {edgeLabel(e)} · {e.view}
+                      </button>
+                      <p>{e.description}</p>
+                    </li>
+                  ))}
+                </ol>
+                {facts.partial && <p role="status">Partial：此 Subject 的 Fact Edges 為有界查詢視窗。</p>}
+                {facts.nextCursor && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFacts(undefined);
+                      setCursor(facts.nextCursor!);
+                    }}
+                  >
+                    下一頁 Fact Edges
+                  </button>
+                )}
+              </>
+            )
           )}
         </section>
-      )}
 
-      <section aria-label="Subject Fact Edges">
-        <h4>Fact Edges</h4>
-        <label>
-          時間檢視（僅影響此詳情）
-          <select
-            value={localView}
-            onChange={e => {
-              setLocalView(e.target.value);
-              setCursor("");
-            }}
-          >
-            <option value="current">只看最新狀態</option>
-            <option value="history">查看歷史</option>
-          </select>
-        </label>
-        {!facts ? (
-          <p role="status">Loading subject facts…</p>
-        ) : (
-          <>
-            {!sortedEdges.length && <p>此 Subject 目前範圍沒有相關 Fact Edge。</p>}
-            <ol>
-              {sortedEdges.map(e => (
-                <li key={edgeKey(e.visibility, e.edgeId)}>
-                  <button type="button" onClick={() => onSelectEdge(e)}>
-                    {e.time.occurredFrom ?? "時間未知"}
-                    {e.time.occurredTo ? ` — ${e.time.occurredTo}` : ""} · {e.fromSubject.canonicalName} → {e.toSubject.canonicalName} ·{" "}
-                    {edgeLabel(e)} · {e.view}
-                  </button>
-                  <p>{e.description}</p>
-                </li>
-              ))}
-            </ol>
-            {facts.partial && <p role="status">Partial：此 Subject 的 Fact Edges 為有界查詢視窗。</p>}
-            {facts.nextCursor && (
-              <button
-                type="button"
-                onClick={() => {
-                  setFacts(undefined);
-                  setCursor(facts.nextCursor!);
-                }}
-              >
-                下一頁 Fact Edges
-              </button>
-            )}
-          </>
-        )}
-      </section>
-
-      <RelatedEvents bot={bot} scope={visibility} subjectId={subjectId} onSelectEvent={onSelectEvent} />
-      <SourcePanel bot={bot} scope={visibility} subjectId={subjectId} />
+        <SourcePanel bot={bot} scope={visibility} subjectId={subjectId} />
+      </RawDataPanel>
     </article>
   );
 }

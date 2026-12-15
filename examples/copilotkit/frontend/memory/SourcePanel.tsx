@@ -12,8 +12,15 @@ interface SourcePanelProps {
   edgeId?: string;
 }
 
+export interface RelatedEventsState {
+  loading: boolean;
+  error: string;
+  result?: EventsResult;
+}
+
 interface RelatedEventsProps extends SourcePanelProps {
   onSelectEvent?: (event: EventItem) => void;
+  onStateChange?: (state: RelatedEventsState) => void;
 }
 
 export function groupThreads(sources: SourceReference[]) {
@@ -118,39 +125,53 @@ export function SourcePanel({ bot, scope, subjectId, eventId, edgeId }: SourcePa
   );
 }
 
-export function RelatedEvents({ bot, scope, subjectId, edgeId, onSelectEvent }: RelatedEventsProps) {
+export function RelatedEvents({ bot, scope, subjectId, edgeId, onSelectEvent, onStateChange }: RelatedEventsProps) {
   const targetKey = JSON.stringify([bot, scope, subjectId ?? "", edgeId ?? ""]);
   const [result, setResult] = useState<EventsResult>();
   const [cursorState, setCursorState] = useState<{ key: string; cursor: string }>({ key: targetKey, cursor: "" });
   const cursor = cursorState.key === targetKey ? cursorState.cursor : "";
   const [error, setError] = useState("");
+  const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
     setResult(undefined);
     setError("");
+    onStateChange?.({ loading: true, error: "" });
     const params = new URLSearchParams({ scope, limit: "20" });
     if (subjectId) params.set("subjectId", subjectId);
     if (edgeId) params.set("edgeId", edgeId);
     if (cursor) params.set("cursor", cursor);
     void graph<EventsResult>(bot, "events", params, controller.signal)
       .then(v => {
-        if (active) setResult(v);
+        if (!active) return;
+        setResult(v);
+        onStateChange?.({ loading: false, error: "", result: v });
       })
       .catch(e => {
-        if (active) setError(e.message);
+        if (!active) return;
+        const message = (e as Error).message;
+        setError(message);
+        onStateChange?.({ loading: false, error: message });
       });
     return () => {
       active = false;
       controller.abort();
     };
-  }, [bot, scope, subjectId, edgeId, cursor]);
+  }, [bot, scope, subjectId, edgeId, cursor, retryNonce]);
 
   return (
     <section aria-label="Related Events">
       <h4>Related Events</h4>
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p role="alert">
+          {error}{" "}
+          <button type="button" onClick={() => setRetryNonce(n => n + 1)}>
+            重試
+          </button>
+        </p>
+      )}
       {!result && !error && <p role="status">Loading related events…</p>}
       {result && !result.events.length && <p>沒有相關事件。</p>}
       {result?.events.map(e => (

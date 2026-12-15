@@ -1,30 +1,46 @@
 import { useEffect, useState } from "react";
 import { graph, type EventsResult, type FactsResult, type PageDetail, type PageSummary, type Scope } from "../api/graph";
 import {
-  edgeKey,
-  edgeLabel,
   eventKey,
   subjectKey,
+  wikiKey,
   type EventItem,
   type FactEdgeItem,
   type SubjectItem,
   type Visibility,
 } from "./explorer-types";
+import { RawDataPanel } from "./RawDataPanel";
 import { EventDetail } from "./SourcePanel";
-import { WikiPageViewer } from "./WikiPageViewer";
+import { ProvenancePanel, WikiPageViewer } from "./WikiPageViewer";
 
 const MAX_WIKI_EVENT_SUBJECTS = 12;
 const WIKI_EVENT_CONCURRENCY = 3;
+
+export interface SharedWikiFocusData {
+  key: string;
+  page?: PageDetail;
+  pageLoading: boolean;
+  pageError: string;
+  subjects: SubjectItem[];
+  edges: FactEdgeItem[];
+  factsLoading: boolean;
+  factsError: string;
+  partial: boolean;
+  pagesLoaded: number;
+}
 
 interface WikiDetailPanelProps {
   bot: string;
   scope: Scope;
   visibility: Visibility;
   pageId: string;
+  sharedData?: SharedWikiFocusData;
+  isFocusedInL3?: boolean;
+  onOpenWikiFocus?: (visibility: Visibility, pageId: string, title?: string) => void;
   onSelectWiki: (page: PageSummary) => void;
   onSelectSubject: (subject: SubjectItem) => void;
-  onSelectEdge: (edge: FactEdgeItem) => void;
   onSelectEvent: (event: EventItem) => void;
+  onRetryShared?: () => void;
   onFailure: (message: string) => void;
 }
 
@@ -33,76 +49,128 @@ export function WikiDetailPanel({
   scope,
   visibility,
   pageId,
+  sharedData,
+  isFocusedInL3 = false,
+  onOpenWikiFocus,
   onSelectWiki,
   onSelectSubject,
-  onSelectEdge,
   onSelectEvent,
+  onRetryShared,
   onFailure,
 }: WikiDetailPanelProps) {
-  const [detail, setDetail] = useState<PageDetail>();
-  const [facts, setFacts] = useState<FactsResult>();
-  const [localView, setLocalView] = useState("current");
-  const [localCursor, setLocalCursor] = useState("");
-  const [subjectFilter, setSubjectFilter] = useState("");
+  const currentKey = wikiKey(visibility, pageId);
+  const useShared = sharedData?.key === currentKey;
+
+  const [localDetail, setLocalDetail] = useState<PageDetail>();
+  const [localPageLoading, setLocalPageLoading] = useState(!useShared);
+  const [localPageError, setLocalPageError] = useState("");
+  const [localFacts, setLocalFacts] = useState<FactsResult>();
+  const [localFactsLoading, setLocalFactsLoading] = useState(!useShared);
+  const [localFactsError, setLocalFactsError] = useState("");
+  const [localRetryNonce, setLocalRetryNonce] = useState(0);
   const [eventsExpanded, setEventsExpanded] = useState(false);
 
   useEffect(() => {
-    setLocalCursor("");
-    setSubjectFilter("");
     setEventsExpanded(false);
   }, [bot, scope, visibility, pageId]);
 
   useEffect(() => {
+    if (useShared) return;
     let active = true;
     const controller = new AbortController();
-    setDetail(undefined);
+    setLocalDetail(undefined);
+    setLocalPageLoading(true);
+    setLocalPageError("");
     void graph<PageDetail>(bot, `pages/${visibility}/${encodeURIComponent(pageId)}`, new URLSearchParams({ scope }), controller.signal)
       .then(value => {
-        if (active) setDetail(value);
+        if (active) setLocalDetail(value);
       })
       .catch(e => {
-        if (active) onFailure(e.message);
+        if (!active) return;
+        const msg = (e as Error).message;
+        if (msg.includes("Unauthorized")) onFailure(msg);
+        else setLocalPageError(msg);
+      })
+      .finally(() => {
+        if (active) setLocalPageLoading(false);
       });
     return () => {
       active = false;
       controller.abort();
     };
-  }, [bot, scope, visibility, pageId]);
+  }, [useShared, bot, scope, visibility, pageId, localRetryNonce]);
 
   useEffect(() => {
+    if (useShared) return;
     let active = true;
     const controller = new AbortController();
-    setFacts(undefined);
-    const params = new URLSearchParams({ scope: visibility, pageId, view: localView, limit: "50" });
-    if (localCursor) params.set("cursor", localCursor);
+    setLocalFacts(undefined);
+    setLocalFactsLoading(true);
+    setLocalFactsError("");
+    const params = new URLSearchParams({ scope: visibility, pageId, view: "current", limit: "50" });
     void graph<FactsResult>(bot, "facts", params, controller.signal)
       .then(value => {
-        if (active) setFacts(value);
+        if (active) setLocalFacts(value);
       })
       .catch(e => {
-        if (active) onFailure(e.message);
+        if (!active) return;
+        const msg = (e as Error).message;
+        if (msg.includes("Unauthorized")) onFailure(msg);
+        else setLocalFactsError(msg);
+      })
+      .finally(() => {
+        if (active) setLocalFactsLoading(false);
       });
     return () => {
       active = false;
       controller.abort();
     };
-  }, [bot, visibility, pageId, localView, localCursor]);
+  }, [useShared, bot, visibility, pageId, localRetryNonce]);
 
-  if (!detail) return <p role="status">Loading Wiki…</p>;
+  const detail = useShared ? sharedData.page : localDetail;
+  const pageLoading = useShared ? sharedData.pageLoading : localPageLoading;
+  const pageError = useShared ? sharedData.pageError : localPageError;
+  const subjects = useShared ? sharedData.subjects : (localFacts?.subjects ?? []);
+  const edges = useShared ? sharedData.edges : (localFacts?.edges ?? []);
+  const factsLoading = useShared ? sharedData.factsLoading : localFactsLoading;
+  const factsError = useShared ? sharedData.factsError : localFactsError;
+  const factsPartial = useShared ? sharedData.partial : Boolean(localFacts?.partial || localFacts?.nextCursor);
+  const pagesLoaded = useShared ? sharedData.pagesLoaded : (localFacts ? 1 : 0);
 
-  const subjects = facts?.subjects ?? [];
-  const filteredEdges = (facts?.edges ?? [])
-    .filter(e => !subjectFilter || e.fromSubject.subjectId === subjectFilter || e.toSubject.subjectId === subjectFilter)
-    .slice()
-    .sort((a, b) => (a.time.occurredFrom ?? "9999").localeCompare(b.time.occurredFrom ?? "9999"));
+  if (pageLoading && !detail) return <p role="status">Loading Wiki…</p>;
+  if (pageError && !detail) {
+    return (
+      <div role="alert">
+        {pageError}{" "}
+        <button type="button" onClick={() => (useShared ? onRetryShared?.() : setLocalRetryNonce(n => n + 1))}>
+          重試
+        </button>
+      </div>
+    );
+  }
+  if (!detail) return <p role="status">找不到此 Wiki 頁面或已無權存取。</p>;
 
   return (
     <div className="wiki-detail-panel">
-      <WikiPageViewer page={detail} onSelect={onSelectWiki} />
+      {onOpenWikiFocus && !isFocusedInL3 && (
+        <button type="button" onClick={() => onOpenWikiFocus(visibility, pageId, detail.title)}>
+          Open Wiki Focus
+        </button>
+      )}
+
+      <WikiPageViewer page={detail} onSelect={onSelectWiki} hideTechnicalMeta />
 
       <section aria-label="Wiki Subjects">
-        <h3>Subjects（{facts ? subjects.length : "…"}）</h3>
-        {!facts ? (
+        <h3>Subjects（{factsLoading && !subjects.length ? "…" : subjects.length}）</h3>
+        {factsError && (
+          <p role="alert">
+            {factsError}{" "}
+            <button type="button" onClick={() => (useShared ? onRetryShared?.() : setLocalRetryNonce(n => n + 1))}>
+              重試
+            </button>
+          </p>
+        )}
+        {factsLoading && !subjects.length ? (
           <p role="status">Loading subjects…</p>
         ) : !subjects.length ? (
           <p>此 Wiki 沒有已索引的 Subject。</p>
@@ -113,75 +181,9 @@ export function WikiDetailPanel({
                 <button type="button" onClick={() => onSelectSubject(s)}>
                   {s.canonicalName} · {s.type}
                 </button>
-                <span>
-                  {" "}
-                  · section {s.sectionKey}
-                  {s.parentSubjectId ? ` · parent ${s.parentSubjectId}` : ""}
-                </span>
               </li>
             ))}
           </ul>
-        )}
-      </section>
-
-      <section aria-label="Wiki Related Facts">
-        <h3>Related Facts</h3>
-        <label>
-          時間檢視
-          <select
-            value={localView}
-            onChange={e => {
-              setLocalView(e.target.value);
-              setLocalCursor("");
-            }}
-          >
-            <option value="current">只看最新狀態</option>
-            <option value="history">查看歷史</option>
-          </select>
-        </label>
-        {!!subjects.length && (
-          <label>
-            篩選 Subject（僅影響此詳情）
-            <select value={subjectFilter} onChange={e => setSubjectFilter(e.target.value)}>
-              <option value="">全部 Subjects</option>
-              {subjects.map(s => (
-                <option key={subjectKey(s.visibility, s.subjectId)} value={s.subjectId}>
-                  {s.canonicalName} ({s.type})
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        {!facts ? (
-          <p role="status">Loading facts…</p>
-        ) : (
-          <>
-            {!filteredEdges.length && <p>此 Wiki 目前範圍沒有相關的 Fact Edge。</p>}
-            <ol>
-              {filteredEdges.map(e => (
-                <li key={edgeKey(e.visibility, e.edgeId)}>
-                  <button type="button" onClick={() => onSelectEdge(e)}>
-                    {e.time.occurredFrom ?? "時間未知"}
-                    {e.time.occurredTo ? ` — ${e.time.occurredTo}` : ""} · {e.fromSubject.canonicalName} → {e.toSubject.canonicalName} ·{" "}
-                    {edgeLabel(e)} · {e.view}
-                  </button>
-                  <p>{e.description}</p>
-                </li>
-              ))}
-            </ol>
-            {facts.partial && <p role="status">Partial：此 Wiki 的 Fact Edges 為有界查詢視窗，結果可能不完整。</p>}
-            {facts.nextCursor && (
-              <button
-                type="button"
-                onClick={() => {
-                  setFacts(undefined);
-                  setLocalCursor(facts.nextCursor!);
-                }}
-              >
-                下一頁 Fact Edges
-              </button>
-            )}
-          </>
         )}
       </section>
 
@@ -193,13 +195,26 @@ export function WikiDetailPanel({
               bot={bot}
               visibility={visibility}
               subjects={subjects}
-              factsPartial={Boolean(facts?.partial)}
+              factsPartial={factsPartial}
               onSelectSubject={onSelectSubject}
               onSelectEvent={onSelectEvent}
             />
           )}
         </details>
       </section>
+
+      <RawDataPanel
+        selectionKey={currentKey}
+        title="Raw Data & Provenance"
+        data={{ page: detail, subjects, edges }}
+        pagesLoaded={pagesLoaded}
+        partial={factsPartial}
+      >
+        <p>
+          Revision: {detail.revisionId} · pageId: {detail.pageId} · Tags: {detail.tags.join(", ") || "—"}
+        </p>
+        <ProvenancePanel page={detail} />
+      </RawDataPanel>
     </div>
   );
 }

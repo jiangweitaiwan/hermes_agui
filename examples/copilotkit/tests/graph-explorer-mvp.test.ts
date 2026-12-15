@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FactsResult } from "../frontend/api/graph";
 import { buildEventGraph, loadEventNetwork } from "../frontend/memory/event-graph";
-import { buildEdgeCurve, edgeLabel, groupParallelEdges, type FactEdgeItem, type Visibility } from "../frontend/memory/explorer-types";
+import { buildEdgeCurve, edgeLabel, groupParallelEdges, type FactEdgeItem, type SubjectItem, type Visibility } from "../frontend/memory/explorer-types";
 import { extractWikiSection } from "../frontend/memory/SubjectDetailPanel";
+import { buildEdgeFocusGraph, buildEventFocusGraph, buildWikiFocusGraph, mergeWikiFactsPage } from "../frontend/memory/wiki-focus-graph";
 import { WikiStore, namespaceKey } from "../server/graph/wiki-store";
 import { DocumentIngestor } from "../server/graph/ingest-queue";
 import { compileV2 } from "../server/graph/compiler-v2";
@@ -256,4 +257,93 @@ test("V2Browser eventId query paginates with advancing cursor and excludes non-m
     store.close();
     rmSync(root, { recursive: true, force: true });
   }
+}, 15000);
+
+test("buildWikiFocusGraph keeps Wiki container, isolated Subjects, same-name distinct IDs, external endpoints, parallel edges, self-loops, and subjectFilter", () => {
+  const internal1: SubjectItem = { subjectId: "s1", canonicalName: "Cache", type: "component", wikiPageId: "wiki_hub", parentSubjectId: undefined, sectionKey: "s1", visibility: "bot_private" };
+  const internal2: SubjectItem = { subjectId: "s2", canonicalName: "Cache", type: "component", wikiPageId: "wiki_hub", parentSubjectId: undefined, sectionKey: "s2", visibility: "bot_private" }; // same name, distinct ID
+  const isolated: SubjectItem = { subjectId: "s3", canonicalName: "Orphan", type: "concept", wikiPageId: "wiki_hub", parentSubjectId: undefined, sectionKey: "s3", visibility: "bot_private" };
+  const extBob = { subjectId: "bob", canonicalName: "Bob", type: "person" as const, wikiPageId: "wiki_bob" };
+
+  const edges: FactEdgeItem[] = [
+    makeEdge({ edgeId: "e1", from: extBob, to: internal1, relation: "reported_issue", relationLabel: "負責" }),
+    makeEdge({ edgeId: "e2", from: extBob, to: internal1, relation: "related_to", relationLabel: "審查" }), // parallel
+    makeEdge({ edgeId: "e3", from: internal1, to: internal2, relation: "related_to", relationLabel: "同步" }), // intra-page
+    makeEdge({ edgeId: "e4", from: internal2, to: internal2, relation: "related_to", relationLabel: "自檢" }), // self-loop
+  ];
+
+  const full = buildWikiFocusGraph({
+    visibility: "bot_private",
+    pageId: "wiki_hub",
+    pageTitle: "FeatureHub",
+    subjects: [internal1, internal2, isolated],
+    edges,
+  });
+
+  // 1 Wiki container + 3 internal subjects (including isolated) + 1 external subject = 5 nodes
+  expect(full.nodes).toHaveLength(5);
+  const wikiNode = full.nodes.find(n => n.kind === "wiki");
+  expect(wikiNode).toMatchObject({ kind: "wiki", pageId: "wiki_hub", title: "FeatureHub" });
+
+  // Containment links connect ONLY Wiki container -> 3 internal subjects (not external Bob)
+  expect(full.containmentLinks).toHaveLength(3);
+  expect(full.containmentLinks.every(l => l.source === wikiNode!.id)).toBe(true);
+  expect(full.containmentLinks.map(l => l.target)).toEqual(
+    expect.arrayContaining(["bot_private:s1", "bot_private:s2", "bot_private:s3"]),
+  );
+
+  // External Bob is marked external; both "Cache" subjects remain separate nodes
+  const bobNode = full.nodes.find(n => n.kind === "subject" && n.subject.subjectId === "bob");
+  expect(bobNode?.kind === "subject" && bobNode.isExternal).toBe(true);
+  expect(full.nodes.filter(n => n.kind === "subject" && n.subject.canonicalName === "Cache")).toHaveLength(2);
+
+  // Fact edges connect real Subject IDs, NEVER the Wiki container
+  expect(full.edges).toHaveLength(4);
+  expect(full.edges.every(e => e.source !== wikiNode!.id && e.target !== wikiNode!.id)).toBe(true);
+
+  // Subject filter limits displayed Fact Edges and hides unconnected external Bob, while retaining internal subjects
+  const filtered = buildWikiFocusGraph({
+    visibility: "bot_private",
+    pageId: "wiki_hub",
+    pageTitle: "FeatureHub",
+    subjects: [internal1, internal2, isolated],
+    edges,
+    subjectFilter: "s2",
+  });
+  expect(filtered.edges.map(e => e.edge.edgeId)).toEqual(["e3", "e4"]);
+  expect(filtered.nodes.find(n => n.kind === "subject" && n.subject.subjectId === "bob")).toBeUndefined();
+  expect(filtered.nodes.filter(n => n.kind === "subject" && !n.isExternal)).toHaveLength(3);
+});
+
+test("buildEdgeFocusGraph handles normal edges, self-loops, and missing edge safely", () => {
+  const a1 = { subjectId: "a1", canonicalName: "A1", wikiPageId: "wiki_a" };
+  const b1 = { subjectId: "b1", canonicalName: "B1", wikiPageId: "wiki_b" };
+
+  const normal = buildEdgeFocusGraph(makeEdge({ edgeId: "e1", from: a1, to: b1, relationLabel: "連結" }));
+  expect(normal.nodes).toHaveLength(2);
+  expect(normal.edges).toHaveLength(1);
+  expect(normal.containmentLinks).toHaveLength(0);
+
+  const selfLoop = buildEdgeFocusGraph(makeEdge({ edgeId: "e2", from: a1, to: a1, relationLabel: "自環" }));
+  expect(selfLoop.nodes).toHaveLength(1);
+  expect(selfLoop.edges).toHaveLength(1);
+  expect(selfLoop.edges[0].source).toBe(selfLoop.edges[0].target);
+
+  expect(buildEdgeFocusGraph(undefined).nodes).toHaveLength(0);
+});
+
+test("buildEventFocusGraph and mergeWikiFactsPage preserve deduplication and no containment links", () => {
+  const a1: SubjectItem = { subjectId: "a1", canonicalName: "A1", type: "system", wikiPageId: "wiki_a", parentSubjectId: undefined, sectionKey: "a1", visibility: "bot_private" };
+  const b1: SubjectItem = { subjectId: "b1", canonicalName: "B1", type: "system", wikiPageId: "wiki_b", parentSubjectId: undefined, sectionKey: "b1", visibility: "bot_private" };
+  const e1 = makeEdge({ edgeId: "e1", from: a1, to: b1 });
+  const e2 = makeEdge({ edgeId: "e2", from: b1, to: a1 });
+
+  const evFocus = buildEventFocusGraph(buildEventGraph([e1, e2]));
+  expect(evFocus.containmentLinks).toHaveLength(0);
+  expect(evFocus.nodes.every(n => n.kind === "subject" && !n.isExternal)).toBe(true);
+  expect(evFocus.edges).toHaveLength(2);
+
+  const merged = mergeWikiFactsPage({ subjects: [a1], edges: [e1] }, { subjects: [a1, b1], edges: [e1, e2] });
+  expect(merged.subjects.map(s => s.subjectId)).toEqual(["a1", "b1"]);
+  expect(merged.edges.map(e => e.edgeId)).toEqual(["e1", "e2"]);
 });

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { NetworkResult, PageSummary } from "../api/graph";
 import { buildEdgeCurve, edgeKey, edgeLabel, groupParallelEdges, type FactEdgeItem, type Point } from "./explorer-types";
 
@@ -21,6 +21,11 @@ export function GraphView({
   onSelectWiki,
   onSelectEdge,
 }: GraphViewProps) {
+  const rawUid = useId();
+  const markerPrefix = `l1-${rawUid.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  const arrowDefaultId = `${markerPrefix}-fact-arrow-default`;
+  const arrowHoverId = `${markerPrefix}-fact-arrow-hover`;
+  const arrowSelectedId = `${markerPrefix}-fact-arrow-selected`;
   const [points, setPoints] = useState<Record<string, Point>>({});
   const [camera, setCamera] = useState({ x: 0, y: 0, zoom: 1 });
   const [degreeSize, setDegreeSize] = useState(true);
@@ -119,7 +124,7 @@ export function GraphView({
   }
 
   return (
-    <section aria-label="Knowledge graph">
+    <section aria-label="Knowledge graph" data-layer="l1">
       <h3>Knowledge graph</h3>
       <p>
         ● 藍色 Bot Private · ● 橘色 Shared · ┄ 灰線 Wiki link · ⟶ 紫線 Fact Edge · {network.nodes.length} Wiki nodes / {network.edges.length} links /{" "}
@@ -184,13 +189,13 @@ export function GraphView({
         }}
       >
         <defs>
-          <marker id="fact-arrow-default" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <marker id={arrowDefaultId} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
             <path d="M 0 1 L 10 5 L 0 9 z" fill="#8b5cf6" />
           </marker>
-          <marker id="fact-arrow-hover" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <marker id={arrowHoverId} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
             <path d="M 0 1 L 10 5 L 0 9 z" fill="#6d28d9" />
           </marker>
-          <marker id="fact-arrow-selected" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <marker id={arrowSelectedId} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
             <path d="M 0 1 L 10 5 L 0 9 z" fill="#c026d3" />
           </marker>
         </defs>
@@ -222,7 +227,7 @@ export function GraphView({
             const isHighlighted = highlightEdgeKeys?.has(key);
             const dimmed = Boolean(highlightEdgeKeys?.size && !isHighlighted && !isSelected);
             const stroke = isSelected ? "#c026d3" : isHovered ? "#6d28d9" : "#8b5cf6";
-            const marker = isSelected ? "url(#fact-arrow-selected)" : isHovered ? "url(#fact-arrow-hover)" : "url(#fact-arrow-default)";
+            const marker = isSelected ? `url(#${arrowSelectedId})` : isHovered ? `url(#${arrowHoverId})` : `url(#${arrowDefaultId})`;
             const label = edgeLabel(e);
             return (
               <g

@@ -14,6 +14,8 @@ test("subject events, event sources and unavailable edge sources use real browse
   await timeline.getByRole("button", { name: /deployed_version/ }).first().click();
 
   const edgeDetail = detail.getByRole("article", { name: "Fact Edge Detail" });
+  // Expand Raw Data, Evidence & Sources to access Sources panel
+  await edgeDetail.getByRole("region", { name: "Raw Data" }).locator("summary").click();
   const sources = edgeDetail.getByRole("region", { name: "Memory sources", exact: true }).first();
   await expect(sources).toContainText("Thread state");
   await expect(sources).toContainText("Runs: state");
@@ -64,12 +66,14 @@ test("Open Session selects the source thread and loads history; deleted history 
   const timeline = page.getByRole("region", { name: "Fact timeline", exact: true });
   const detail = page.getByRole("region", { name: "Memory detail", exact: true });
   await timeline.getByRole("button", { name: /deployed_version/ }).first().click();
+  await detail.getByRole("region", { name: "Raw Data" }).locator("summary").click();
   await detail.getByRole("button", { name: "Open Session", exact: true }).first().click();
   await expect(page.getByText("Original source conversation", { exact: true })).toBeVisible();
   expect(loaded.length).toBeGreaterThanOrEqual(2);
 
   await page.getByRole("button", { name: "Graph Memory", exact: true }).click();
   await timeline.getByRole("button", { name: /deployed_version/ }).first().click();
+  await detail.getByRole("region", { name: "Raw Data" }).locator("summary").click();
   deleted = true;
   await detail.getByRole("button", { name: "Open Session", exact: true }).first().click();
   await expect(detail.getByRole("alert")).toContainText("原始對話已刪除或無權存取");

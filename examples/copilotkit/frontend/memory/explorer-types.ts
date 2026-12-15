@@ -12,10 +12,36 @@ export type Selection =
   | { kind: "edge"; visibility: Visibility; edgeId: string; edge?: FactEdgeItem }
   | { kind: "event"; visibility: Visibility; eventId: string; event?: EventItem };
 
+export type FocusContext =
+  | { kind: "none" }
+  | { kind: "wiki"; visibility: Visibility; pageId: string; title?: string }
+  | { kind: "event"; visibility: Visibility; eventId: string; event?: EventItem }
+  | { kind: "edge"; visibility: Visibility; edgeId: string; edge?: FactEdgeItem };
+
+export interface FocusSnapshot {
+  focus: FocusContext;
+  selection: Selection;
+  wikiView?: "current" | "history";
+  wikiSubjectFilter?: string;
+}
+
 export const wikiKey = (visibility: Visibility, pageId: string) => `${visibility}:${pageId}`;
 export const subjectKey = (visibility: Visibility, subjectId: string) => `${visibility}:${subjectId}`;
 export const edgeKey = (visibility: Visibility, edgeId: string) => `${visibility}:${edgeId}`;
 export const eventKey = (visibility: Visibility, eventId: string) => `${visibility}:${eventId}`;
+
+export function focusKey(focus: FocusContext): string {
+  switch (focus.kind) {
+    case "none":
+      return "none";
+    case "wiki":
+      return `wiki:${wikiKey(focus.visibility, focus.pageId)}`;
+    case "event":
+      return `event:${eventKey(focus.visibility, focus.eventId)}`;
+    case "edge":
+      return `edge:${edgeKey(focus.visibility, focus.edgeId)}`;
+  }
+}
 
 export function edgeLabel(edge: Pick<FactEdgeItem, "relation" | "relationLabel">): string {
   return edge.relationLabel || edge.relation;
