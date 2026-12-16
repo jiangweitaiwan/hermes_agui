@@ -5,7 +5,7 @@ import { ControlError, hash, candidate } from "./control-contract";
 import type { ControlStore } from "./control-store";
 export const MigrationPlan=z.object({expectedRevision:z.number().int().positive(),
   target:z.object({provider:z.string().min(1).max(100),model:z.string().min(1).max(100),dimension:z.number().int().min(1).max(3072),version:z.string().min(1).max(100)}).strict(),
-  retrievalMode:z.enum(["v2","v3"]),reason:z.string().trim().min(1).max(500)}).strict();
+  retrievalMode:z.enum(["v2","v3","v4"]),reason:z.string().trim().min(1).max(500)}).strict();
 /** Planning only: there is no authority here to assert coverage or change the selector. */
 export async function planMigration(store:ControlStore,raw:unknown,actor:string){
   const input=MigrationPlan.parse(raw),draft=await store.draft();

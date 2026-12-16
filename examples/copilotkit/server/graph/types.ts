@@ -23,7 +23,9 @@ export interface WikiOptions {
   runtimeDeadlineMs?:number;
   embeddingBudget?: import("zod").input<typeof import("./budgets").EmbeddingBudgets>;
   storyteller?: import("zod").input<typeof import("./query-config").RetrievalConfig>["storyteller"];
-  retrievalMode?: "v2" | "v3"; queryParser?: import("zod").input<typeof import("./query-config").RetrievalConfig>["queryParser"];
+  planner?: import("zod").input<typeof import("./query-config").RetrievalConfig>["planner"];
+  retrievalMode?: "v2" | "v3" | "v4"; queryParser?: import("zod").input<typeof import("./query-config").RetrievalConfig>["queryParser"];
+  v4?: import("zod").input<typeof import("./query-config").V4RetrievalSettings>;
   enabled?: boolean; dataRoot?: string; timeoutMs?: number;
   maxPages?: number; maxPageBytes?: number;
   embedding?: unknown; retrieval?: { rrfK?: number; seedLimit?: number; neighbors?: number };

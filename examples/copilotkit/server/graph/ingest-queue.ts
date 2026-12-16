@@ -281,6 +281,8 @@ export class DocumentIngestor implements IngestStore {
       this.store.db.prepare("UPDATE ingest_jobs SET state='cancelled',token=NULL WHERE ns=? AND source=?").run(key, sourceId);
       this.store.db.prepare(`DELETE FROM graph_edge_embeddings WHERE ns=? AND edge_id IN
         (SELECT edge_id FROM graph_edge_evidence WHERE ns=? AND source_id=?)`).run(key,key,sourceId);
+      this.store.db.prepare(`DELETE FROM graph_event_embeddings WHERE ns=? AND event_id IN
+        (SELECT event_id FROM graph_event_edge_evidence WHERE ns=? AND source_id=?)`).run(key,key,sourceId);
       const affected = this.store.db.prepare(`SELECT DISTINCT s.wiki_page_id FROM graph_subject_attribute_evidence a
         JOIN graph_subjects s ON s.ns=a.ns AND s.subject_id=a.subject_id WHERE a.ns=? AND a.source_id=?`).all(key,sourceId);
       for (const row of affected) {

@@ -1,0 +1,106 @@
+import { EmbeddingBudgets, type EmbeddingBudgetValues } from "./budgets";
+import { digest, namespaceKey } from "./wiki-store";
+import { boundedEmbedding, validVector, type Encoder } from "./embedding";
+import { decode, type V2RetrievalStore } from "./v2-retrieval-store";
+import { queryEmbeddingTextV3 } from "./edge-embedding";
+import { EventSchema, type MemoryEvent } from "./v2-types";
+import type { Namespace } from "./types";
+
+/** Original Ingest Parser narrative of the event. Legacy events stored the (first) parser narrative as summary. */
+export function eventNarrative(event: MemoryEvent) { return event.narrative ?? event.summary; }
+/** Same template as query narratives so both sides live in one comparable text space. */
+export function eventEmbeddingText(event: MemoryEvent) {
+  return queryEmbeddingTextV3(eventNarrative(event),{from:event.time.occurredFrom,to:event.time.occurredTo,timezone:event.time.timezone,originalText:event.time.originalTimeText});
+}
+export function cosine(a: number[], b: number[]) {
+  let dot=0,na=0,nb=0;
+  for (let i=0;i<a.length;i++){dot+=a[i]*b[i];na+=a[i]*a[i];nb+=b[i]*b[i];}
+  return na&&nb ? dot/Math.sqrt(na*nb) : 0;
+}
+export interface EventReadiness { eligible:number; ready:number; missing:number; stale:number; legacyNarrative:number; failed:number }
+// An Event is retrievable only while at least one membership evidence source is live.
+const LIVE = `EXISTS (SELECT 1 FROM graph_event_edge_evidence m JOIN document_sources d ON d.ns=m.ns AND d.id=m.source_id AND d.version=m.source_version
+  WHERE m.ns=ev.ns AND m.event_id=ev.event_id AND NOT d.deleted)`;
+
+/** Replaceable Event narrative vectors; reuses the Graph embedding client, fingerprint and budgets. */
+export class EventVectorIndex {
+  readonly metrics = {indexed:0,failures:0,queries:0};
+  constructor(readonly store: V2RetrievalStore, readonly encoder: Encoder, readonly budgets: EmbeddingBudgetValues = EmbeddingBudgets.parse({})) {}
+  get key(): string {
+    return JSON.stringify([this.encoder.fingerprint ?? JSON.stringify([this.encoder.model,this.encoder.dimension,this.encoder.version]),"event-narrative-v4"]);
+  }
+  /** Events whose vector is missing, stale or from another dimension. Idempotent; safe to rerun. */
+  async pending(ns: Namespace, signal: AbortSignal, source?: {id:string;version:number}) {
+    const rows = await this.store.connection(db => db.rows(`SELECT ev.event_id,ev.data,v.content_hash,v.dimension FROM graph_events ev
+      LEFT JOIN graph_event_embeddings v ON v.ns=ev.ns AND v.event_id=ev.event_id AND v.model=$2
+      WHERE ev.ns=$1 AND ${LIVE} AND (CAST($3 AS TEXT) IS NULL OR EXISTS (SELECT 1 FROM graph_event_edge_evidence s
+        WHERE s.ns=ev.ns AND s.event_id=ev.event_id AND CAST(s.source_id AS TEXT)=CAST($3 AS TEXT) AND s.source_version=$4))
+      ORDER BY ev.event_id LIMIT 4097`, [namespaceKey(ns),this.key,source?.id ?? null,source?.version ?? null]));
+    if (rows.length > 4096) throw new Error("Event indexing scan budget exceeded");
+    const pending: {event:MemoryEvent;text:string}[] = [];
+    for (const row of rows) {
+      signal.throwIfAborted();
+      const event = EventSchema.parse(decode(row.data)), text = eventEmbeddingText(event);
+      if (row.dimension === this.encoder.dimension && row.content_hash === digest(text)) continue;
+      pending.push({event,text});
+    }
+    return pending;
+  }
+  async update(ns: Namespace, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const pending = (await this.pending(ns,signal)).slice(0,32);
+    if (!pending.length) return 0;
+    try {
+      const vectors = await boundedEmbedding(this.encoder,pending.map(p=>p.text),signal,this.budgets.ingestDeadlineMs,"ingest");
+      if (vectors.length !== pending.length || vectors.some(v => !validVector(v,this.encoder.dimension))) throw new Error("Invalid event vectors");
+      const key = namespaceKey(ns);
+      for (let i=0;i<pending.length;i++) {
+        signal.throwIfAborted();
+        // Recheck liveness after the remote encoder; revoked events never receive an index row.
+        await this.store.connection(db => db.rows(`INSERT INTO graph_event_embeddings (ns,event_id,model,dimension,vector,content_hash,indexed_at)
+          SELECT $1,$2,$3,$4,$5,$6,$7 WHERE EXISTS (SELECT 1 FROM graph_event_edge_evidence m JOIN document_sources d
+          ON d.ns=m.ns AND d.id=m.source_id AND d.version=m.source_version WHERE m.ns=$8 AND m.event_id=$9 AND NOT d.deleted)
+          ON CONFLICT (ns,event_id,model) DO UPDATE SET vector=excluded.vector,dimension=excluded.dimension,content_hash=excluded.content_hash,indexed_at=excluded.indexed_at`,
+          [key,pending[i].event.eventId,this.key,this.encoder.dimension,JSON.stringify(vectors[i]),digest(pending[i].text),new Date().toISOString(),key,pending[i].event.eventId]));
+        this.metrics.indexed++;
+      }
+      return pending.length;
+    } catch { this.metrics.failures++; signal.throwIfAborted(); return 0; }
+  }
+  async readiness(ns: Namespace): Promise<EventReadiness> {
+    const rows = await this.store.connection(db => db.rows(`SELECT ev.data,v.content_hash,v.dimension FROM graph_events ev
+      LEFT JOIN graph_event_embeddings v ON v.ns=ev.ns AND v.event_id=ev.event_id AND v.model=$2
+      WHERE ev.ns=$1 AND ${LIVE} ORDER BY ev.event_id LIMIT 100001`, [namespaceKey(ns),this.key]));
+    const out: EventReadiness = {eligible:rows.length,ready:0,missing:0,stale:0,legacyNarrative:0,failed:this.metrics.failures};
+    for (const row of rows) {
+      const event = EventSchema.parse(decode(row.data));
+      if (!event.narrative) out.legacyNarrative++;
+      if (row.content_hash == null) out.missing++;
+      else if (row.dimension !== this.encoder.dimension || row.content_hash !== digest(eventEmbeddingText(event))) out.stale++;
+      else out.ready++;
+    }
+    return out;
+  }
+  async encode(texts: string[], signal: AbortSignal): Promise<number[][]> {
+    if (!texts.length) return [];
+    this.metrics.queries++;
+    const vectors = await boundedEmbedding(this.encoder,texts,signal,this.budgets.retrieveDeadlineMs,"retrieve");
+    if (vectors.length !== texts.length || vectors.some(v => !validVector(v,this.encoder.dimension))) throw new Error("Invalid query vectors");
+    return vectors;
+  }
+  /** Vectors of a bounded, already scoped Event set; stale or foreign-space rows are never compared. */
+  async vectors(ns: Namespace, events: MemoryEvent[]): Promise<Map<string,number[]>> {
+    const out = new Map<string,number[]>();
+    for (let i=0;i<events.length;i+=64) {
+      const batch = events.slice(i,i+64), byId = new Map(batch.map(e=>[e.eventId,e]));
+      const rows = await this.store.connection(db => db.rows(`SELECT event_id,vector,content_hash,dimension FROM graph_event_embeddings
+        WHERE ns=$1 AND model=$2 AND event_id IN (${batch.map((_,j)=>`$${j+3}`).join(",")})`,[namespaceKey(ns),this.key,...batch.map(e=>e.eventId)]));
+      for (const row of rows) {
+        const event = byId.get(String(row.event_id)), vector = decode(row.vector);
+        if (!event || row.dimension !== this.encoder.dimension || row.content_hash !== digest(eventEmbeddingText(event)) || !validVector(vector,this.encoder.dimension)) continue;
+        out.set(event.eventId,vector);
+      }
+    }
+    return out;
+  }
+}

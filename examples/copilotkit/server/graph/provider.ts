@@ -1,11 +1,15 @@
 import { chatClient, embeddingClient } from "../llm/client";
 import { Storyteller } from "../memory/storyteller";
+import { MemoryPlanner } from "../memory/planner";
+import { V4Storyteller } from "../memory/v4-storyteller";
 import { RetrievalConfig } from "./query-config";
 import { QueryParser } from "./query-parser";
 import { StructuredRetriever } from "./structured-retriever";
+import { EventExpander } from "./event-expander";
 import { V2RetrievalStore } from "./v2-retrieval-store";
 import { EdgeRetriever } from "./edge-retriever";
 import { EdgeVectorIndex } from "./edge-embedding";
+import { EventVectorIndex } from "./event-embedding";
 import { performance } from "node:perf_hooks";
 import { VectorIndex } from "./embedding";
 import type { GraphEntry, GraphMemoryPort, GraphQuery, GraphQueryResult, GraphScope, GraphWriteResult } from "../graph-memory";
@@ -20,8 +24,12 @@ export class WikiGraphProvider<T extends WikiStore | PostgresWikiStore = WikiSto
   readonly facts: V2RetrievalStore;
   readonly edgeRetriever: EdgeRetriever;
   readonly edgeVectors?: EdgeVectorIndex;
+  readonly eventVectors?: EventVectorIndex;
   structured?: StructuredRetriever;
+  v4?: EventExpander;
+  planner?: MemoryPlanner;
   storyteller?: Storyteller;
+  v4Storyteller?: V4Storyteller;
   runtimeDeadlineMs?:number;
   beforeQuery?: () => void | Promise<void>;
   readonly metrics = { queries: 0, hits: 0, errors: 0, totalMs: 0, lastMs: 0 };
@@ -29,6 +37,7 @@ export class WikiGraphProvider<T extends WikiStore | PostgresWikiStore = WikiSto
     this.retriever = new WikiRetriever(store, timeoutMs, retrieval);
     this.facts = new V2RetrievalStore(store);
     this.edgeVectors = retrieval.vectors ? new EdgeVectorIndex(this.facts,retrieval.vectors.encoder,"v2",retrieval.vectors.budgets) : undefined;
+    this.eventVectors = retrieval.vectors ? new EventVectorIndex(this.facts,retrieval.vectors.encoder,retrieval.vectors.budgets) : undefined;
     this.edgeRetriever = new EdgeRetriever(this.facts,this.edgeVectors);
   }
   async query(scope: GraphScope, query: GraphQuery, signal: AbortSignal): Promise<GraphQueryResult> {
@@ -67,6 +76,39 @@ export class WikiGraphProvider<T extends WikiStore | PostgresWikiStore = WikiSto
   }
   close() { return this.store.close(); }
 }
+
+function configureRetrievalMode<T extends WikiStore | PostgresWikiStore>(
+  provider: WikiGraphProvider<T>,
+  config: ReturnType<typeof RetrievalConfig.parse>,
+  encoder: ReturnType<typeof embeddingClient> | undefined,
+) {
+  provider.runtimeDeadlineMs = config.runtimeDeadlineMs;
+  if (config.retrievalMode === "v3") {
+    if (config.storyteller) provider.storyteller = new Storyteller(chatClient(config.storyteller), "registry" in config.storyteller ? null : config.storyteller.timeoutMs);
+    provider.structured = new StructuredRetriever(
+      provider.facts,
+      provider.retriever,
+      new QueryParser(chatClient(config.queryParser!), "registry" in config.queryParser! ? null : config.queryParser!.timeoutMs),
+      encoder ? new EdgeVectorIndex(provider.facts, encoder, "v3", config.embeddingBudget) : undefined,
+      () => provider.beforeQuery?.(),
+    );
+  } else if (config.retrievalMode === "v4") {
+    const plannerCfg = config.planner ?? config.queryParser!;
+    provider.planner = new MemoryPlanner(chatClient(plannerCfg), "registry" in plannerCfg ? null : plannerCfg.timeoutMs);
+    provider.v4Storyteller = config.storyteller
+      ? new V4Storyteller(chatClient(config.storyteller), "registry" in config.storyteller ? null : config.storyteller.timeoutMs)
+      : new V4Storyteller();
+    provider.v4 = new EventExpander(
+      provider.facts,
+      provider.retriever,
+      new QueryParser(chatClient(config.queryParser!), "registry" in config.queryParser! ? null : config.queryParser!.timeoutMs),
+      provider.eventVectors,
+      config.v4,
+      () => provider.beforeQuery?.(),
+    );
+  }
+}
+
 export function loadWiki(options?: WikiOptions): (GraphMemoryPort & { close(): void }) | undefined {
   if (!options?.enabled) return undefined;
   if (!options.dataRoot) throw new Error("Wiki dataRoot required");
@@ -80,11 +122,7 @@ export function loadWiki(options?: WikiOptions): (GraphMemoryPort & { close(): v
     const encoder = options.embedding ? embeddingClient(options.embedding) : undefined;
     const vectors = encoder ? new VectorIndex(store, encoder, 1, config.embeddingBudget) : undefined;
     const provider = new WikiGraphProvider(store, timeout, { ...options.retrieval, vectors });
-    provider.runtimeDeadlineMs=config.runtimeDeadlineMs;
-    if(config.retrievalMode === "v3" && config.storyteller)provider.storyteller=new Storyteller(chatClient(config.storyteller),("registry" in config.storyteller ? null : config.storyteller.timeoutMs));
-    if(config.retrievalMode === "v3")provider.structured = new StructuredRetriever(provider.facts,provider.retriever,
-      new QueryParser(chatClient(config.queryParser!),("registry" in config.queryParser! ? null : config.queryParser!.timeoutMs)),
-      encoder ? new EdgeVectorIndex(provider.facts,encoder,"v3",config.embeddingBudget):undefined,()=>provider.beforeQuery?.());
+    configureRetrievalMode(provider, config, encoder);
     return provider;
   } catch {
     store?.close();
@@ -106,11 +144,7 @@ export async function loadDurableWiki(options?: WikiOptions) {
     const encoder = options.embedding ? embeddingClient(options.embedding) : undefined;
     const vectors = encoder ? new VectorIndex(store, encoder, 1, config.embeddingBudget) : undefined;
     const provider = new WikiGraphProvider(store, timeout, { ...options.retrieval, vectors });
-    provider.runtimeDeadlineMs=config.runtimeDeadlineMs;
-    if(config.retrievalMode === "v3" && config.storyteller)provider.storyteller=new Storyteller(chatClient(config.storyteller),("registry" in config.storyteller ? null : config.storyteller.timeoutMs));
-    if(config.retrievalMode === "v3")provider.structured = new StructuredRetriever(provider.facts,provider.retriever,
-      new QueryParser(chatClient(config.queryParser!),("registry" in config.queryParser! ? null : config.queryParser!.timeoutMs)),
-      encoder ? new EdgeVectorIndex(provider.facts,encoder,"v3",config.embeddingBudget):undefined,()=>provider.beforeQuery?.());
+    configureRetrievalMode(provider, config, encoder);
     return provider;
   } catch (error) { await store.close(); throw error; }
 }

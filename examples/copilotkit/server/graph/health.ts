@@ -35,6 +35,6 @@ export function wikiHealth(queue: DocumentIngestor, namespace: Namespace) {
   result.lagMs = oldest ? Math.max(0, Date.now() - Number(oldest)) : 0;
   const count = (table: string) => Number(store.db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ns=?`).get(ns)?.n ?? 0);
   return {...result,subjects:count("graph_subjects"),factEdges:count("graph_fact_edges"),events:count("graph_events"),
-    edgeEvidence:count("graph_edge_evidence"),attributeEvidence:count("graph_subject_attribute_evidence"),edgeEmbeddings:count("graph_edge_embeddings")};
+    edgeEvidence:count("graph_edge_evidence"),attributeEvidence:count("graph_subject_attribute_evidence"),edgeEmbeddings:count("graph_edge_embeddings"),eventEmbeddings:count("graph_event_embeddings")};
 }
 export function scopedReindex(store: WikiStore, ns: Namespace) { store.reindex(ns); }

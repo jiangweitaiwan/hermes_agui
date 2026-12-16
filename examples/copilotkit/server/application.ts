@@ -1,6 +1,7 @@
 import { deploymentEpoch } from "./storage/epoch";
 import { PostgresWikiStore } from "./graph/postgres-wiki-store";
 import { V3Orchestrator } from "./memory/v3-orchestrator";
+import { V4Orchestrator } from "./memory/v4-orchestrator";
 import type { PrepareManagedRun } from "./llm/run-pinning";
 import { ContextAssembler } from "./memory/assembler";
 import { validateComposition } from "./application-config";
@@ -72,7 +73,20 @@ export function createApplication(initialBots: Record<string, RuntimeSettings>, 
     }) : undefined;
   const streamIngestion = receiveCompletion ? undefined : evolution?.sessions;
   if (management && evolution) management.manager.options.onChange = () => { void Promise.resolve(evolution.reconcile()).catch(() => { evolution.metrics.errors++; }); };
-  const memory = new RuntimeMemoryMiddleware(new RuntimeMemoryManager(new MemoryRetriever(graph), new ContextAssembler(), new V3Orchestrator(graph, options.graph?.storyteller ?? options.graph?.provider?.storyteller, options.graph?.provider?.runtimeDeadlineMs)), graph.scope);
+  const memory = new RuntimeMemoryMiddleware(
+    new RuntimeMemoryManager(
+      new MemoryRetriever(graph),
+      new ContextAssembler(),
+      new V3Orchestrator(graph, options.graph?.storyteller ?? options.graph?.provider?.storyteller, options.graph?.provider?.runtimeDeadlineMs),
+      new V4Orchestrator(
+        graph,
+        options.graph?.planner ?? options.graph?.provider?.planner,
+        options.graph?.v4Storyteller ?? options.graph?.provider?.v4Storyteller,
+        options.graph?.provider?.runtimeDeadlineMs,
+      ),
+    ),
+    graph.scope,
+  );
   const threads: RuntimeThreads | undefined = options.threadMappings && {
     store: options.threadMappings,
     scope: (botId, settings) => {

@@ -3,12 +3,13 @@ import { PostgresWikiStore } from "./postgres-wiki-store";
 import { DocumentIngestor, type RawSource, type Job } from "./ingest-queue";
 import { PostgresSourceStore } from "./postgres-source-store";
 import { sqliteGraphConnection, postgresGraphConnection, type GraphConnection } from "./v2-store";
-import { EdgeSchema, SubjectSchema, EvidenceSchema, type FactEdge, type Subject } from "./v2-types";
+import { EdgeSchema, EventSchema, SubjectSchema, EvidenceSchema, type FactEdge, type MemoryEvent, type Subject } from "./v2-types";
 import type { Namespace } from "./types";
 import { ProvenanceSchema, type Provenance } from "./provenance";
 
 export const decode = (value: any) => typeof value === "string" ? JSON.parse(value) : value;
 export interface ReadEdge { edge: FactEdge; sources: Provenance[]; from: Subject; to: Subject }
+export interface ReadEvent { event: MemoryEvent; edges: ReadEdge[] }
 /** All callers supply a server-resolved namespace. No object download is needed for candidate discovery. */
 export class V2RetrievalStore {
   readonly local?: DocumentIngestor;
@@ -138,5 +139,67 @@ export class V2RetrievalStore {
       const canonical=subject.canonicalName.normalize("NFKC").toLowerCase();
       return {...subject,canonicalName:canonical===row.alias_normalized ? subject.canonicalName : String(row.alias_normalized),aliases:[]};
     }
+  }
+  /** Bounded live subject+alias read for V4 KeywordMatcher; callers still re-verify ACL via subject(). */
+  async subjectAliases(ns: Namespace, limit = 5000): Promise<{ rows: Array<{ subject: Subject; alias: string }>; truncated: boolean }> {
+    const cap = Math.max(1, Math.min(limit, 20000));
+    return this.connection(async db => {
+      const rows = await db.rows(`SELECT DISTINCT s.subject_id,s.data,a.alias_normalized FROM graph_subjects s
+        JOIN graph_subject_aliases a ON a.ns=s.ns AND a.subject_id=s.subject_id
+        JOIN document_sources d ON d.ns=a.ns AND d.id=a.source_id AND d.version=a.source_version
+        WHERE s.ns=$1 AND NOT d.deleted ORDER BY s.subject_id,a.alias_normalized LIMIT $2`, [namespaceKey(ns), cap + 1]);
+      const truncated = rows.length > cap;
+      return {
+        truncated,
+        rows: rows.slice(0, cap).map(r => ({ subject: SubjectSchema.parse(decode(r.data)), alias: String(r.alias_normalized) })),
+      };
+    });
+  }
+  /** All distinct live Events connected to subjectId via at least one valid incident Fact Edge in ns. */
+  async relatedEvents(ns: Namespace, subjectId: string, limit = 512): Promise<{ events: MemoryEvent[]; truncated: boolean }> {
+    const cap = Math.max(1, Math.min(limit, 4096));
+    return this.connection(async db => {
+      const rows = await db.rows(`SELECT DISTINCT ev.event_id,ev.data FROM graph_fact_edges f
+        JOIN graph_event_edge_evidence m ON m.ns=f.ns AND m.edge_id=f.edge_id
+        JOIN graph_events ev ON ev.ns=m.ns AND ev.event_id=m.event_id
+        JOIN document_sources d ON d.ns=m.ns AND d.id=m.source_id AND d.version=m.source_version
+        WHERE f.ns=$1 AND (f.from_subject_id=$2 OR f.to_subject_id=$3) AND NOT d.deleted
+        ORDER BY ev.event_id LIMIT $4`, [namespaceKey(ns), subjectId, subjectId, cap + 1]);
+      const truncated = rows.length > cap;
+      return { truncated, events: rows.slice(0, cap).map(r => EventSchema.parse(decode(r.data))) };
+    });
+  }
+  /** Read an Event with all of its currently live, ACL-authorized incident Fact Edges. */
+  async readEvent(ns: Namespace, eventId: string): Promise<ReadEvent | undefined> {
+    const raw = await this.connection(async db => {
+      const evRows = await db.rows("SELECT data FROM graph_events WHERE ns=$1 AND event_id=$2", [namespaceKey(ns), eventId]);
+      if (!evRows.length) return;
+      const edgeRows = await db.rows(`SELECT DISTINCT m.edge_id FROM graph_event_edge_evidence m
+        JOIN document_sources d ON d.ns=m.ns AND d.id=m.source_id AND d.version=m.source_version
+        WHERE m.ns=$1 AND m.event_id=$2 AND NOT d.deleted ORDER BY m.edge_id LIMIT 129`, [namespaceKey(ns), eventId]);
+      if (edgeRows.length > 128) throw new Error("Event edge budget exceeded");
+      return { event: EventSchema.parse(decode(evRows[0].data)), edgeIds: edgeRows.map(r => String(r.edge_id)) };
+    });
+    if (!raw || !raw.edgeIds.length) return;
+    const edges: ReadEdge[] = [];
+    for (const edgeId of raw.edgeIds) {
+      const read = await this.read(ns, edgeId, eventId);
+      if (read) edges.push(read);
+    }
+    if (!edges.length) return;
+    return { event: raw.event, edges };
+  }
+  /** Read live state edges for a stateSlotKey solely to verify current-state validity (never as a recall seed). */
+  async stateSlotEdges(ns: Namespace, stateSlotKey: string, limit = 64): Promise<ReadEdge[]> {
+    const ids = await this.connection(async db => (await db.rows(
+      `SELECT edge_id FROM graph_fact_edges WHERE ns=$1 AND fact_kind='state' AND state_slot_key=$2 ORDER BY edge_id LIMIT $3`,
+      [namespaceKey(ns), stateSlotKey, Math.max(1, Math.min(limit, 128))],
+    )).map(r => String(r.edge_id)));
+    const out: ReadEdge[] = [];
+    for (const id of ids) {
+      const read = await this.read(ns, id);
+      if (read) out.push(read);
+    }
+    return out;
   }
 }

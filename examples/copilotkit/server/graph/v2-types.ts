@@ -12,7 +12,9 @@ export const EvidenceSchema = z.object({ sourceId: z.string().uuid(), sourceVers
   quoteHash: z.string().regex(/^[a-f0-9]{64}$/), position: z.number().int().nonnegative(),
   attribution: z.enum(["user_stated", "assistant_unverified", "document_reported"]),
 }).strict();
-export const EventSchema = z.object({ eventId: id, title: text, summary: text, time: TimeSchema }).strict();
+/** narrative: exact Ingest Parser narrative text(s) of this event (v4 retrieval unit). Absent on legacy events. */
+export const EventSchema = z.object({ eventId: id, title: text, summary: text, time: TimeSchema,
+  narrative: z.string().trim().min(1).max(8000).optional() }).strict();
 export const EdgeSchema = z.object({ edgeId: id, eventId: id.optional(), fromSubjectId: id, toSubjectId: id,
   relation: z.enum(["reported_issue", "caused_degradation", "rolled_back", "restored", "drafted", "delivered_to", "deployed_version", "related_to"]),
   relationType: z.enum(["action", "state", "association"]).optional(), relationLabel: z.string().trim().min(1).max(80).optional(),

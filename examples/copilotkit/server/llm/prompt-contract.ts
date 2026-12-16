@@ -4,13 +4,14 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { instruction } from "./prompts/registry";
 import { schemas, outputSchema } from "./schema/registry";
-const editableTasks=["v2-parser","v2-subject-disambiguation","v2-relations","v3-query","v3-story"] as const;
+const editableTasks=["v2-parser","v2-subject-disambiguation","v2-relations","v3-query","v3-story","v4-planner","v4-story"] as const;
 export const PromptEdits=z.object(Object.fromEntries([...editableTasks,"agent_primary"].map(id=>[id,z.string().max(id==="agent_primary"?4000:12000).optional()]))).strict();
 export type PromptEdits=z.infer<typeof PromptEdits>;
 export const textHash=(text:string)=>createHash("sha256").update(text).digest("hex");
 export function promptManifest(baseline:Record<string,unknown>,edits:PromptEdits){
   const tasks={...baseline};
   for(const stage of editableTasks){
+    if(!(stage in baseline))continue;
     const editableText=edits[stage]??"", protectedText=(baseline[stage] as {prompt:string}).prompt;
     const prompt=editableText?`${instruction}\nTask guidance (subordinate to protected contracts):\n${editableText}\n${protectedText.slice(instruction.length+1,-stage.length-1)}\n${stage}`:protectedText;
     tasks[stage]={...(baseline[stage] as object),prompt,promptVersion:`p2-${textHash(prompt)}`,editableText,

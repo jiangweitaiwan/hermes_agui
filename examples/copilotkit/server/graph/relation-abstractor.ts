@@ -27,7 +27,8 @@ export async function abstractRelations(llm: CompilerLLM, parsed: Parsed, matche
     if (!from || !to) throw new Error("Unresolved relation subject");
     const time = times.get(n.ref)!;
     const eventId = `event_${digest(JSON.stringify([source.hash,n.eventRef,reference?.instant ?? source.id])).slice(0,32)}`;
-    if (!events.has(eventId)) events.set(eventId,{eventId,title:n.text,summary:n.text,time});
+    if (!events.has(eventId)) events.set(eventId,{eventId,title:n.text,summary:n.text,time,
+      narrative:[...new Set(parsed.narratives.filter(m=>m.eventRef===n.eventRef).map(m=>m.text))].join("\n").slice(0,8000)});
     const relation = legacyRelation(proposal.relationLabel);
     const factKind = proposal.factKind === "state" ? "state" : "event";
     const relationType = proposal.factKind === "event" ? "action" : proposal.factKind;

@@ -23,12 +23,15 @@ export function taskManifest() {
   return Object.fromEntries(Object.entries(taskRegistry).map(([stage, contract]) =>
     [stage, { ...contract, prompt: systemPrompt(stage), schema: outputSchema(schemas[stage]) }]));
 }
+function v3TaskManifest(){
+  return Object.fromEntries(Object.entries(taskManifest()).filter(([stage])=>stage!=="v4-planner" && stage!=="v4-story"));
+}
 function legacyTaskManifest(){
-  return Object.fromEntries(Object.entries(taskManifest()).map(([stage,task])=>[stage,{...task,prompt:legacyIngestSystemPrompt(stage)}]));
+  return Object.fromEntries(Object.entries(v3TaskManifest()).map(([stage,task])=>[stage,{...task,prompt:legacyIngestSystemPrompt(stage)}]));
 }
 /** Shipped code owns the finite compatibility list; deployment input cannot expand it. */
 export function deployedTaskContract(){
-  return {taskFingerprint:hash(taskManifest()),compatibleTaskFingerprints:[hash(legacyTaskManifest())]};
+  return {taskFingerprint:hash(taskManifest()),compatibleTaskFingerprints:[hash(v3TaskManifest()),hash(legacyTaskManifest())]};
 }
 export const SnapshotSchema = z.object({
   version: z.literal(1), contract: z.enum(["management-part-2"]), llm: RegistryConfig,
@@ -80,8 +83,9 @@ export function verifySnapshot(raw: unknown, fingerprint: string, policy: Contro
   try{
     const snapshot = SnapshotSchema.parse(raw);
     const current=candidate(snapshot.llm,policy,snapshot.prompts);
+    const v3=()=>buildCandidate(snapshot.llm,policy,snapshot.prompts,v3TaskManifest());
     const legacy=()=>buildCandidate(snapshot.llm,policy,snapshot.prompts,legacyTaskManifest());
-    if (hash(snapshot) !== fingerprint || (canonical(current) !== canonical(snapshot) && canonical(legacy()) !== canonical(snapshot))) {
+    if (hash(snapshot) !== fingerprint || (canonical(current) !== canonical(snapshot) && canonical(v3()) !== canonical(snapshot) && canonical(legacy()) !== canonical(snapshot))) {
       throw new ControlError(503, "Release contract incompatible");
     }
     return snapshot;

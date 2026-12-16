@@ -59,6 +59,11 @@ CREATE TABLE IF NOT EXISTS graph_event_edge_evidence (
  FOREIGN KEY(ns,event_id) REFERENCES graph_events(ns,event_id),
  FOREIGN KEY(ns,edge_id,source_id,source_version,quote_hash) REFERENCES graph_edge_evidence(ns,edge_id,source_id,source_version,quote_hash));
 CREATE INDEX IF NOT EXISTS graph_event_edge_lookup ON graph_event_edge_evidence(ns,edge_id,event_id);
+CREATE INDEX IF NOT EXISTS graph_event_edge_member ON graph_event_edge_evidence(ns,event_id,edge_id);
+CREATE TABLE IF NOT EXISTS graph_event_embeddings (
+ ns text NOT NULL REFERENCES namespaces(id),event_id text NOT NULL,model text NOT NULL,dimension integer NOT NULL CHECK(dimension BETWEEN 1 AND 8192),
+ vector text NOT NULL,content_hash text NOT NULL CHECK(length(content_hash)=64),indexed_at text NOT NULL,
+ PRIMARY KEY(ns,event_id,model),FOREIGN KEY(ns,event_id) REFERENCES graph_events(ns,event_id));
 CREATE INDEX IF NOT EXISTS graph_attribute_subject ON graph_subject_attribute_evidence(ns,subject_id,source_id,source_version);
 `;
 export const eventMembershipBackfill = `INSERT OR IGNORE INTO graph_event_edge_evidence

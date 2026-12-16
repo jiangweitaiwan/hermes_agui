@@ -3,6 +3,7 @@ import { withGraphRelease } from "../llm/execution-release";
 import { ChatConfig, EncoderConfig, chatClient, embeddingClient } from "../llm/client";
 import { V2RetrievalStore } from "./v2-retrieval-store";
 import { EdgeVectorIndex, backfillEdgeLexical } from "./edge-embedding";
+import { EventVectorIndex } from "./event-embedding";
 import { PostgresWikiStore } from "./postgres-wiki-store";
 import { PostgresDocumentIngestor } from "./postgres-ingest-queue";
 import { GcsGraphObjects } from "./objects";
@@ -20,7 +21,7 @@ import { WikiCompiler, WORKER_SHUTDOWN } from "./compiler";
 import { ControlSettings } from "../llm/control-contract";
 import { managedIngest } from "../llm/control-ingest";
 
-const Config = z.object({ namespace: NamespaceSchema, timeoutMs: CompilerTimeout, embeddingBudget: EmbeddingBudgets, retrievalMode: z.enum(["v2","v3"]).default("v2"), graphCompilerVersion: z.enum(["v1","v2"]).default("v1"), embedding: EncoderConfig.optional(), compiler: ChatConfig.optional(),llmControl:ControlSettings.optional() }).strict();
+const Config = z.object({ namespace: NamespaceSchema, timeoutMs: CompilerTimeout, embeddingBudget: EmbeddingBudgets, retrievalMode: z.enum(["v2","v3","v4"]).default("v2"), graphCompilerVersion: z.enum(["v1","v2"]).default("v1"), embedding: EncoderConfig.optional(), compiler: ChatConfig.optional(),llmControl:ControlSettings.optional() }).strict();
 function jsonFile(filename: string, limit: number) {
   const path = safePath(filename);
   if (!statSync(path).isFile() || statSync(path).size > limit) throw new Error("Invalid input file size");
@@ -39,6 +40,20 @@ async function work(queue: DocumentIngestor | PostgresDocumentIngestor, config: 
   try { return { processedJobId: await (jobId ? worker.processJob(config.namespace, jobId, controller.signal) : worker.runNext(config.namespace, controller.signal)) ?? null }; }
   finally { process.removeListener("SIGINT", cancel); process.removeListener("SIGTERM", cancel); }
 }
+async function rebuildEventVectors(store: WikiStore | PostgresWikiStore, config: z.infer<typeof Config>, dryRun = false) {
+  if (!config.embedding) throw new Error("Embedding config required");
+  const route=config.llmControl?.mode==="managed" && "registry" in config.embedding ? {...config.embedding,managed:true}:config.embedding;
+  const events = new EventVectorIndex(new V2RetrievalStore(store), embeddingClient(route), config.embeddingBudget);
+  if (!dryRun) {
+    for (let batch=0; batch<40000; batch++) {
+      const before = events.metrics.indexed;
+      await events.update(config.namespace, new AbortController().signal);
+      if (events.metrics.indexed === before) break;
+    }
+  }
+  const readiness = await events.readiness(config.namespace);
+  return { status: events.metrics.failures ? "partial" : "ok", ...events.metrics, readiness };
+}
 async function rebuildVectors(store: WikiStore | PostgresWikiStore, config: z.infer<typeof Config>) {
   if (!config.embedding) throw new Error("Embedding config required");
   const route=config.llmControl?.mode==="managed" && "registry" in config.embedding ? {...config.embedding,managed:true}:config.embedding;
@@ -49,15 +64,22 @@ async function rebuildVectors(store: WikiStore | PostgresWikiStore, config: z.in
     await vectors.update(config.namespace, new AbortController().signal);
     if (vectors.metrics.indexed === before) break;
   }
-  const edges = new EdgeVectorIndex(new V2RetrievalStore(store),vectors.encoder,config.retrievalMode,config.embeddingBudget);
+  const facts = new V2RetrievalStore(store);
+  const edges = new EdgeVectorIndex(facts,vectors.encoder,config.retrievalMode === "v2" ? "v2" : "v3",config.embeddingBudget);
   // Resume V3 missing batches while retaining V2 vectors.
-
   for (let batch=0;batch<40000;batch++) {
     const before=edges.metrics.indexed;
     await edges.update(config.namespace,new AbortController().signal);
     if (edges.metrics.indexed===before) break;
   }
-  return { status: vectors.metrics.failures || edges.metrics.failures ? "partial" : "ok", ...vectors.metrics, edges:edges.metrics };
+  const events = new EventVectorIndex(facts,vectors.encoder,config.embeddingBudget);
+  for (let batch=0;batch<40000;batch++) {
+    const before=events.metrics.indexed;
+    await events.update(config.namespace,new AbortController().signal);
+    if (events.metrics.indexed===before) break;
+  }
+  const readiness = await events.readiness(config.namespace);
+  return { status: vectors.metrics.failures || edges.metrics.failures || events.metrics.failures ? "partial" : "ok", ...vectors.metrics, edges:edges.metrics, events:{...events.metrics, readiness} };
 }
 export async function main(args: string[]) {
   const [root, configPath, command, value] = args;
@@ -90,6 +112,8 @@ export async function main(args: string[]) {
       return {status:"partial"};
     },
     vectors: () => rebuildVectors(store, config),
+    "event-vectors": () => rebuildEventVectors(store, config, false),
+    "event-readiness": () => rebuildEventVectors(store, config, true),
     share: async () => ({ status: "accepted", jobId: await new SessionIngestor(queue).share(ns, id()) }),
     rebuild: async () => { await queue.rebuild(ns); return { status: "queued" }; },
     status: async () => {
@@ -105,7 +129,7 @@ export async function main(args: string[]) {
     const releases=await managedIngest(queue,config.llmControl,config.compiler,config.embedding);
     try{
     if (!Object.hasOwn(actions, command)) throw new Error("Unknown graph management command");
-    if(releases && command==="vectors")return await withGraphRelease(await releases.active(),async()=>actions[command]());
+    if(releases && (command==="vectors" || command==="event-vectors" || command==="event-readiness"))return await withGraphRelease(await releases.active(),async()=>actions[command]());
     return await actions[command]();
     }finally{await releases?.close();}
   } finally { await store.close(); }

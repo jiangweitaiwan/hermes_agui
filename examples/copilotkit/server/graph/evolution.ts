@@ -101,6 +101,7 @@ export class MemoryEvolution {
     const index=async()=>{
       await backfillEdgeLexical(this.options.provider.facts,ns);
       await this.options.provider.edgeVectors?.update(ns,signal);
+      await this.options.provider.eventVectors?.update(ns,signal);
       await this.options.provider.retrieval?.vectors?.update(ns,signal);
     };
     const releases=this.queue instanceof PostgresDocumentIngestor?this.queue.releases:undefined;
@@ -132,13 +133,15 @@ export class MemoryEvolution {
     const job={...status,token};let artifact:import("./stage-artifact-store").StageArtifact|undefined;
     const embeddingSignal=AbortSignal.any([signal,AbortSignal.timeout(25000)]);
     try {
-      artifact=await queue.artifacts.start(job,{stage:"embedding",identity:digest(JSON.stringify([source.hash,this.options.provider.edgeVectors?.key,this.options.provider.retrieval?.vectors?.key])),sourceHash:source.hash,sourceVersion:source.version,upstreamArtifactIds:[],releaseId:executionRelease()?.release_id});
+      artifact=await queue.artifacts.start(job,{stage:"embedding",identity:digest(JSON.stringify([source.hash,this.options.provider.edgeVectors?.key,this.options.provider.eventVectors?.key,this.options.provider.retrieval?.vectors?.key])),sourceHash:source.hash,sourceVersion:source.version,upstreamArtifactIds:[],releaseId:executionRelease()?.release_id});
       await this.indexVectors(ns,embeddingSignal);
       const vectors=this.options.provider.edgeVectors;
       const missing=vectors?await vectors.pending(ns,embeddingSignal,source):[];
+      const eventVectors=this.options.provider.eventVectors;
+      const eventMissing=eventVectors?await eventVectors.pending(ns,embeddingSignal,source):[];
       const wikiVectors=this.options.provider.retrieval?.vectors;
       const wikiMissing=wikiVectors?await wikiVectors.storage.unindexedSections(namespaceKey(ns),wikiVectors.key):[];
-      artifact.status=missing.length||wikiMissing.length?"failed":"accepted";artifact.checkpoint={indexStatus:artifact.status==="accepted"?"completed":"incomplete",model:vectors?.encoder.model,dimension:vectors?.encoder.dimension};
+      artifact.status=missing.length||eventMissing.length||wikiMissing.length?"failed":"accepted";artifact.checkpoint={indexStatus:artifact.status==="accepted"?"completed":"incomplete",model:vectors?.encoder.model,dimension:vectors?.encoder.dimension};
       artifact.normalizedOutput=artifact.checkpoint;
       if(artifact.status==="failed")artifact.errorCode="EMBEDDING_INCOMPLETE";
       artifact.finishedAt=new Date().toISOString();await queue.artifacts.update(job,artifact);
