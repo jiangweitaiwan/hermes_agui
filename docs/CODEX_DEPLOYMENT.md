@@ -181,7 +181,7 @@ Test/preflight failure: stop before production writes. Build failure: inspect Cl
 Migration failure: stop and inspect actual ledger/schema. Candidate/smoke failure: stop
 traffic changes, inspect logs. Use native Run revision traffic rollback only after verifying
 old code against current schema, config, pinned releases and task contracts. No automatic
-schema downgrade, backup restore, or destructive cleanup. Prefer a forward fix after 020.
+schema downgrade, backup restore, or destructive cleanup. Prefer a forward fix after additive migrations (020+).
 Reports use DEPLOYED, NO_CHANGE, FAILED or NOT_COMPLETED and list limitations explicitly.
 
 ## 14. Fresh Installation
@@ -436,6 +436,39 @@ embedding 維度、token budgets、retry、Cloud Tasks 或基礎設施。
 無歷史 Graph 批次重跑或 migration。詳細測試與限制見
 `docs/GRAPH_MEMORY_INGEST_SIMPLIFICATION_MVP_REPORT.md`。
 
+### Event-based Spreading Activation (v4) compatibility and rollout
+
+When migration 021 or the v4 retrieval task contract is pending:
+
+- **Schema (`SCHEMA_CHANGE`)**: Additive runtime migration `021_graph_event_embeddings.sql` adds
+  `hermes_agui_runtime.graph_event_embeddings`, index `graph_event_edge_member`, the existing
+  `embedding_identity` trigger, updates `embedding_switch_status()` to include event vectors, and
+  grants `SELECT,INSERT,UPDATE,DELETE` to `hermes_runtime` via a role-guarded block. It does not
+  modify historical `database-grants.sql`, `graph_edge_embeddings`, or existing event/edge rows.
+- **Task contract & images (`BACKEND_FULL`)**: `v4-planner` (reusing `graph_query`) and `v4-story`
+  (reusing `graph_story`) are added to `taskRegistry` and `hermes_agui/core/llm_task_contract.json`,
+  while retaining prior v3 and legacy fingerprints in `compatibleTaskFingerprints`. Rebuild both
+  `hermes-runtime` and `hermes-host` from the same committed HEAD. No new GCP services, jobs,
+  queues, secrets, IAM roles, or LLM model aliases are required. Existing Active Releases and
+  `retrievalMode` (`v2`/`v3`) continue working without rewriting published releases.
+- **Staged rollout & backfill**:
+  1. Drain/fence per section 9 and apply pending runtime migration `021_graph_event_embeddings.sql`
+     via `hermes-runtime-migrate` (`node --import tsx server/storage/migrate-cli.ts`).
+  2. Roll out `hermes-runtime`, `hermes-host`, `hermes-worker` and Jobs; verify Active Release and
+     health under the existing `retrievalMode`.
+  3. Inspect readiness and run idempotent Event vector backfill from `examples/copilotkit` using
+     the scoped CLI config (`event-readiness` / `event-vectors` via `server/graph/ingest-cli.ts`).
+  4. When Event vectors are ready (`missing = 0`), switch `graph.retrievalMode` to `"v4"` in
+     versioned `hermes-runtime-config` (optional `graph.v4` tuning overrides; `graph.planner`
+     defaults to `graph.queryParser` / `graph_query`). To customize `v4-planner` or `v4-story`
+     prompts, use existing LLM Management Draft → Validate → Publish.
+  5. Run isolated smoke in a test bot/thread/namespace: Planner skip on greetings (empty context,
+     no V2/V3 fallback), Planner rewrite → Parser → Keyword Matcher (no Subject embedding) → Event
+     Expander → dual-section Context (`[Graph Memory — Event Story]` and
+     `[Graph Memory — Subject Knowledge]`), and source revocation deleting `graph_event_embeddings`.
+  6. **Rollback**: switch `graph.retrievalMode` back to `"v3"` or `"v2"` in config without dropping
+     `graph_event_embeddings` or downgrading schema.
+
 ### Additional configuration and legacy upgrade contracts
 
 - For databases predating migration ledgers, inspect schema with its owner and use existing
@@ -451,8 +484,8 @@ embedding 維度、token budgets、retry、Cloud Tasks 或基礎設施。
   only the management Runtime needs secretVersionAdder. No new identity framework or ambient key
   fallback. Credentials use the source-defined 60-second process cache; validation/version checks
   read Secret Manager directly. Existing runs may finish with their pinned credential.
-- Embedding provider/model changes require empty wiki/edge vectors, no pending/running Graph jobs
-  or protected execution, and the existing activation transaction/fence checks. Never clear
+- Embedding provider/model changes require empty wiki/edge/event vectors, no pending/running Graph
+  jobs or protected execution, and the existing activation transaction/fence checks. Never clear
   vectors to unlock publication. Preserve release pins, audit history and embedding identity.
 - Source-driven Graph contract upgrades may require compatible Host policy fingerprints and a
   newly validated release through existing Draft → Validate → Publish. Never mutate old release
