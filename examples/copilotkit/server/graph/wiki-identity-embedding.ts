@@ -2,8 +2,8 @@ import { EmbeddingBudgets, type EmbeddingBudgetValues } from "./budgets";
 import { digest, namespaceKey } from "./wiki-store";
 import { boundedEmbedding, validVector, type Encoder } from "./embedding";
 import { cosine } from "./event-embedding";
-import { decode, type V2RetrievalStore } from "./v2-retrieval-store";
-import { AttributeSchema, SubjectSchema, type Attribute, type Subject } from "./v2-types";
+import { decode, type V2RetrievalStore } from "./graph-retrieval-store";
+import { AttributeSchema, SubjectSchema, type Attribute, type Subject } from "./graph-types";
 import type { Namespace } from "./types";
 
 /**

@@ -2,8 +2,8 @@ import type { createGraphMemory, GraphScope } from "../graph-memory";
 import type { ContextAssembler } from "./assembler";
 import type { MemoryContext } from "./types";
 import type { ConversationTurn, MemoryPlanner } from "./planner";
-import { V4Storyteller, deterministicEventFacts, type V4StoryResult } from "./v4-storyteller";
-import { assembleV4Context } from "./v4-context";
+import { V4Storyteller, deterministicEventFacts, type V4StoryResult } from "./storyteller";
+import { assembleV4Context } from "./context-builder";
 
 export interface V4Trace {
   mode: "v4";

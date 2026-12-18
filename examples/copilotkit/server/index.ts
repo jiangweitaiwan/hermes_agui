@@ -27,7 +27,7 @@ const metricsTimer = application.evolution && !cloudSettings() ? setInterval(asy
   console.log(JSON.stringify({ graphMemory: { query: evolution.options.provider.metrics,
     worker: evolution.metrics, jobs: await evolution.queue.metrics(), sessions: evolution.sessions.metrics,
     compiler: "metrics" in evolution.options.compiler ? evolution.options.compiler.metrics : undefined,
-    embeddings: evolution.options.provider.retrieval?.vectors?.metrics } }));
+    embeddings: evolution.options.provider.eventVectors?.metrics } }));
 }, 60000) : undefined;
 metricsTimer?.unref();
 const browser = (handler: (request: Request) => Promise<Response>) => createCopilotNodeHandler(async request =>

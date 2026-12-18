@@ -2,9 +2,9 @@ import { WikiStore, namespaceKey } from "./wiki-store";
 import { PostgresWikiStore } from "./postgres-wiki-store";
 import { DocumentIngestor, type RawSource, type Job } from "./ingest-queue";
 import { PostgresSourceStore } from "./postgres-source-store";
-import { sqliteGraphConnection, postgresGraphConnection, type GraphConnection } from "./v2-store";
-import { AttributeSchema, EdgeSchema, EventSchema, SubjectSchema, EvidenceSchema, type Attribute, type Evidence, type FactEdge, type MemoryEvent, type Subject } from "./v2-types";
-import { EventMembershipSchema, WikiStateClaimSchema, type WikiStateClaim } from "./v5-types";
+import { sqliteGraphConnection, postgresGraphConnection, type GraphConnection } from "./graph-store";
+import { AttributeSchema, EdgeSchema, EventSchema, SubjectSchema, EvidenceSchema, type Attribute, type Evidence, type FactEdge, type MemoryEvent, type Subject } from "./graph-types";
+import { EventMembershipSchema, WikiStateClaimSchema, type WikiStateClaim } from "./graph-types";
 import { loadRedirectMap, membersOf, resolveCanonicalSubject, resolveFromMap } from "./canonical-store";
 import type { Namespace } from "./types";
 import { ProvenanceSchema, type Provenance } from "./provenance";
@@ -32,15 +32,16 @@ export class V2RetrievalStore {
     const client = await this.wiki.pool.connect();
     try { return await action(postgresGraphConnection(client)); } finally { client.release(); }
   }
-  async compilerVersion(ns: Namespace): Promise<"v1" | "v2" | "v5" | undefined> {
-    return this.connection(async db => {
-      const v = (await db.rows("SELECT version FROM graph_compiler_namespaces WHERE ns=$1", [namespaceKey(ns)]))[0]?.version;
-      return v === "v1" || v === "v2" || v === "v5" ? v : undefined;
-    });
-  }
   async enabled(ns: Namespace) {
-    const v = await this.compilerVersion(ns);
-    return v === "v2" || v === "v5";
+    return this.connection(async db => {
+      const rows = await db.rows(
+        `SELECT 1 FROM graph_subjects WHERE ns=$1 LIMIT 1`,
+        [namespaceKey(ns)],
+      );
+      if (rows.length) return true;
+      const evRows = await db.rows(`SELECT 1 FROM graph_events WHERE ns=$1 LIMIT 1`, [namespaceKey(ns)]);
+      return evRows.length > 0;
+    });
   }
   async resolveCanonical(ns: Namespace, subjectId: string): Promise<string> {
     return this.connection(db => resolveCanonicalSubject(db, namespaceKey(ns), subjectId, !!this.local));

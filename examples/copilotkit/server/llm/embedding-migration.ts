@@ -5,7 +5,7 @@ import { ControlError, hash, candidate } from "./control-contract";
 import type { ControlStore } from "./control-store";
 export const MigrationPlan=z.object({expectedRevision:z.number().int().positive(),
   target:z.object({provider:z.string().min(1).max(100),model:z.string().min(1).max(100),dimension:z.number().int().min(1).max(3072),version:z.string().min(1).max(100)}).strict(),
-  retrievalMode:z.enum(["v2","v3","v4"]),reason:z.string().trim().min(1).max(500)}).strict();
+  reason:z.string().trim().min(1).max(500)}).strict();
 /** Planning only: there is no authority here to assert coverage or change the selector. */
 export async function planMigration(store:ControlStore,raw:unknown,actor:string){
   const input=MigrationPlan.parse(raw),draft=await store.draft();
@@ -19,13 +19,13 @@ export async function planMigration(store:ControlStore,raw:unknown,actor:string)
   const encoder=embeddingClient({registry:target.config,role:"graph_embedding"});
   const original=embeddingClient({registry:baseline.config,role:"graph_embedding"});
   const candidateHash=hash(candidate(draft.config,store.policy,draft.prompts??undefined));
-  const id=hash({candidateHash,scope:store.policy.scope,revision:draft.revision,target:encoder.fingerprint,mode:input.retrievalMode});
+  const id=hash({candidateHash,scope:store.policy.scope,revision:draft.revision,target:encoder.fingerprint});
   const plan={id,candidateHash,state:"planned",candidateDraftRevision:draft.revision,targetEncoderFingerprint:encoder.fingerprint,
     originalEncoderFingerprint:original.fingerprint,changed:encoder.fingerprint!==original.fingerprint,
-    retrievalMode:input.retrievalMode,scope:store.policy.scope,coverage:null,errors:null,lastCheckpoint:null,verifiedAt:null,
-    namespaces:"ALL private/shared namespaces; wiki, V2 edge and V3 narrative spaces",
+    scope:store.policy.scope,coverage:null,errors:null,lastCheckpoint:null,verifiedAt:null,
+    namespaces:"ALL private/shared namespaces; event and wiki identity vector spaces",
     gate:"BLOCKED: no authoritative all-writer drain, global coverage/revocation/watermark proof installed; selector remains unchanged",
-    command:'node --import tsx server/graph/ingest-cli.ts "$DATA_ROOT" "$CANDIDATE_GRAPH_CONFIG" vectors',
+    command:'node --import tsx server/graph/ingest-cli.ts "$DATA_ROOT" "$CANDIDATE_GRAPH_CONFIG" event-vectors',
     rollback:"Retain old key; verify its current source/revocation coverage before activation or rollback",reason:input.reason};
   await store.pool.query(`INSERT INTO hermes_agui_runtime.llm_embedding_plans(scope,plan_id,plan,created_by) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`,[store.policy.scope,id,plan,actor]);
   await store.audit(store.pool,"embedding_plan",actor,input.reason);

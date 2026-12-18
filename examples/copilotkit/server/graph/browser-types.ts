@@ -28,11 +28,11 @@ export interface JobsResult { status: "ok"; jobs: JobSummary[] }
 export interface UnavailableResult { status: "unavailable" | "disabled"; error: string }
 
 export interface FactsResult {
-  subjects: (ReturnType<typeof import("./edge-retriever").publicSubject> & {visibility: Visibility})[];
-  edges: (ReturnType<typeof import("./edge-retriever").edgeDisplay> & {
-    visibility: Visibility; evidence: import("./v2-types").Evidence[]; evidenceStart:number; evidenceTotal:number;
+  subjects: (ReturnType<typeof import("./graph-browser").publicSubject> & {visibility: Visibility})[];
+  edges: (ReturnType<typeof import("./graph-browser").edgeDisplay> & {
+    visibility: Visibility; evidence: import("./graph-types").Evidence[]; evidenceStart:number; evidenceTotal:number;
     provenance:Provenance[]; provenanceTotal:number;
-    changes:{edgeId:string;description:string;time:import("./v2-types").FactEdge["time"]}[];
+    changes:{edgeId:string;description:string;time:import("./graph-types").FactEdge["time"]}[];
   })[];
   nextCursor:string|null; partial:boolean;
 }
@@ -42,4 +42,4 @@ export interface SourceReference {
   availability:"available"|"unavailable"; openThreadId?:string;
 }
 export interface SourcesResult { sources:SourceReference[]; nextCursor:string|null; partial:boolean }
-export interface EventsResult { events:(import("./v2-types").MemoryEvent & {visibility:Visibility})[]; nextCursor:string|null; partial:boolean }
+export interface EventsResult { events:(import("./graph-types").MemoryEvent & {visibility:Visibility})[]; nextCursor:string|null; partial:boolean }

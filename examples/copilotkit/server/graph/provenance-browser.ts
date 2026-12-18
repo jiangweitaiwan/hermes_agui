@@ -1,10 +1,10 @@
 import type { Namespace } from "./types";
 import type { BrowserQuery } from "./browser-query";
 import { pagination } from "./browser-query";
-import type { V2RetrievalStore } from "./v2-retrieval-store";
-import { decode } from "./v2-retrieval-store";
+import type { V2RetrievalStore } from "./graph-retrieval-store";
+import { decode } from "./graph-retrieval-store";
 import { namespaceKey } from "./wiki-store";
-import { EventSchema } from "./v2-types";
+import { EventSchema } from "./graph-types";
 import { ProvenanceSchema, type Provenance } from "./provenance";
 import type { EventsResult, SourcesResult, SourceReference } from "./browser-types";
 import { BotError } from "../bots/types";

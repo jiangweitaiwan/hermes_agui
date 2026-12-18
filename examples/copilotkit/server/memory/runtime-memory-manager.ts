@@ -1,22 +1,17 @@
 import type { GraphScope } from "../graph-memory";
-import { MemoryRetriever } from "./retriever";
 import { ContextAssembler } from "./assembler";
-import { V3Orchestrator } from "./v3-orchestrator";
-import { V4Orchestrator } from "./v4-orchestrator";
+import { V4Orchestrator } from "./retrieval-orchestrator";
 import type { ConversationTurn } from "./planner";
+import type { MemoryContext } from "./types";
+
+const EMPTY_CONTEXT: MemoryContext = { version: 2, records: [] };
 
 export class RuntimeMemoryManager {
   constructor(
-    readonly retriever: MemoryRetriever,
+    readonly orchestrator: V4Orchestrator,
     readonly assembler = new ContextAssembler(),
-    readonly v3 = new V3Orchestrator(retriever.graph),
-    readonly v4 = new V4Orchestrator(retriever.graph),
   ) {}
-  async prepare(scope: GraphScope, query: string, history: ConversationTurn[] = []) {
-    const v4Context = await this.v4.prepare(scope, query, history, this.assembler);
-    if (v4Context) return v4Context;
-    const context = await this.v3.prepare(scope, query, this.assembler);
-    if (context) return context;
-    return this.assembler.assemble(await this.retriever.retrieve(scope, query));
+  async prepare(scope: GraphScope, query: string, history: ConversationTurn[] = []): Promise<MemoryContext> {
+    return (await this.orchestrator.prepare(scope, query, history, this.assembler)) ?? EMPTY_CONTEXT;
   }
 }

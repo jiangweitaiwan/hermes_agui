@@ -20,7 +20,7 @@ export function IngestJobDetail({bot,id,visibility,onBack}:{bot:string;id:string
  {focus&&<label>Historical Attempt<select value={focus.id} onChange={e=>setFocus(detail.stages.find(a=>a.id===e.target.value))}>{detail.stages.filter(a=>a.stage===focus.stage).map(a=><option key={a.id} value={a.id}>Attempt {a.attempt} · {a.status}</option>)}</select></label>}
  {artifact&&<StageInspector key={artifact.id} artifact={artifact} onCorrections={setCorrections}/>}
  <div><button disabled={busy||!actionable||artifact?.stage!=="parser"} onClick={()=>void action("revalidate")}>Revalidate Evidence</button>
- <button disabled={busy||!actionable||!["parser","subject_matcher","relation_abstractor"].includes(artifact?.stage??"")} onClick={()=>void action("regenerate")}>Regenerate Stage</button>
+ <button disabled={busy||!actionable||!["parser","relation_abstractor"].includes(artifact?.stage??"")} onClick={()=>void action("regenerate")}>Regenerate Stage</button>
  <button disabled={busy||!["failed","cancelled"].includes(detail.job.state)} onClick={()=>void action("resume")}>Resume Job</button>
  <button disabled={busy||detail.job.state!=="completed"||detail.job.embeddingStatus==="running"} onClick={()=>void action("retry-embedding")}>Retry Embedding</button></div>
  </>}</section>;

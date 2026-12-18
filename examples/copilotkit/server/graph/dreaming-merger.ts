@@ -1,15 +1,15 @@
 import type { PoolClient } from "pg";
 import type { Namespace } from "./types";
-import type { Subject, Attribute } from "./v2-types";
-import { AttributeSchema } from "./v2-types";
-import { WikiStateClaimSchema, type WikiStateClaim, type MergeDecisionRecord } from "./v5-types";
+import type { Subject, Attribute } from "./graph-types";
+import { AttributeSchema } from "./graph-types";
+import { WikiStateClaimSchema, type WikiStateClaim, type MergeDecisionRecord } from "./graph-types";
 import type { ValidatedRewrite } from "./dreaming-rewriter";
 import type { MergeCommitHandler } from "./dreaming-worker";
-import { renderV5Wiki } from "./v5-wiki-renderer";
+import { renderV5Wiki } from "./wiki-renderer";
 import { WikiStore, namespaceKey } from "./wiki-store";
 import { PostgresWikiStore } from "./postgres-wiki-store";
-import { decode, type V2RetrievalStore } from "./v2-retrieval-store";
-import { sqliteGraphConnection, postgresGraphConnection, type GraphConnection } from "./v2-store";
+import { decode, type V2RetrievalStore } from "./graph-retrieval-store";
+import { sqliteGraphConnection, postgresGraphConnection, type GraphConnection } from "./graph-store";
 import { activeFlag } from "./canonical-store";
 import type { Provenance } from "./provenance";
 

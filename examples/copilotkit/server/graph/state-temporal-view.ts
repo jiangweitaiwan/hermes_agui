@@ -1,5 +1,5 @@
 import type { TemporalIntent } from "./temporal-view";
-import type { WikiStateClaim } from "./v5-types";
+import type { WikiStateClaim } from "./graph-types";
 
 export interface StateTemporalRow {
   claim: WikiStateClaim;

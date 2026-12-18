@@ -55,9 +55,9 @@ export class MemoryPlanner {
         content: t.content.slice(0, MAX_TURN_CHARS),
       }));
       const output = await Promise.race([
-        this.llm.json("v4-planner", {
+        this.llm.json("retrieve-planner", {
           schema: "{\"retrieve\":false} | {\"retrieve\":true,\"query\":\"...\"}",
-          rule: promptFor("v4-planner").rule,
+          rule: promptFor("retrieve-planner").rule,
           message,
           recentConversation,
         }, bounded),
@@ -67,7 +67,7 @@ export class MemoryPlanner {
         }),
       ]);
       bounded.throwIfAborted();
-      const parsed = validateRetrieval("v4-planner", output, () => {
+      const parsed = validateRetrieval("retrieve-planner", output, () => {
         if (Buffer.byteLength(JSON.stringify(output)) > 4096) throw new Error("Planner output budget");
         return PlannerOutputSchema.parse(output);
       });

@@ -47,14 +47,14 @@ test.skipIf(!database)("document HTTP queue contract: durable delivery recovery,
     expect(await tasks.reconcile()).toMatchObject({attempted:1,failed:1});
     expect((await queue.status(ns,id)).state).toBe("pending");
     // A new runtime/queue reads the same durable ledger after the acceptance process exits.
-    evolution=new MemoryEvolution({provider:new WikiGraphProvider(store,10000),compiler:fixtureModel(),graphCompilerVersion:"v2"},()=>true,()=>true);
+    evolution=new MemoryEvolution({provider:new WikiGraphProvider(store,10000),compiler:fixtureModel()},()=>true,()=>true);
     const restored=evolution.queue as PostgresDocumentIngestor;restored.useReleases(releases);
     await restored.cancel(ns,id);await restored.retry(ns,id,true);
     expect((await restored.releaseForJob(await restored.status(ns,id)))!.release_id).toBe(release.release_id);
     unavailable=false;expect(await tasks.reconcile()).toMatchObject({attempted:1,failed:0});
     expect((await restored.status(ns,id)).state).toBe("completed");expect(await restored.graphSubjects(ns)).not.toHaveLength(0);
-    const result=await evolution.options.provider.query({...ns,threadId:"new",runId:"new"},{text:"Bob",limit:10},new AbortController().signal);
-    expect(result.status).toBe("ok");if(result.status==="ok")expect(result.hits.length).toBeGreaterThan(0);
+    const hits=await evolution.options.provider.facts.subjects(ns,"Bob");
+    expect(hits.length).toBeGreaterThan(0);
     mock.mockRestore();
   } finally {
     vi.restoreAllMocks();vi.unstubAllEnvs();await evolution?.close();await tasks?.close();await releases.close();await store.close();

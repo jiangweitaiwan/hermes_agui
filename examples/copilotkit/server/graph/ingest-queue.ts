@@ -1,10 +1,10 @@
 import { publicationArtifact } from "./publication-artifact";
 import { SqliteStageArtifactStore } from "./sqlite-stage-artifact-store";
-import { eventMembershipBackfill, v2SqliteSchema } from "./v2-sqlite-schema";
-import { readSubjects, readAttributes, sqliteGraphConnection, writeGraphSqlite } from "./v2-store";
-import { writeV5GraphSqlite } from "./v5-store";
-import type { GraphPublication } from "./v2-types";
-import type { IngestStore, IngestOrigin, Publication } from "./ingest-store";
+import { eventMembershipBackfill, v2SqliteSchema } from "./graph-sqlite-schema";
+import { readSubjects, readAttributes, sqliteGraphConnection } from "./graph-store";
+import { writeV5GraphSqlite } from "./graph-store";
+import type { GraphPublication } from "./graph-types";
+import type { IngestStore, IngestOrigin } from "./ingest-store";
 import { parsePage, terms } from "./markdown";
 import { SessionSourceSchema, type Provenance } from "./provenance";
 import { randomUUID } from "node:crypto";
@@ -117,19 +117,12 @@ export class DocumentIngestor implements IngestStore {
         return { id: page.id, title: page.title, body: page.body.slice(0, 4000) };
       });
   }
-  publish(ns: Namespace, job: Job, publication: Publication[] | GraphPublication, check: () => void) {
+  publish(ns: Namespace, job: Job, publication: GraphPublication, check: () => void) {
     if (job.ns !== namespaceKey(ns)) throw new Error("Job scope mismatch");
-    const inputs = Array.isArray(publication) ? publication : publication.pages;
+    const inputs = publication.pages;
     const complete = () => {
       check();
-      const mode = this.store.db.prepare("SELECT version FROM graph_compiler_namespaces WHERE ns=?").get(job.ns);
-      const version = Array.isArray(publication) ? "v1" : publication.compilerVersion;
-      if (mode && mode.version !== version) throw new Error("Namespace compiler version conflict");
-      this.store.db.prepare("INSERT OR IGNORE INTO graph_compiler_namespaces VALUES (?,?)").run(job.ns,version);
-      if (!Array.isArray(publication)) {
-        if (publication.compilerVersion === "v5") writeV5GraphSqlite(this.store.db,job.ns,publication,this.source(job));
-        else writeGraphSqlite(this.store.db,job.ns,publication,this.source(job));
-      }
+      writeV5GraphSqlite(this.store.db, job.ns, publication, this.source(job));
       for (const input of inputs) for (const source of parsePage(input.markdown).sources) {
         if (!this.store.sourceValid(namespaceKey(ns), source)) throw new Error("Revoked provenance");
       }
@@ -237,7 +230,7 @@ export class DocumentIngestor implements IngestStore {
     });
   }
   withdraw(ns: string, page: string) {
-    for (const table of ["pages", "sections", "page_owners", "embeddings"]) this.store.db.prepare(`DELETE FROM ${table} WHERE ns=? AND page=?`).run(ns, page);
+    for (const table of ["pages", "sections", "page_owners"]) this.store.db.prepare(`DELETE FROM ${table} WHERE ns=? AND page=?`).run(ns, page);
     this.store.db.prepare("DELETE FROM edges WHERE ns=? AND (source=? OR target=?)").run(ns, page, page);
   }
   metrics() {
@@ -283,8 +276,6 @@ export class DocumentIngestor implements IngestStore {
       if (!this.store.db.prepare("SELECT 1 FROM document_sources WHERE ns=? AND id=?").get(key, sourceId)) throw new Error("Unknown source in namespace");
       this.store.db.prepare("UPDATE document_sources SET deleted=1 WHERE ns=? AND id=?").run(key, sourceId);
       this.store.db.prepare("UPDATE ingest_jobs SET state='cancelled',token=NULL WHERE ns=? AND source=?").run(key, sourceId);
-      this.store.db.prepare(`DELETE FROM graph_edge_embeddings WHERE ns=? AND edge_id IN
-        (SELECT edge_id FROM graph_edge_evidence WHERE ns=? AND source_id=?)`).run(key,key,sourceId);
       this.store.db.prepare(`DELETE FROM graph_event_embeddings WHERE ns=? AND event_id IN
         (SELECT event_id FROM graph_event_edge_evidence WHERE ns=? AND source_id=?
          UNION SELECT event_id FROM graph_event_memberships WHERE ns=? AND source_id=?)`).run(key,key,sourceId,key,sourceId);

@@ -1,7 +1,7 @@
 import type { Namespace } from "./types";
-import type { Subject } from "./v2-types";
+import type { Subject } from "./graph-types";
 import type { MemoryQueryPlan } from "./query-types";
-import type { V2RetrievalStore } from "./v2-retrieval-store";
+import type { V2RetrievalStore } from "./graph-retrieval-store";
 import { namespaceKey } from "./wiki-store";
 
 export type MatchKind = "exact" | "normalized_exact" | "partial";

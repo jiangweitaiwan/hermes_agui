@@ -1,5 +1,5 @@
 import type { StageArtifact } from "../api/ingest";
-const stages=["source_admission","parser","subject_matcher","relation_abstractor","wiki_merge","publication","embedding"];
+const stages=["source_admission","parser","relation_abstractor","wiki_merge","publication","embedding"];
 export function StageTimeline({artifacts,onSelect}:{artifacts:StageArtifact[];onSelect:(a:StageArtifact)=>void}) {
  return <ol aria-label="Stage Timeline">{stages.map(stage=>{const a=artifacts.filter(a=>a.stage===stage).at(-1);return <li key={stage}>
  <button disabled={!a} onClick={()=>a&&onSelect(a)}>{stage.replaceAll("_"," ")} · {a?.status??"Not started"}</button>

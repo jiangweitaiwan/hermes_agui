@@ -5,7 +5,7 @@ import { namespaceKey } from "../../graph/wiki-store";
 import { issue, result, requireAccepted, domainStage } from "./pipeline";
 /** Preflight only. Store transactions remain authoritative for ACL/CAS/lease/revocation. */
 export async function validatePersistence(queue:IngestStore,ns:Namespace,job:Job,source:RawSource){
-  const stage="v2-parser";
+  const stage="ingest-parser";
   if(job.ns!==namespaceKey(ns)||source.ns!==job.ns||source.id!==job.source||source.version!==job.version){
     requireAccepted(result(stage,[issue(stage,"persistence","PERSISTENCE_CONFLICT")]));
   }

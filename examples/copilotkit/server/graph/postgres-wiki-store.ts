@@ -2,7 +2,6 @@ import { deploymentEpoch } from "../storage/epoch";
 import { GcsGraphObjects } from "./objects";
 import { randomUUID } from "node:crypto";
 import { Pool, type PoolClient } from "pg";
-import type { EmbeddingSection, EmbeddingStore } from "./embedding";
 import type { IndexedSection, RetrievalStore } from "./retrieval-store";
 import { parsePage, terms } from "./markdown";
 import type { GraphObject, GraphObjects } from "./objects";
@@ -19,7 +18,7 @@ interface PageInput { markdown: string; expectedRevision: string | null }
 interface StagedPage { page: Page; revision: string; expectedRevision: string | null; object: GraphObject }
 
 /** PostgreSQL holds the published pointers. Object writes finish before publication takes any locks. */
-export class PostgresWikiStore implements RetrievalStore, EmbeddingStore {
+export class PostgresWikiStore implements RetrievalStore {
   readonly pool: Pool;
   readScope?: (ns: Namespace) => string[];
   authorizePublication?: (client: PoolClient, ns: Namespace, bots: string[]) => Promise<void>;
@@ -39,13 +38,14 @@ export class PostgresWikiStore implements RetrievalStore, EmbeddingStore {
     // A large LIMIT 0 join can exhaust the statement budget during planning.
     const probes = {
       graph_event_edge_evidence: "ns,event_id,edge_id,source_id,source_version,quote_hash",
+      graph_event_embeddings: "ns,event_id,model",
+      graph_wiki_identity_embeddings: "ns,subject_id,model",
       graph_fact_tokens: "ns,edge_id,token",
       graph_revisions: "ns,page,revision,generation",
       graph_pages: "ns,page,revision",
       graph_namespaces: "id",
       graph_sections: "ns,page",
       graph_page_owners: "ns,page",
-      graph_embeddings: "ns,page",
       graph_edges: "ns,source",
       graph_revision_provenance: "ns,page,revision",
       graph_sources: "ns",
@@ -216,52 +216,6 @@ export class PostgresWikiStore implements RetrievalStore, EmbeddingStore {
     const page = await this.read(row);
     if ((await this.active(ns, id))?.revision !== row.revision) return;
     return { page, revision: row.revision };
-  }
-
-  async unindexedSections(ns: string, model: string) {
-    const { rows } = await this.pool.query<EmbeddingSection>(`SELECT s.ns,s.page,s.ordinal,s.content,p.revision
-      FROM ${schema}.graph_sections s JOIN ${schema}.graph_pages p USING (ns,page)
-      LEFT JOIN ${schema}.graph_embeddings e ON e.ns=s.ns AND e.page=s.page AND e.ordinal=s.ordinal
-        AND e.model=$2 AND e.revision=p.revision
-      WHERE s.ns=$1 AND e.revision IS NULL ORDER BY s.page,s.ordinal LIMIT 32`, [ns, model]);
-    return rows;
-  }
-
-  async indexEmbeddings(model: string, sections: EmbeddingSection[], vectors: number[][]) {
-    if (!sections.length) return 0;
-    const ns = sections[0].ns;
-    if (sections.some(section => section.ns !== ns)) throw new Error("Mixed embedding namespaces");
-    const { rows } = await this.pool.query<{ metadata: Namespace }>(
-      `SELECT metadata FROM ${schema}.graph_namespaces WHERE id=$1`, [ns]);
-    if (!rows[0]) return 0;
-    return this.transaction(rows[0].metadata, async client => {
-      const owners = await client.query<{ bot: string }>(`SELECT DISTINCT bot FROM ${schema}.graph_page_owners
-        WHERE ns=$1 AND page=ANY($2::text[]) ORDER BY bot`, [ns, sections.map(section => section.page)]);
-      await this.authorizePublication?.(client, rows[0].metadata, owners.rows.map(row => row.bot));
-      let indexed = 0;
-      for (const [i, section] of sections.entries()) {
-        const result = await client.query(`INSERT INTO ${schema}.graph_embeddings
-          SELECT s.ns,s.page,s.ordinal,p.revision,$5,$6 FROM ${schema}.graph_sections s
-          JOIN ${schema}.graph_pages p USING (ns,page)
-          WHERE s.ns=$1 AND s.page=$2 AND s.ordinal=$3 AND p.revision=$4
-          ON CONFLICT (ns,page,ordinal,model) DO UPDATE SET revision=excluded.revision,vector=excluded.vector`,
-        [ns, section.page, section.ordinal, section.revision, model, JSON.stringify(vectors[i])]);
-        indexed += result.rowCount ?? 0;
-      }
-      return indexed;
-    });
-  }
-
-  async indexedEmbeddings(ns: string, model: string) {
-    const { rows } = await this.pool.query<EmbeddingSection & { vector: string }>(`SELECT e.*,s.content
-      FROM ${schema}.graph_embeddings e JOIN ${schema}.graph_pages p USING (ns,page,revision)
-      JOIN ${schema}.graph_sections s USING (ns,page,ordinal)
-      WHERE e.ns=$1 AND e.model=$2 ORDER BY e.page,e.ordinal LIMIT 4096`, [ns, model]);
-    return rows;
-  }
-
-  async clearEmbeddings(ns: string) {
-    await this.pool.query(`DELETE FROM ${schema}.graph_embeddings WHERE ns=$1`, [ns]);
   }
 
   async browserJobs(ns: string) {

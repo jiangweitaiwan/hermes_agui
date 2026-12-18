@@ -1,5 +1,5 @@
-import { revokeGraph } from "./v2-revoke";
-import { postgresGraphConnection } from "./v2-store";
+import { revokeGraph } from "./revoke";
+import { postgresGraphConnection } from "./graph-store";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";

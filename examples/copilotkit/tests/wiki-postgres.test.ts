@@ -45,32 +45,32 @@ test.skipIf(!databaseUrl)("PostgreSQL wiki publication fences competing revision
   const store = new PostgresWikiStore(databaseUrl!, new FilesystemGraphObjects(root));
   const second = new PostgresWikiStore(databaseUrl!, new FilesystemGraphObjects(root));
   const namespace = { principal: randomUUID(), projectId: "project", botId: "a", visibility: "bot_private" as const };
-  const scope = { ...namespace, threadId: "current", runId: "current-run" };
   const retriever = new WikiRetriever(second);
-  const query = (principal: string = scope.principal) => retriever.query({ ...scope, principal }, { text: "資料庫", limit: 10 }, new AbortController().signal);
+  const readActive = async (principal: string = namespace.principal) => {
+    const target = { ...namespace, principal };
+    const active = await second.active(namespaceKey(target), "database");
+    if (!active) return null;
+    return (await second.read(active)).body.trim();
+  };
   try {
     await store.ready();
     const [revision] = await store.import(namespace, [input("繁體中文資料庫搜尋")]);
-    expect((await query()).map(hit => hit.content)).toEqual(["繁體中文資料庫搜尋"]);
-    expect(await query("other")).toEqual([]);
+    expect(await readActive()).toBe("繁體中文資料庫搜尋");
+    expect(await readActive("other")).toBeNull();
     await expect(store.import(namespace, [input("資料庫未發布", revision)], async client => {
       await client.query("SELECT 1 / 0");
     })).rejects.toThrow("division by zero");
-    expect((await query()).map(hit => hit.content)).toEqual(["繁體中文資料庫搜尋"]);
+    expect(await readActive()).toBe("繁體中文資料庫搜尋");
     const namespaceId = namespaceKey(namespace);
-    const originalSections = await second.unindexedSections(namespaceId, "test-model");
-    expect(originalSections.map(section => section.revision)).toEqual([revision]);
     const updates = await Promise.allSettled([
       store.import(namespace, [input("資料庫版本甲", revision)]),
       second.import(namespace, [input("資料庫版本乙", revision)]),
     ]);
     expect(updates.filter(result => result.status === "fulfilled")).toHaveLength(1);
     expect(updates.find(result => result.status === "rejected")).toMatchObject({ reason: new Error("Revision conflict") });
-    expect(await second.indexEmbeddings("test-model", originalSections, [Array(2048).fill(1)])).toBe(0);
-    expect(await second.indexedEmbeddings(namespaceId, "test-model")).toEqual([]);
     const active = await second.active(namespaceId, "database");
     expect(active?.revision).not.toBe(revision);
-    expect((await query())[0].recordId).toBe(`${active?.revision}:0`);
+    expect(["資料庫版本甲", "資料庫版本乙"]).toContain(await readActive());
   } finally {
     await Promise.all([store.close(), second.close()]);
     await rm(root, { recursive: true, force: true });

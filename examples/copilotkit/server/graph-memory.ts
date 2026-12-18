@@ -1,6 +1,5 @@
 import { graphDeadline } from "./memory/deadline";
-import type { MemoryNet, NetResult } from "./graph/memory-net";
-import type { V4MemoryNet, V4NetResult } from "./graph/v4-net";
+import type { V4MemoryNet, V4NetResult } from "./graph/memory-net";
 import type { ReferenceTime } from "./graph/temporal-resolver";
 import { ProvenanceSchema, type Provenance } from "./graph/provenance";
 /** Server-only graph adapter contract. Native SQLite remains conversation authority. */
@@ -30,24 +29,18 @@ export interface GraphMemoryPort {
 }
 export interface GraphMemoryOptions {
   provider?: GraphMemoryPort & {
-    storyteller?: import("./memory/storyteller").Storyteller;
     planner?: import("./memory/planner").MemoryPlanner;
-    v4Storyteller?: import("./memory/v4-storyteller").V4Storyteller;
-    runtimeDeadlineMs?:number;
-    structured?: {
-      query(scope:GraphScope,message:string,signal:AbortSignal,reference?:ReferenceTime):Promise<NetResult>;
-      validateNet(scope:GraphScope,net:MemoryNet,signal:AbortSignal):Promise<NetResult>;
-    };
+    v4Storyteller?: import("./memory/storyteller").V4Storyteller;
+    runtimeDeadlineMs?: number;
     v4?: {
-      query(scope:GraphScope,message:string,signal:AbortSignal,reference?:ReferenceTime):Promise<V4NetResult>;
-      validateNet(scope:GraphScope,net:V4MemoryNet,signal:AbortSignal):Promise<V4NetResult>;
+      query(scope: GraphScope, message: string, signal: AbortSignal, reference?: ReferenceTime): Promise<V4NetResult>;
+      validateNet(scope: GraphScope, net: V4MemoryNet, signal: AbortSignal): Promise<V4NetResult>;
     };
   };
   /** Deployment ACL is namespace-based; callers need no synthetic run/thread identity. */
   authorize: (scope: Pick<GraphScope, "principal" | "projectId" | "botId">, operation: "query" | "write") => boolean;
-  storyteller?: import("./memory/storyteller").Storyteller;
   planner?: import("./memory/planner").MemoryPlanner;
-  v4Storyteller?: import("./memory/v4-storyteller").V4Storyteller;
+  v4Storyteller?: import("./memory/storyteller").V4Storyteller;
   structuredTimeoutMs?: number;
   timeoutMs?: number;
 }
@@ -77,13 +70,13 @@ export function createGraphMemory(options: GraphMemoryOptions) {
       scopes.add(scope);
       return scope;
     },
-    async query(scope: GraphScope, request: GraphQuery, parent?:AbortSignal): Promise<GraphQueryResult> {
+    async query(scope: GraphScope, request: GraphQuery, parent?: AbortSignal): Promise<GraphQueryResult> {
       if (!allowed(scope, "query")) return { status: "rejected", reason: "unauthorized" };
       if (!request || !bounded(request.text, 4096) || !Number.isInteger(request.limit) || request.limit < 1 || request.limit > 50) {
         return { status: "rejected", reason: "invalid_request" };
       }
       if (!options.provider) return { status: "disabled" };
-      const result = await graphDeadline(signal => options.provider!.query(scope, { text: request.text, limit: request.limit }, signal),timeout,parent);
+      const result = await graphDeadline(signal => options.provider!.query(scope, { text: request.text, limit: request.limit }, signal), timeout, parent);
       if (!allowed(scope, "query")) return { status: "rejected", reason: "unauthorized" };
       if (!result || typeof result !== "object") return { status: "unavailable" };
       if (result.status !== "ok") return normalizeFailure(result);
@@ -99,22 +92,6 @@ export function createGraphMemory(options: GraphMemoryOptions) {
         principal: hit.principal, projectId: hit.projectId,
         source: structuredClone(hit.source), ...(hit.sources ? { sources: structuredClone(hit.sources) } : {}),
       })) };
-    },
-    /** Trusted runtime adapter only; no browser route accepts plans or Nets. */
-    async structuredQuery(scope:GraphScope, message:string, reference?:ReferenceTime, signal?:AbortSignal):Promise<NetResult> {
-      if(!allowed(scope,"query"))return {status:"rejected",reason:"unauthorized"};
-      if(!bounded(message,4096))return {status:"rejected",reason:"invalid_request"};
-      if(!options.provider?.structured)return {status:"disabled"};
-      const result=await graphDeadline(signal=>options.provider!.structured!.query(scope,message,signal,reference),structuredTimeout,signal);
-      if(!allowed(scope,"query"))return {status:"rejected",reason:"unauthorized"};
-      return result;
-    },
-    async validateNet(scope:GraphScope,net:MemoryNet, signal?:AbortSignal):Promise<NetResult> {
-      if(!allowed(scope,"query"))return {status:"rejected",reason:"unauthorized"};
-      if(!options.provider?.structured)return {status:"disabled"};
-      const result=await graphDeadline(signal=>options.provider!.structured!.validateNet(scope,net,signal),structuredTimeout,signal);
-      if(!allowed(scope,"query"))return {status:"rejected",reason:"unauthorized"};
-      return result;
     },
     get v4Enabled(): boolean { return !!options.provider?.v4; },
     async v4Query(scope:GraphScope, message:string, reference?:ReferenceTime, signal?:AbortSignal):Promise<V4NetResult> {

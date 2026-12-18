@@ -2,8 +2,8 @@ import { promptFor } from "../llm/prompts/registry";
 import { outputSchema } from "../llm/schema/registry";
 import { V5VerifierOutputSchema, type V5VerifierOutput } from "../llm/schema/v5-dreaming";
 import type { CompilerLLM } from "./compiler";
-import type { Attribute, Subject } from "./v2-types";
-import type { WikiStateClaim } from "./v5-types";
+import type { Attribute, Subject } from "./graph-types";
+import type { WikiStateClaim } from "./graph-types";
 
 export interface VerifierWikiSnapshot {
   subject: Subject;
@@ -64,14 +64,14 @@ export async function verifyWikiPair(
 
   const payload = {
     schema: outputSchema(V5VerifierOutputSchema),
-    rule: promptFor("v5-verifier").rule,
+    rule: promptFor("dreaming-verifier").rule,
     left: buildPayload(left, "L", leftRefs),
     right: buildPayload(right, "R", rightRefs),
   };
 
   let raw: unknown;
   try {
-    raw = await llm.json("v5-verifier", payload, signal);
+    raw = await llm.json("dreaming-verifier", payload, signal);
   } catch (error) {
     if (signal.aborted) throw error;
     return {

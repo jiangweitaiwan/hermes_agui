@@ -69,7 +69,7 @@ test("compiler uses runtime timeout, aborts a stalled stage and never starts the
   try {
     const id=evolution.queue.enqueue(ns,{title:"test",mime:"text/plain",content:"A test fact",idempotencyKey:"timeout"});
     await evolution.worker.processJob(ns,await id);
-    expect(evolution.worker.timeoutMs).toBe(10);expect(downstream?.aborted).toBe(true);expect(stages).toEqual(["analysis"]);
+    expect(evolution.worker.timeoutMs).toBe(10);expect(downstream?.aborted).toBe(true);expect(stages).toEqual(["ingest-parser"]);
     expect((await evolution.queue.status(ns,await id)).state).not.toBe("completed");
   } finally {await evolution.close();store.close();rmSync(root,{recursive:true,force:true});}
 });

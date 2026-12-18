@@ -28,6 +28,5 @@ test("calendar constraints require trusted year, use Taipei boundaries, validate
  expect(resolveQueryTime({kind:"exact",originalText:"上週三"},{...reference,instant:"2027-01-04T00:00:00Z"}).from).toBe("2026-12-29T16:00:00.000Z");
  expect(resolveQueryTime({kind:"exact",originalText:"2026-02-30"},reference).confidence).toBe("uncertain");
  expect(resolveQueryTime({kind:"before_event",originalText:"回滾之前"},reference).confidence).toBe("uncertain");
- expect(RetrievalConfig.parse({}).retrievalMode).toBe("v2");
  expect(()=>RetrievalConfig.parse({retrievalMode:"v3"})).toThrow();expect(()=>RetrievalConfig.parse({retrievalMode:"bad"})).toThrow();
 });

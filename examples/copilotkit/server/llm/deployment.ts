@@ -26,7 +26,7 @@ function configureGraph(copy:any,registry:ModelRegistry){
       if(copy.graph[field])throw new Error("Conflicting legacy Graph config and LLM registry");
       copy.graph[field]=route(role);
     }
-    if(copy.graph.retrievalMode==="v3" || copy.graph.retrievalMode==="v4")registry.model("graph_query");
+    if(copy.graph.retrievalMode!==undefined)throw new Error("Legacy graph.retrievalMode is no longer supported");
   }
 }
 function configureTemplates(copy:any,registry:ModelRegistry){

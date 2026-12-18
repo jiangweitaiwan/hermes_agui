@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { SubjectSchema, AttributeSchema } from "../../graph/v2-types";
+import { SubjectSchema, AttributeSchema } from "../../graph/graph-types";
 import { parserText as text, parserRef as ref } from "../../graph/time-expression";
 
 const quote = z.object({ quote: z.string().min(1).max(1000), position: z.number().int().nonnegative() });

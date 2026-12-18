@@ -11,17 +11,16 @@ import {WikiGraphProvider} from "../../server/graph/provider";
 import {DocumentIngestor} from "../../server/graph/ingest-queue";
 import {WikiCompiler} from "../../server/graph/compiler";
 import {meeting,fixtureModel} from "./graph-v2/model";
-import {stateText,stateModel} from "./graph-v2/state-model";
 const root=mkdtempSync(join(realpathSync(tmpdir()),"graph-v2-ui-")),store=new WikiStore(join(root,"wiki")),provider=new WikiGraphProvider(store,10000);
 const ns={principal:"owner",projectId:"project",botId:"a",visibility:"bot_private" as const};
 const app=createApplication({a:{agentUrl:"http://127.0.0.1:18765/agent",token:"fixture",memory:{key:"fixture-runtime-signing-key",principal:"owner",projectId:"project"}}},
- {graph:{provider,authorize:()=>true},evolution:{provider,compiler:fixtureModel(),graphCompilerVersion:"v2",pollMs:60000},evolutionTimer:false,management:{registryPath:join(root,"bots.sqlite"),hostUrl:"http://127.0.0.1:18765",hostToken:"fixture",
+ {graph:{provider,authorize:()=>true},evolution:{provider,compiler:fixtureModel(),pollMs:60000},evolutionTimer:false,management:{registryPath:join(root,"bots.sqlite"),hostUrl:"http://127.0.0.1:18765",hostToken:"fixture",
  users:[{ownerId:"owner",principal:"owner",projectId:"project",token:"owner-secret"}],templates:[{id:"native",name:"Native",harness:"hermes",model:"mock",provider:"mock",skills:[],toolsets:[]}]}});
 await app.ready;
 const queue=new DocumentIngestor(store);
-for(const [key,content,model] of [["meeting",meeting,fixtureModel()],["state",stateText,stateModel]] as const){
- const id=queue.enqueue(ns,{title:key,content,mime:"text/plain",idempotencyKey:key},{provenance:{botId:"a",threadId:key,runId:key},classification:"user-stated",referenceTime:{instant:"2026-11-03T08:00:00.000Z",timezone:"Asia/Taipei"},evidence:{user:content,confirmed:false,assistants:[]}});
- await new WikiCompiler(queue,model,120000,"v2").processJob(ns,id);
+{
+ const id=queue.enqueue(ns,{title:"meeting",content:meeting,mime:"text/plain",idempotencyKey:"meeting"},{provenance:{botId:"a",threadId:"meeting",runId:"meeting"},classification:"user-stated",referenceTime:{instant:"2026-11-03T08:00:00.000Z",timezone:"Asia/Taipei"},evidence:{user:meeting,confirmed:false,assistants:[]}});
+ await new WikiCompiler(queue,fixtureModel(),120000).processJob(ns,id);
 }
 if(process.env.INGEST_INSPECTOR_TEST==="1"){
  // Model an existing Validator 1 review artifact; duplicate quotes are accepted by Validator 2.
@@ -29,12 +28,12 @@ if(process.env.INGEST_INSPECTOR_TEST==="1"){
  const {ValidationError,result,issue}=await import("../../server/llm/validation/pipeline");
  const review=queue.enqueue(ns,{title:"Ambiguous.md",content:"Alice Alice",mime:"text/plain",idempotencyKey:"inspector-review"});
  await new WikiCompiler(queue,{async json(){
-  const raw={subjects:[{ref:"a",name:"Alice",type:"person",identity:"Alice",aliases:[],quote:"Alice"}],narratives:[],stableAttributes:[]};
+  const raw={wikis:[{ref:"a",name:"Alice",type:"person",identity:"Alice",aliases:[],quote:"Alice",attributes:[],states:[]}],narratives:[]};
   await captureGeneration(JSON.stringify(raw),{provider:"fixture",model:"legacy-parser",durationMs:1});
-  throw new ValidationError({...result("v2-parser",[{...issue("v2-parser","evidence","SEMANTIC_UNCERTAIN","needs_review"),path:"subjects[0].evidence",details:{candidatePositions:[0,6],quote:"Alice"}}]),validatorVersion:"1"});
- }},120000,"v2").processJob(ns,review);
+  throw new ValidationError({...result("ingest-parser",[{...issue("ingest-parser","evidence","SEMANTIC_UNCERTAIN","needs_review"),path:"wikis[0].evidence",details:{candidatePositions:[0,6],quote:"Alice"}}]),validatorVersion:"1"});
+ }},120000).processJob(ns,review);
  const truncated=queue.enqueue(ns,{title:"Truncated.md",content:"Source",mime:"text/plain",idempotencyKey:"inspector-truncated"});
- await new WikiCompiler(queue,{async json(){await captureGeneration('{"subjects":[',{provider:"fixture",model:"fixture",finishReason:"length",requestedMaxTokens:8192,durationMs:10,usage:{inputTokens:100,outputTokens:8192,reasoningTokens:7200,visibleOutputTokens:992,totalTokens:8292}});return {};}},120000,"v2").processJob(ns,truncated);
+ await new WikiCompiler(queue,{async json(){await captureGeneration('{"wikis":[',{provider:"fixture",model:"fixture",finishReason:"length",requestedMaxTokens:8192,durationMs:10,usage:{inputTokens:100,outputTokens:8192,reasoningTokens:7200,visibleOutputTokens:992,totalTokens:8292}});return {};}},120000).processJob(ns,truncated);
  queue.enqueue(ns,{title:"Legacy.md",content:"Legacy",mime:"text/plain",idempotencyKey:"inspector-legacy"});
 }
 const vite=await createVite({server:{middlewareMode:true},appType:"spa"});

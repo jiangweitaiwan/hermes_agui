@@ -22,14 +22,13 @@ try {
       sources: [{ kind: "document", botId: ns.botId, sourceId: source.id, version: source.version, hash: source.hash, title: source.title }],
       created: new Date().toISOString(), updated: new Date().toISOString() })}---\nSTALE WORKER`;
     try {
-      await queue.publish(ns, job, [{ markdown, expectedRevision: current?.revision ?? null }], () => {});
+      await queue.publish(ns, job, { pages: [{ markdown, expectedRevision: current?.revision ?? null }], compilerVersion: "v5", subjects: [], events: [], edges: [], attributes: [] }, () => {});
       process.send!({ state: "published" });
     } catch { process.send!({ state: "fenced" }); }
   } else {
     await new WikiCompiler(queue, { async json(stage, data: any) {
-      if (stage === "analysis") return { claims: [{ text: data.text, quote: data.text, certainty: "fact", conflict: false }] };
-      if (stage === "generation") return { pages: [{ id: "database", title: "資料庫", type: "concept", tags: [], related: [], claims: [0] }] };
-      return { claims: [0], conflict: false };
+      if (stage === "ingest-parser") return { wikis: [{ ref: "db", name: "資料庫", type: "concept", identity: "資料庫", aliases: [], quote: data.content, attributes: [{ kind: "background", text: data.content, quote: data.content }], states: [] }], narratives: [] };
+      return { edges: [] };
     } }).processJob(ns, id);
     process.send!({ state: (await queue.status(ns, id)).state });
   }

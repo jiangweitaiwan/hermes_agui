@@ -1,6 +1,6 @@
 import type { QueryTime } from "./query-types";
 import type { ReferenceTime } from "./temporal-resolver";
-import type { FactEdge } from "./v2-types";
+import type { FactEdge } from "./graph-types";
 import { temporalView } from "./temporal-view";
 /** Convert a local calendar midnight using the supplied IANA zone (including DST). */
 function midnight(day: string, timezone: string) {

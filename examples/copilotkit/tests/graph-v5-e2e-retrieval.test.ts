@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { WikiStore } from "../server/graph/wiki-store";
 import { DocumentIngestor } from "../server/graph/ingest-queue";
 import { WikiCompiler, type CompilerLLM } from "../server/graph/compiler";
-import { V2RetrievalStore } from "../server/graph/v2-retrieval-store";
+import { V2RetrievalStore } from "../server/graph/graph-retrieval-store";
 import { WikiIdentityVectorIndex } from "../server/graph/wiki-identity-embedding";
 import { EventVectorIndex } from "../server/graph/event-embedding";
 import { DreamingWorker } from "../server/graph/dreaming-worker";
@@ -14,8 +14,8 @@ import { EventExpander } from "../server/graph/event-expander";
 import { WikiRetriever } from "../server/graph/retriever";
 import { QueryParser } from "../server/graph/query-parser";
 import { ContextAssembler } from "../server/memory/assembler";
-import { V4Storyteller } from "../server/memory/v4-storyteller";
-import { assembleV4Context } from "../server/memory/v4-context";
+import { V4Storyteller } from "../server/memory/storyteller";
+import { assembleV4Context } from "../server/memory/context-builder";
 import { resolveWikiStateView } from "../server/graph/state-temporal-view";
 import type { Encoder } from "../server/graph/embedding";
 import type { Namespace } from "../server/graph/types";
@@ -78,7 +78,7 @@ describe("Part 4 & §8.1 E2E: V5 Ingest -> Dreaming -> Canonical Merge -> V4 Ret
 
     const compilerLLM: CompilerLLM = {
       async json(stage, data: any) {
-        if (stage === "v5-parser") {
+        if (stage === "ingest-parser") {
           const c = String(data.content);
           // S1 (12/15)
           if (c.includes("事件驅動架構")) {
@@ -158,7 +158,7 @@ describe("Part 4 & §8.1 E2E: V5 Ingest -> Dreaming -> Canonical Merge -> V4 Ret
           }
           return { wikis: [], narratives: [] };
         }
-        if (stage === "v5-relations") {
+        if (stage === "ingest-abstractor") {
           const n = data.narratives[0];
           if (n?.ref === "n1") {
             return { edges: [{ narrativeRef: "n1", fromRef: "alice", toRef: "fh", relationLabel: "deployed_version", description: "Alice 部署 FeatureHub v2.1", relationType: "action", certainty: "reported" }] };
@@ -168,7 +168,7 @@ describe("Part 4 & §8.1 E2E: V5 Ingest -> Dreaming -> Canonical Merge -> V4 Ret
           }
           return { edges: [] };
         }
-        if (stage === "v5-verifier") {
+        if (stage === "dreaming-verifier") {
           const ln = String(data.left.name);
           const rn = String(data.right.name);
           // Never merge Cache with FeatureHub
@@ -183,7 +183,7 @@ describe("Part 4 & §8.1 E2E: V5 Ingest -> Dreaming -> Canonical Merge -> V4 Ret
           }
           return { decision: "different", reason: "Different entities", supportingEvidenceRefs: [] };
         }
-        if (stage === "v5-rewriter") {
+        if (stage === "dreaming-rewriter") {
           const name = data.aliases.includes("FeatureHub") ? "FeatureHub" : data.winner.name;
           return {
             canonicalName: name,
@@ -196,7 +196,7 @@ describe("Part 4 & §8.1 E2E: V5 Ingest -> Dreaming -> Canonical Merge -> V4 Ret
       },
     };
 
-    const compiler = new WikiCompiler(queue, compilerLLM, 30000, "v5");
+    const compiler = new WikiCompiler(queue, compilerLLM, 30000);
     const upload = (title: string, content: string, key: string) =>
       queue.enqueue(ns, { title, mime: "text/plain", content, idempotencyKey: key });
 

@@ -5,8 +5,7 @@ import {join} from "node:path";
 import {WikiStore} from "../server/graph/wiki-store";
 import {DocumentIngestor} from "../server/graph/ingest-queue";
 import {SessionIngestor} from "../server/graph/session-ingestor";
-import {WikiCompiler} from "../server/graph/compiler";
-import {compileV2} from "../server/graph/compiler-v2";
+import {WikiCompiler,compileV5} from "../server/graph/compiler";
 const ns={principal:"p",projectId:"p",botId:"b",visibility:"bot_private" as const};
 const cleanup:(()=>void)[]=[];
 afterEach(()=>{cleanup.splice(0).reverse().forEach(fn=>fn());vi.restoreAllMocks();});
@@ -28,26 +27,26 @@ test("brief preferences enter admission while blank, sensitive and unauthorized 
 });
 test("empty parser output completes atomically without downstream calls or publication artifacts",async()=>{
   const {queue}=fixture(),id=queue.enqueue(ns,{title:"hello",content:"Thanks!",mime:"text/plain",idempotencyKey:"one"});
-  const json=vi.fn().mockResolvedValue({subjects:[],narratives:[],stableAttributes:[]});
-  await new WikiCompiler(queue,{json},120000,"v2").processJob(ns,id);
+  const json=vi.fn().mockResolvedValue({wikis:[],narratives:[]});
+  await new WikiCompiler(queue,{json},120000).processJob(ns,id);
   expect(queue.status(ns,id).state).toBe("completed");
-  expect(json.mock.calls.map(c=>c[0])).toEqual(["v2-parser"]);
+  expect(json.mock.calls.map(c=>c[0])).toEqual(["ingest-parser"]);
   expect(await queue.graphSubjects(ns)).toEqual([]);
   expect(queue.store.db.prepare("SELECT count(*) AS n FROM pages").get()!.n).toBe(0);
 });
 test("invalid schema, invalid evidence and provider failures remain ingest failures",async()=>{
   const {queue}=fixture();
-  for(const [i,value] of [{subjects:[]},{subjects:[{ref:"s",name:"Bob",type:"person",quote:"absent"}],narratives:[],stableAttributes:[]},new Error("provider unavailable")].entries()){
+  for(const [i,value] of [{wikis:[]},{wikis:[{ref:"s",name:"Bob",type:"person",quote:"absent",attributes:[],states:[]}],narratives:[]},new Error("provider unavailable")].entries()){
     const id=queue.enqueue(ns,{title:"hello",content:`Thanks ${i}`,mime:"text/plain",idempotencyKey:String(i)});
-    await new WikiCompiler(queue,{json:async()=>{if(value instanceof Error)throw value;return value;}},120000,"v2").processJob(ns,id);
+    await new WikiCompiler(queue,{json:async()=>{if(value instanceof Error)throw value;return value;}},120000).processJob(ns,id);
     expect(queue.status(ns,id).state).not.toBe("completed");
   }
 });
 test("attribute-only knowledge skips relation LLM while retaining Wiki publication",async()=>{
   const {queue}=fixture(),content="Cache uses TTL",id=queue.enqueue(ns,{title:"cache",content,mime:"text/plain",idempotencyKey:"one"});
   const source=queue.source(queue.claim(ns)!);
-  const json=vi.fn().mockResolvedValue({subjects:[{ref:"s",name:"Cache",type:"concept",identity:"Cache",quote:content}],narratives:[],stableAttributes:[{subjectRef:"s",kind:"design",text:content,quote:content}]});
-  const publication=await compileV2(queue,{json},ns,source,AbortSignal.timeout(5000));
-  expect(json.mock.calls.map(c=>c[0])).toEqual(["v2-parser"]);
+  const json=vi.fn().mockResolvedValue({wikis:[{ref:"s",name:"Cache",type:"concept",identity:"Cache",quote:content,attributes:[{kind:"design",text:content,quote:content}],states:[]}],narratives:[]});
+  const publication=await compileV5(queue,{json},ns,source,AbortSignal.timeout(5000));
+  expect(json.mock.calls.map(c=>c[0])).toEqual(["ingest-parser"]);
   expect(publication.pages).toHaveLength(1);expect(publication.edges).toEqual([]);
 });

@@ -56,10 +56,8 @@
     "enabled": true,
     "evolution": {
       "enabled": true,
-      "graphCompilerVersion": "v2",
       "timeoutMs": 480000
     },
-    "retrievalMode": "v3",
     "embeddingBudget": {
       "ingestDeadlineMs": 30000,
       "retrieveDeadlineMs": 750

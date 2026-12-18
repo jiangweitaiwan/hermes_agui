@@ -3,12 +3,12 @@ import { z } from "zod";
 import type { CompilerLLM } from "./compiler";
 import type { Namespace } from "./types";
 import { digest, namespaceKey } from "./wiki-store";
-import { decode, type V2RetrievalStore } from "./v2-retrieval-store";
+import { decode, type V2RetrievalStore } from "./graph-retrieval-store";
 import { WikiIdentityVectorIndex } from "./wiki-identity-embedding";
 import { verifyWikiPair, type VerifierWikiSnapshot } from "./dreaming-verifier";
 import { rewriteMergedWiki, type ValidatedRewrite } from "./dreaming-rewriter";
-import { SubjectSchema, AttributeSchema, type Subject, type Attribute } from "./v2-types";
-import { WikiStateClaimSchema, type WikiStateClaim, type MergeDecisionRecord } from "./v5-types";
+import { SubjectSchema, AttributeSchema, type Subject, type Attribute } from "./graph-types";
+import { WikiStateClaimSchema, type WikiStateClaim, type MergeDecisionRecord } from "./graph-types";
 import { taskFingerprint } from "../llm/config";
 
 export const DreamingConfigSchema = z.object({

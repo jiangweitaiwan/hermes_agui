@@ -10,9 +10,13 @@ import { WikiStore } from "../server/graph/wiki-store";
 import { WikiGraphProvider } from "../server/graph/provider";
 import { DocumentIngestor } from "../server/graph/ingest-queue";
 import { WikiCompiler } from "../server/graph/compiler";
+import { EventExpander } from "../server/graph/event-expander";
+import { QueryParser } from "../server/graph/query-parser";
+import { MemoryPlanner } from "../server/memory/planner";
+import { V4Storyteller } from "../server/memory/storyteller";
 
 // Source provenance comes from an actually completed local stub AG-UI run.
-test.each(["session", "document"])("%s wiki hits reach signed ordinary/delegated AG-UI runs without mutating original messages", async kind => {
+test("document wiki attributes reach signed ordinary/delegated AG-UI runs without mutating original messages", async () => {
   const received: any[] = [];
   const server = createServer(async (req, res) => {
     if (req.method === "GET") { res.writeHead(200).end(JSON.stringify({ depth: 0 })); return; }
@@ -30,11 +34,16 @@ test.each(["session", "document"])("%s wiki hits reach signed ordinary/delegated
   });
   const root = mkdtempSync(join(realpathSync(tmpdir()), "wiki-runtime-"));
   const store = new WikiStore(root);
+  const provider = new WikiGraphProvider(store);
+  const queryParser = new QueryParser({ json: async () => ({ subjects: [{ ref: "db", name: "Database" }], narratives: [], temporal: { kind: "unspecified" } }) });
+  provider.v4 = new EventExpander(provider.facts, provider.retriever, queryParser);
+  provider.planner = new MemoryPlanner({ json: async () => ({ retrieve: true, query: "Database" }) });
+  provider.v4Storyteller = new V4Storyteller();
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   const address = server.address(); if (!address || typeof address === "string") throw new Error("Missing port");
   const bot = { agentUrl: `http://127.0.0.1:${address.port}/agent`, token: "upstream", memory: { key: "signing-secret", principal: "owner", projectId: "project" } };
   const app = createApplication({ a: bot, b: bot }, {
-    graph: { provider: new WikiGraphProvider(store), authorize: () => true },
+    graph: { provider, authorize: () => true },
     delegation: { token: "internal", allow: { b: ["a"] } },
   });
   const run = async (runId: string) => {
@@ -50,20 +59,17 @@ test.each(["session", "document"])("%s wiki hits reach signed ordinary/delegated
     return received.at(-1);
   };
   try {
-    const source = await run("source-run");
-    if (kind === "session") store.import({ principal: "owner", projectId: "project", visibility: "bot_private", botId: "a" }, [{ expectedRevision: null,
-      markdown: `---\nid: database\ntitle: Database\ntype: note\nsources:\n  - botId: a\n    threadId: ${source.threadId}\n    runId: ${source.runId}\ntags: []\nrelated: []\ncreated: 2026-11-17T00:00:00.000Z\nupdated: 2026-11-17T00:00:00.000Z\n---\ndatabase reference confirmed`,
-    }]);
-    if (kind === "document") {
-      const queue = new DocumentIngestor(store);
-      const ns = { principal: "owner", projectId: "project", visibility: "bot_private" as const, botId: "a" };
-      queue.enqueue(ns, { title: "Database policy", mime: "text/plain", content: "database reference confirmed", idempotencyKey: "doc" });
-      await new WikiCompiler(queue, { async json(stage) {
-        if (stage === "analysis") return { claims: [{ text: "database reference confirmed", quote: "database reference confirmed", certainty: "fact", conflict: false }] };
-        if (stage === "generation") return { pages: [{ id: "database", title: "Database", type: "concept", tags: [], related: [], claims: [0] }] };
-        return { claims: [0], conflict: false };
-      } }).runNext(ns);
-    }
+    await run("source-run");
+    const queue = new DocumentIngestor(store);
+    const ns = { principal: "owner", projectId: "project", visibility: "bot_private" as const, botId: "a" };
+    queue.enqueue(ns, { title: "Database policy", mime: "text/plain", content: "database reference confirmed", idempotencyKey: "doc" });
+    await new WikiCompiler(queue, { async json(stage) {
+      if (stage === "ingest-parser") return {
+        wikis: [{ ref: "db", name: "Database", type: "concept", identity: "Database", aliases: [], quote: "database reference confirmed", attributes: [{ kind: "background", text: "database reference confirmed", quote: "database reference confirmed" }], states: [] }],
+        narratives: [],
+      };
+      return { edges: [] };
+    } }).runNext(ns);
     const ordinary = await run("retrieval-run");
     const response = await app.delegation!.handle(new Request("http://localhost/internal/delegations", {
       method: "POST", headers: { Authorization: "Bearer upstream" }, body: JSON.stringify({ sourceBotId: "b", targetBotId: "a",
@@ -75,14 +81,9 @@ test.each(["session", "document"])("%s wiki hits reach signed ordinary/delegated
       expect(signed.signature).toBe(createHmac("sha256", bot.memory.key).update(signed.payload).digest("hex"));
       const decoded = JSON.parse(Buffer.from(signed.payload, "base64url").toString());
       expect(decoded).toMatchObject({ botId: "a", threadId: actual.threadId, runId: actual.runId });
-      if (kind === "session") {
-        expect(decoded.context.version).toBe(1);
-        expect(decoded.context.records).toEqual([expect.objectContaining({ content: "database reference confirmed", sourceBotId: "a", sourceThreadId: source.threadId })]);
-      } else {
-        expect(decoded.context.version).toBe(2);
-        expect(decoded.context.records).toEqual(expect.arrayContaining([expect.objectContaining({ content: expect.stringContaining("database reference confirmed"),
-          sources: [expect.objectContaining({ kind: "document", title: "Database policy" })] })]));
-      }
+      expect(decoded.context.version).toBe(2);
+      expect(decoded.context.records).toEqual(expect.arrayContaining([expect.objectContaining({ content: expect.stringContaining("database reference confirmed"),
+        sources: [expect.objectContaining({ kind: "document", title: "Database policy" })] })]));
       expect(actual.messages.every((m: any) => !JSON.stringify(m).includes("reference confirmed"))).toBe(true);
     }
   } finally {

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { EdgeSchema } from "../../graph/v2-types";
+import { EdgeSchema } from "../../graph/graph-types";
 
 /** V5 Abstractor produces only cross-subject action/association edges; never self-edges or scalar state edges. */
 export const V5RelationOutputSchema = z.object({

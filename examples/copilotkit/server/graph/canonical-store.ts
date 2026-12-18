@@ -1,4 +1,4 @@
-import type { GraphConnection } from "./v2-store";
+import type { GraphConnection } from "./graph-store";
 
 export function activeFlag(isSqlite: boolean): string {
   return isSqlite ? "1" : "true";

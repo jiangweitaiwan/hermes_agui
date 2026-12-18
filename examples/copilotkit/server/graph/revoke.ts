@@ -1,4 +1,4 @@
-import type { GraphConnection } from "./v2-store";
+import type { GraphConnection } from "./graph-store";
 /** Evidence remains immutable. Reads join live source versions; indexes and invalid merges are invalidated synchronously. */
 export async function revokeGraph(db: GraphConnection, ns: string, source: string) {
   const attrPages = await db.rows(`SELECT DISTINCT s.wiki_page_id, s.subject_id FROM graph_subject_attribute_evidence a
@@ -8,8 +8,6 @@ export async function revokeGraph(db: GraphConnection, ns: string, source: strin
   const aliasPages = await db.rows(`SELECT DISTINCT s.wiki_page_id, s.subject_id FROM graph_subject_aliases a
     JOIN graph_subjects s ON s.ns=a.ns AND s.subject_id=a.subject_id WHERE a.ns=$1 AND a.source_id=$2`, [ns, source]);
 
-  await db.rows(`DELETE FROM graph_edge_embeddings WHERE ns=$1 AND edge_id IN
-    (SELECT edge_id FROM graph_edge_evidence WHERE ns=$2 AND source_id=$3)`, [ns, ns, source]);
   await db.rows(`DELETE FROM graph_event_embeddings WHERE ns=$1 AND event_id IN
     (SELECT event_id FROM graph_event_edge_evidence WHERE ns=$2 AND source_id=$3
      UNION SELECT event_id FROM graph_event_memberships WHERE ns=$4 AND source_id=$5)`, [ns, ns, source, ns, source]);

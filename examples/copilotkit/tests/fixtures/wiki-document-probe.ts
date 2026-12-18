@@ -7,20 +7,31 @@ import { WikiStore } from "../../server/graph/wiki-store";
 import { DocumentIngestor } from "../../server/graph/ingest-queue";
 import { WikiCompiler } from "../../server/graph/compiler";
 import { WikiGraphProvider } from "../../server/graph/provider";
+import { EventExpander } from "../../server/graph/event-expander";
+import { QueryParser } from "../../server/graph/query-parser";
+import { MemoryPlanner } from "../../server/memory/planner";
+import { V4Storyteller } from "../../server/memory/storyteller";
 const root = mkdtempSync(join(realpathSync(tmpdir()), "wiki-native-"));
 const store = new WikiStore(root);
 const queue = new DocumentIngestor(store);
 const ns = { principal: "local-owner", projectId: "alpha", botId: "hermes", visibility: "bot_private" as const };
 queue.enqueue(ns, { title: "Database policy", mime: "text/plain", content: "Project Alpha 使用 PostgreSQL", idempotencyKey: "acceptance" });
 await new WikiCompiler(queue, { async json(stage) {
-  if (stage === "analysis") return { claims: [{ text: "Project Alpha 使用 PostgreSQL", quote: "Project Alpha 使用 PostgreSQL", certainty: "fact", conflict: false }] };
-  if (stage === "generation") return { pages: [{ id: "database", title: "Database", type: "concept", tags: [], related: [], claims: [0] }] };
-  return { claims: [0], conflict: false };
+  if (stage === "ingest-parser") return {
+    wikis: [{ ref: "alpha", name: "Project Alpha", type: "system", identity: "Project Alpha", aliases: ["Database"], quote: "Project Alpha 使用 PostgreSQL", attributes: [{ kind: "background", text: "Project Alpha 使用 PostgreSQL", quote: "Project Alpha 使用 PostgreSQL" }], states: [] }],
+    narratives: [],
+  };
+  return { edges: [] };
 } }).runNext(ns);
+const provider = new WikiGraphProvider(store);
+const queryParser = new QueryParser({ json: async () => ({ subjects: [{ ref: "a", name: "Project Alpha" }], narratives: [], temporal: { kind: "unspecified" } }) });
+provider.v4 = new EventExpander(provider.facts, provider.retriever, queryParser);
+provider.planner = new MemoryPlanner({ json: async () => ({ retrieve: true, query: "Project Alpha" }) });
+provider.v4Storyteller = new V4Storyteller();
 const application = createApplication({ hermes: {
   agentUrl: process.argv[2], token: "runtime-test-token",
   memory: { key: "runtime-only-key", principal: "local-owner", projectId: "alpha" },
-} }, { graph: { provider: new WikiGraphProvider(store), authorize: () => true } });
+} }, { graph: { provider, authorize: () => true } });
 try {
   const response = await application.runtime(new Request("http://localhost/api/copilotkit/agent/hermes/run", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({

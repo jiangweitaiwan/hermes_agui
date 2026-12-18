@@ -1,19 +1,18 @@
 import type { GraphScope } from "../graph-memory";
 import type { Namespace } from "./types";
-import type { MemoryEvent, Subject } from "./v2-types";
+import type { MemoryEvent, Subject } from "./graph-types";
 import type { MemoryQueryPlan, QueryTime } from "./query-types";
 import type { ReferenceTime } from "./temporal-resolver";
 import { resolveQueryTime, queryTemporalView } from "./query-temporal-resolver";
 import { resolveWikiStateView } from "./state-temporal-view";
 import type { TemporalIntent } from "./temporal-view";
-import type { V2RetrievalStore, ReadEdge, ReadEvent } from "./v2-retrieval-store";
+import type { V2RetrievalStore, ReadEdge, ReadEvent } from "./graph-retrieval-store";
 import type { WikiRetriever } from "./retriever";
 import type { QueryParser } from "./query-parser";
 import { KeywordMatcher } from "./keyword-matcher";
-import { EventVectorIndex, cosine, eventEmbeddingText, eventNarrative } from "./event-embedding";
-import { queryEmbeddingTextV3 } from "./edge-embedding";
+import { EventVectorIndex, cosine, eventEmbeddingText, eventNarrative, queryEmbeddingTextV3 } from "./event-embedding";
 import { V4RetrievalSettings, type V4RetrievalConfig } from "./query-config";
-import type { ActivatedEvent, V4MemoryNet, V4NetEdge, V4NetResult, V4WikiAttribute, V4WikiState } from "./v4-net";
+import type { ActivatedEvent, V4MemoryNet, V4NetEdge, V4NetResult, V4WikiAttribute, V4WikiState } from "./memory-net";
 import { terms } from "./markdown";
 import { digest, namespaceKey } from "./wiki-store";
 
@@ -186,9 +185,6 @@ export class EventExpander {
     } else if (plan.narratives.length > 0 && !this.eventVectors) {
       addTruncation(net, "event_vectors_unavailable");
     }
-
-    // State-slot validity check for current/as_of queries (§8): never adds new recall seeds.
-    await this.checkStateSlots(net, signal);
 
     // Wiki Page lookup for all valid subjects in Net (including matched seeds with no events).
     await this.attachWikiSections(net, signal);
@@ -453,27 +449,6 @@ export class EventExpander {
     net.events.push(activated);
   }
 
-  /** For current/as_of queries, check full state slot so superseded states are never presented as latest (§8). */
-  private async checkStateSlots(net: V4MemoryNet, signal: AbortSignal) {
-    if (net.temporal.kind !== "current" && net.temporal.kind !== "as_of" && net.temporal.kind !== "unspecified") return;
-    const checked = new Map<string, Map<string, V4NetEdge["view"]>>();
-    for (const edge of net.edges) {
-      if (edge.factKind !== "state" || !edge.stateSlotKey) continue;
-      signal.throwIfAborted();
-      const slotCacheKey = `${namespaceKey(edge.namespace)}:${edge.stateSlotKey}`;
-      let slotViews = checked.get(slotCacheKey);
-      if (!slotViews) {
-        const allSlotEdges = await this.store.stateSlotEdges(edge.namespace, edge.stateSlotKey);
-        const evaluated = queryTemporalView(allSlotEdges.map(r => r.edge), net.temporal);
-        slotViews = new Map(evaluated.map(r => [r.edge.edgeId, r.view]));
-        checked.set(slotCacheKey, slotViews);
-      }
-      const verifiedView = slotViews.get(edge.edgeId);
-      // If a newer state exists in the slot (not recalled by spreading), downgrade this edge from latest to history.
-      edge.view = verifiedView ?? "history";
-    }
-  }
-
   private async attachWikiSections(net: V4MemoryNet, signal: AbortSignal) {
     const seedKeys = new Set(net.seeds.map(s => subjectKey(s.namespace, s.subjectId)));
     // Order pages: seed pages first, then remaining subjects, deduped by namespace + wikiPageId.
@@ -572,11 +547,10 @@ export class EventExpander {
     }
   }
 
-  /** Direct structured Wiki Attribute & State lookup for V5 namespaces (independent of event activation). */
+  /** Direct structured Wiki Attribute, Identity & State lookup (independent of event activation). */
   private async attachV5WikiKnowledge(net: V4MemoryNet, signal: AbortSignal) {
     const seedKeys = new Set(net.seeds.map(s => subjectKey(s.namespace, s.subjectId)));
     const provSet = new Set(net.provenance.map(p => p.ref));
-    const versionCache = new Map<string, "v1" | "v2" | "v5" | undefined>();
     const wikiAttributes: V4WikiAttribute[] = [];
     const wikiStates: V4WikiState[] = [];
     const intent = toTemporalIntent(net.temporal);
@@ -584,13 +558,6 @@ export class EventExpander {
     for (const s of net.subjects) {
       signal.throwIfAborted();
       const nsKey = namespaceKey(s.namespace);
-      let version = versionCache.get(nsKey);
-      if (!versionCache.has(nsKey)) {
-        version = await this.store.compilerVersion(s.namespace);
-        versionCache.set(nsKey, version);
-      }
-      if (version !== "v5") continue;
-
       const isSeed = seedKeys.has(subjectKey(s.namespace, s.subjectId));
       const attrs = await this.store.subjectAttributes(s.namespace, s.subjectId, 64);
       const seenAttr = new Set<string>();
@@ -616,6 +583,36 @@ export class EventExpander {
       }
 
       const rawStates = await this.store.subjectStates(s.namespace, s.subjectId, 64);
+      // Identity-only Wiki subjects (no structured attributes or states) must still surface authorized identity knowledge.
+      if (!seenAttr.size && !rawStates.length && s.identity) {
+        const active = await this.wiki.storage.activePage(nsKey, s.wikiPageId);
+        if (active && await this.store.wiki.validateRead(s.namespace, active.revision, true)) {
+          const identityRefs: string[] = [];
+          for (const source of active.page.sources) {
+            if (!this.store.retained(s.namespace, source.botId) || !this.store.retained(s.namespace, s.namespace.botId) ||
+              (s.namespace.visibility === "bot_private" && source.botId !== s.namespace.botId)) continue;
+            const ref = digest(JSON.stringify([nsKey, active.revision, source]));
+            identityRefs.push(ref);
+            if (!provSet.has(ref)) {
+              provSet.add(ref);
+              net.provenance.push({ ref, namespace: s.namespace, source });
+            }
+          }
+          if (active.page.sources.length && identityRefs.length === active.page.sources.length) {
+            wikiAttributes.push({
+              ref: opaqueAttrRef(s.namespace, `identity:${s.subjectId}`),
+              attributeId: `identity:${s.subjectId}`,
+              subjectId: s.subjectId,
+              subjectName: s.canonicalName,
+              kind: "identity",
+              text: s.identity,
+              namespace: s.namespace,
+              evidenceRefs: identityRefs,
+              isSeed,
+            });
+          }
+        }
+      }
       if (rawStates.length) {
         const sourceByStateId = new Map(rawStates.map(r => [r.state.stateId, r.source]));
         const resolved = resolveWikiStateView(
@@ -702,12 +699,23 @@ export class EventExpander {
     }
     net.wikiSections = liveSections;
 
-    // Revalidate V5 structured attributes & states against current live store
+    // Revalidate structured attributes (including identity-only Wiki subjects) & states against current live store
     if (net.wikiAttributes?.length) {
       const liveAttrs: V4WikiAttribute[] = [];
       const attrCache = new Map<string, Set<string>>();
       for (const a of net.wikiAttributes) {
         signal.throwIfAborted();
+        if (a.kind === "identity") {
+          const freshSubj = await this.store.subject(a.namespace, a.subjectId);
+          if (!freshSubj || !freshSubj.identity) continue;
+          const active = await this.wiki.storage.activePage(namespaceKey(a.namespace), freshSubj.wikiPageId);
+          if (!active || !await this.store.wiki.validateRead(a.namespace, active.revision, true)) continue;
+          const sources = net.provenance.filter(p => a.evidenceRefs.includes(p.ref));
+          if (sources.length && sources.every(p => this.store.retained(a.namespace, p.source.botId)) && this.store.retained(a.namespace, a.namespace.botId)) {
+            liveAttrs.push(a);
+          }
+          continue;
+        }
         const k = subjectKey(a.namespace, a.subjectId);
         let liveIds = attrCache.get(k);
         if (!liveIds) {

@@ -42,11 +42,12 @@ def test_native_completion_learns_for_a_new_thread(native_config, tmp_path):
         record_ids = json.loads(result.stdout.strip().splitlines()[-1])["recordIds"]
         requests = provider.main_requests()
         assert len(requests) == 2
-        assert "assistant-unverified" not in str(requests[0]["messages"])
+        assert "[Graph Memory — Subject Attributes]" not in str(requests[0]["messages"])
         assert finding in str(requests[1]["messages"])
-        assert "assistant-unverified" in str(requests[1]["messages"])
+        assert "[Graph Memory — Subject Attributes]" in str(requests[1]["messages"])
+        assert '"threadId":"learning"' in str(requests[1]["messages"])
         assert requests[0]["messages"][0] == requests[1]["messages"][0]
         with sqlite3.connect(cfg.home / "state.db") as db:
             history = str(db.execute("SELECT * FROM messages").fetchall())
         assert all(record_id not in history for record_id in record_ids)
-        assert "assistant-unverified" not in history
+        assert "[Graph Memory — Subject Attributes]" not in history

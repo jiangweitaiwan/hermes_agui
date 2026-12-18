@@ -45,7 +45,7 @@ test("approved provider selection uses the existing compatible adapter without a
   try{
     const client=new RegistryLLM(llm,"graph_query",{transport:async(url)=>{calls.push(String(url));return Response.json({choices:[{message:{content:JSON.stringify({subjects:[],narratives:[],temporal:{kind:"unknown"}})},finish_reason:"stop"}]});}},true);
     await withRelease({release_id:"provider-switch",snapshot,release_fingerprint:hash(snapshot),model_fingerprint:snapshot.modelFingerprint,task_fingerprint:snapshot.taskFingerprint},
-      ()=>client.json("v3-query",{},AbortSignal.timeout(2000)));
+      ()=>client.json("retrieve-parser",{},AbortSignal.timeout(2000)));
     expect(calls).toEqual(["https://approved.example/v1/chat/completions"]);
   }finally{if(previous===undefined)delete process.env.LLM_CONTROL_FIXTURE_KEY;else process.env.LLM_CONTROL_FIXTURE_KEY=previous;}
 });
@@ -63,9 +63,11 @@ test("probe concurrency reserves capacity before an asynchronous draft read",asy
   expect((await Promise.all([first,second])).map(response=>response.status)).toEqual([503,503]);
 });
 
-test("shared golden snapshot is verifiable and private connection destinations fail closed",async()=>{
-  const {policy}=controlFixture();
-  expect(verifySnapshot(golden.snapshot,golden.releaseFingerprint,policy).modelFingerprint).toBe(golden.snapshot.modelFingerprint);
+test("legacy golden snapshot is rejected under strict contract and private connection destinations fail closed",async()=>{
+  const {llm,policy}=controlFixture();
+  expect(()=>verifySnapshot(golden.snapshot,golden.releaseFingerprint,policy)).toThrow(/incompatible/);
+  const current=candidate(llm,policy);
+  expect(verifySnapshot(current,hash(current),policy).modelFingerprint).toBe(current.modelFingerprint);
   for(const ip of ["127.0.0.1","10.0.0.1","169.254.169.254","172.16.0.1","192.168.1.1","100.64.0.1","224.0.0.1","::1"])
     expect(publicIPv4(ip)).toBe(false);
   expect(publicIPv4("8.8.8.8")).toBe(true);
@@ -110,16 +112,16 @@ test("same execution retains its release through publication while concurrent ne
     routes.push(String(url));
     return Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: JSON.stringify({ subjects: [], narratives: [], temporal: { kind: "unknown" } }) }] } }] });
   } }, true);
-  await expect(client.json("v3-query", {}, AbortSignal.timeout(2000))).rejects.toThrow(/pin/);
+  await expect(client.json("retrieve-parser", {}, AbortSignal.timeout(2000))).rejects.toThrow(/pin/);
   let resume!: () => void;
   const paused = new Promise<void>(resolve => { resume = resolve; });
   const first = withRelease(release(snapshot, "A"), async () => {
-    await client.json("v3-query", {}, AbortSignal.timeout(2000));
+    await client.json("retrieve-parser", {}, AbortSignal.timeout(2000));
     await paused;
     expect(executionRelease()?.release_id).toBe("A");
-    await client.json("v3-query", {}, AbortSignal.timeout(2000));
+    await client.json("retrieve-parser", {}, AbortSignal.timeout(2000));
   });
-  await withRelease(release(next, "B"), () => client.json("v3-query", {}, AbortSignal.timeout(2000)));
+  await withRelease(release(next, "B"), () => client.json("retrieve-parser", {}, AbortSignal.timeout(2000)));
   resume(); await first;
   expect(routes.filter(url => url.includes("gemini-2.5-pro"))).toHaveLength(1);
   expect(routes.filter(url => url.includes("gemini-2.5-flash"))).toHaveLength(2);

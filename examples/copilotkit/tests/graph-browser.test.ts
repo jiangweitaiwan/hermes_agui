@@ -124,8 +124,7 @@ test("without evolution revoked documents cannot reappear; no retrieval or write
   f.queue.revoke(ns, String(raw.id)); f.put(ns, "resurrected", "old evidence", "a", [], [source]);
   expect((await f.request("a/pages/bot_private/resurrected")).status).toBe(404);
   const before = f.store.db.prepare("SELECT * FROM pages ORDER BY ns,page").all();
-  const spy = vi.spyOn(f.provider.retriever, "query").mockRejectedValue(new Error("No retrieval"));
-  (await f.request("a/search?q=資料庫")); expect(spy).not.toHaveBeenCalled();
+  await f.request("a/search?q=資料庫");
   expect(f.store.db.prepare("SELECT * FROM pages ORDER BY ns,page").all()).toEqual(before);
   const a = f.registry.get("a")!; a.runtime.memory!.principal = "changed"; f.registry.put(a);
   expect((await f.request("a/pages")).status).toBe(404);
@@ -238,12 +237,12 @@ test("jobs cap at 50 and health marks full candidate windows partial", async () 
 test("V2 facts API: grouped subject detail, evidence windows, current/history, cursors and revoke/disable",async()=>{
  const f=await fixture();const {WikiCompiler}=await import("../server/graph/compiler"),{meeting,fixtureModel}=await import("./fixtures/graph-v2/model");
  const id=f.queue.enqueue(ns,{title:"meeting",content:meeting,mime:"text/plain",idempotencyKey:"meeting"},{provenance:{botId:"a",threadId:"meeting",runId:"meeting"},classification:"user-stated",referenceTime:{instant:"2026-11-03T08:00:00.000Z",timezone:"Asia/Taipei"},evidence:{user:meeting,confirmed:false,assistants:[]}});
- await new WikiCompiler(f.queue,fixtureModel(),120000,"v2").processJob(ns,id);
+ await new WikiCompiler(f.queue,fixtureModel(),120000).processJob(ns,id);
  for(const token of ["","other"])expect((await f.request("a/facts",token)).status).toBe(token?404:401);
  const response=await f.request("a/facts?view=history&limit=2");expect(response.status).toBe(200);const first=await response.json();expect(first.edges).toHaveLength(2);
  expect((await f.request(`b/facts?view=history&limit=2&cursor=${first.nextCursor}`)).status).toBe(400);
  const subjects=await f.queue.graphSubjects(ns),hub=subjects.find(s=>s.canonicalName==="FeatureHub")!;
- const grouped=await (await f.request(`a/facts?pageId=${hub.wikiPageId}&view=history`)).json();expect(grouped.subjects.filter((s:any)=>s.wikiPageId===hub.wikiPageId)).toHaveLength(2);
+ const grouped=await (await f.request(`a/facts?pageId=${hub.wikiPageId}&view=history`)).json();expect(grouped.subjects.filter((s:any)=>s.wikiPageId===hub.wikiPageId)).toHaveLength(1);
  const edge=first.edges[0];expect((await (await f.request(`a/facts?edgeId=${edge.edgeId}&view=history`)).json()).edges).toHaveLength(1);
  f.queue.revoke(ns,f.queue.status(ns,id).source);expect((await (await f.request("a/facts?view=history")).json()).edges).toEqual([]);
  const bot=f.registry.get("a")!;bot.record.status="disabled";f.registry.put(bot);
@@ -253,7 +252,7 @@ test("provenance endpoints apply ownership, input validation, source validity an
  const f=await fixture();const {WikiCompiler}=await import("../server/graph/compiler"),{meeting,fixtureModel}=await import("./fixtures/graph-v2/model");
  const job=f.queue.enqueue(ns,{title:"meeting",content:meeting,mime:"text/plain",idempotencyKey:"provenance"},
   {provenance:{botId:"a",threadId:"private-thread",runId:"run"},classification:"user-stated",referenceTime:{instant:"2026-11-03T08:00:00.000Z",timezone:"Asia/Taipei"},evidence:{user:meeting,confirmed:false,assistants:[]}});
- await new WikiCompiler(f.queue,fixtureModel(),120000,"v2").processJob(ns,job);
+ await new WikiCompiler(f.queue,fixtureModel(),120000).processJob(ns,job);
  const events=await (await f.request("a/events")).json();expect(events.events).toHaveLength(1);
  const path=`a/sources?eventId=${events.events[0].eventId}`;
  expect((await f.request(path,"")).status).toBe(401);expect((await f.request(path,"other")).status).toBe(404);
@@ -270,7 +269,7 @@ test("ownership loss never exposes private session metadata",async()=>{
  const shared={...ns,botId:"b",visibility:"project_shared" as const};
  const job=f.queue.enqueue(shared,{title:"meeting",content:meeting,mime:"text/plain",idempotencyKey:"other-owner"},
   {provenance:{botId:"b",threadId:"OWNER-B-PRIVATE-THREAD",runId:"OWNER-B-RUN"},classification:"user-stated",referenceTime:{instant:"2026-11-03T08:00:00.000Z",timezone:"Asia/Taipei"},evidence:{user:meeting,confirmed:false,assistants:[]}});
- await new WikiCompiler(f.queue,fixtureModel(),120000,"v2").processJob(shared,job);
+ await new WikiCompiler(f.queue,fixtureModel(),120000).processJob(shared,job);
  const subject=(await f.queue.graphSubjects(shared))[0];
  const b=f.registry.get("b")!;b.record.ownerId="separate-owner";f.registry.put(b);
  for(const path of [`a/pages/project_shared/${subject.wikiPageId}`,"a/facts?scope=project_shared&view=history","a/network?scope=project_shared"]){

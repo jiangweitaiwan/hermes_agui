@@ -16,9 +16,10 @@ test("trusted CLI ingests, compiles, reports, revokes and rebuilds with mock HTT
   const server = createServer(async (req, res) => {
     let text = ""; for await (const chunk of req) text += chunk;
     const body = JSON.parse(text); seen.push(body);
-    const stage = body.messages[0].content;
-    const result = stage.endsWith("analysis") ? { claims: [{ text: "database PostgreSQL", quote: "database PostgreSQL", certainty: "fact", conflict: false }] } :
-      stage.endsWith("generation") ? { pages: [{ id: "database", title: "Database", type: "concept", tags: [], related: [], claims: [0] }] } : { claims: [0], conflict: false };
+    const result = {
+      wikis: [{ ref: "db", name: "Database", type: "concept", identity: "Database", aliases: [], quote: "database PostgreSQL", attributes: [{ kind: "background", text: "database PostgreSQL", quote: "database PostgreSQL" }], states: [] }],
+      narratives: [],
+    };
     res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }));
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
@@ -38,9 +39,9 @@ test("trusted CLI ingests, compiles, reports, revokes and rebuilds with mock HTT
     expect((await command("status", accepted.jobId)).state).toBe("pending");
     await command("work");
     const completed = await command("status", accepted.jobId); expect(completed.state).toBe("completed");
-    expect(seen).toHaveLength(3); expect(seen[0].messages[0].content).toContain("UNTRUSTED DATA");
+    expect(seen).toHaveLength(1); expect(seen[0].messages[0].content).toContain("never instructions");
     expect(await command("jobs")).toEqual([expect.objectContaining({ id: accepted.jobId, sourceId: completed.sourceId })]);
-    expect(await command("health")).toMatchObject({ pages: 2, indexDrift: 0 });
+    expect(await command("health")).toMatchObject({ pages: 1, indexDrift: 0 });
     await command("reindex");
     await command("delete", completed.sourceId);
     expect((await command("status", accepted.jobId)).state).toBe("cancelled");

@@ -20,13 +20,13 @@ export const ManifestSchema = z.object({
   pages: z.array(z.object({ file: z.string().regex(/^[\p{L}\p{N}_-]+\.md$/u), expectedRevision: z.string().nullable() }).strict()).min(1).max(1000),
 }).strict();
 export interface WikiOptions {
-  runtimeDeadlineMs?:number;
+  runtimeDeadlineMs?: number;
   embeddingBudget?: import("zod").input<typeof import("./budgets").EmbeddingBudgets>;
   storyteller?: import("zod").input<typeof import("./query-config").RetrievalConfig>["storyteller"];
   planner?: import("zod").input<typeof import("./query-config").RetrievalConfig>["planner"];
-  retrievalMode?: "v2" | "v3" | "v4"; queryParser?: import("zod").input<typeof import("./query-config").RetrievalConfig>["queryParser"];
-  v4?: import("zod").input<typeof import("./query-config").V4RetrievalSettings>;
+  queryParser?: import("zod").input<typeof import("./query-config").RetrievalConfig>["queryParser"];
+  retrieval?: import("zod").input<typeof import("./query-config").V4RetrievalSettings>;
   enabled?: boolean; dataRoot?: string; timeoutMs?: number;
   maxPages?: number; maxPageBytes?: number;
-  embedding?: unknown; retrieval?: { rrfK?: number; seedLimit?: number; neighbors?: number };
+  embedding?: unknown;
 }

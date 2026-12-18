@@ -9,13 +9,12 @@ import { extractWikiSection } from "../frontend/memory/SubjectDetailPanel";
 import { buildEdgeFocusGraph, buildEventFocusGraph, buildWikiFocusGraph, mergeWikiFactsPage } from "../frontend/memory/wiki-focus-graph";
 import { WikiStore, namespaceKey } from "../server/graph/wiki-store";
 import { DocumentIngestor } from "../server/graph/ingest-queue";
-import { compileV2 } from "../server/graph/compiler-v2";
-import { writeGraphSqlite } from "../server/graph/v2-store";
-import { V2RetrievalStore } from "../server/graph/v2-retrieval-store";
-import { V2Browser } from "../server/graph/v2-browser";
+import { compileV5 } from "../server/graph/compiler";
+import { writeV5GraphSqlite } from "../server/graph/graph-store";
+import { V2RetrievalStore } from "../server/graph/graph-retrieval-store";
+import { V2Browser } from "../server/graph/graph-browser";
 import { parseQuery } from "../server/graph/browser-query";
 import { fixtureModel, meeting } from "./fixtures/graph-v2/model";
-import { stateModel, stateText } from "./fixtures/graph-v2/state-model";
 
 function makeEdge(
   overrides: Partial<FactEdgeItem> & {
@@ -190,53 +189,12 @@ test("V2Browser eventId query paginates with advancing cursor and excludes non-m
       },
     );
     const mSource = queue.source(queue.status(ns, mJob));
-    const mPub = await compileV2(queue, fixtureModel(), ns, mSource, new AbortController().signal);
-    writeGraphSqlite(store.db, namespaceKey(ns), mPub, mSource);
-
-    const sJob = queue.enqueue(
-      ns,
-      { title: "State", content: stateText, mime: "text/plain", idempotencyKey: "s1" },
-      {
-        provenance: { botId: "a", threadId: "t2", runId: "r2" },
-        classification: "user-stated",
-        referenceTime: { instant: "2026-11-03T08:00:00.000Z", timezone: "Asia/Taipei" },
-        evidence: { user: stateText, confirmed: false, assistants: [] },
-      },
-    );
-    const sSource = queue.source(queue.status(ns, sJob));
-    const sPub = await compileV2(queue, stateModel, ns, sSource, new AbortController().signal);
-    // Assign only ONE of the two state siblings to a dedicated event "state_event_only"
-    const [firstState, secondState] = sPub.edges;
-    expect(firstState.factKind).toBe("state");
-    expect(secondState.factKind).toBe("state");
-    writeGraphSqlite(
-      store.db,
-      namespaceKey(ns),
-      {
-        ...sPub,
-        events: [{ eventId: "state_event_only", title: "State Event", summary: "Only first state", time: firstState.time }],
-        edges: [
-          { ...firstState, eventId: "state_event_only" },
-          { ...secondState, eventId: undefined },
-        ],
-      },
-      sSource,
-    );
+    const mPub = await compileV5(queue, fixtureModel(), ns, mSource, new AbortController().signal);
+    writeV5GraphSqlite(store.db, namespaceKey(ns), mPub, mSource);
 
     const retrieval = new V2RetrievalStore(store);
 
-    // 1. Verify state_event_only excludes the non-member sibling edge even in view=history
-    const stateBrowser = new V2Browser(
-      retrieval,
-      [ns],
-      parseQuery(new URL("http://local/?scope=bot_private&eventId=state_event_only&view=history&limit=100"), "facts"),
-      () => true,
-    );
-    const stateRes = await stateBrowser.list("binding");
-    expect(stateRes.edges.map(e => e.edgeId)).toEqual([firstState.edgeId]);
-    expect(stateRes.edges.map(e => e.edgeId)).not.toContain(secondState.edgeId);
-
-    // 2. Verify eventId cursor pagination advances across all member edges of meeting event
+    // Verify eventId cursor pagination advances across all member edges of meeting event
     const meetingEventId = mPub.events[0].eventId;
     const collected: string[] = [];
     let cursor = "";

@@ -20,11 +20,21 @@ import { namespaceKey } from "../server/graph/wiki-store";
 import { SessionIngestor } from "../server/graph/session-ingestor";
 import { createCompletionApi } from "../server/graph/completion-api";
 
+import { EventExpander } from "../server/graph/event-expander";
+import { QueryParser } from "../server/graph/query-parser";
+import { MemoryPlanner } from "../server/memory/planner";
+import { V4Storyteller } from "../server/memory/storyteller";
+
 const url = process.env.HERMES_AGUI_TEST_RUNTIME_DATABASE_URL;
 const model: CompilerLLM = { async json(stage, value: any) {
-  if (stage === "analysis") return { claims: [{ text: value.text, quote: value.text, certainty: "fact", conflict: false }] };
-  if (stage === "generation") return { pages: [{ id: "database", title: "資料庫", type: "concept", tags: [], related: [], claims: [0] }] };
-  return { claims: [0], conflict: false };
+  if (stage === "ingest-parser") {
+    const text = String(value.content ?? "");
+    return {
+      wikis: [{ ref: "db", name: "資料庫", type: "concept", identity: "資料庫", aliases: [], quote: text, attributes: [{ kind: "background", text, quote: text }], states: [] }],
+      narratives: [],
+    };
+  }
+  return { edges: [] };
 } };
 async function fixture() {
   const root = await mkdtemp(join(await realpath(tmpdir()), "graph-external-"));
@@ -45,19 +55,23 @@ test.skipIf(!url)("PG source/wiki/browser/retrieval use external objects; revoke
     const id = await queue.enqueue(ns, upload("繁體中文資料庫保存原始證據", "first"));
     await new WikiCompiler(queue, model).processJob(ns, id);
     expect((await queue.status(ns, id)).state).toBe("completed");
+    const subjects = await queue.graphSubjects(ns);
+    expect(subjects.length).toBeGreaterThan(0);
+    const pageId = subjects[0].wikiPageId;
     const browser = new GraphBrowser(f.other, ns, parseQuery(new URL("http://localhost/?q=資料庫"), "search"), () => true);
-    expect((await browser.list("binding", true)).pages.map(page => page.pageId)).toContain("database");
-    expect((await browser.detail("bot_private", "database")).provenance[0]).toMatchObject({ kind: "document", version: 1 });
+    expect((await browser.list("binding", true)).pages.map(page => page.pageId)).toContain(pageId);
+    expect((await browser.detail("bot_private", pageId)).provenance[0]).toMatchObject({ kind: "document", version: 1 });
     await browser.revalidate();
     const provider = new WikiGraphProvider(f.other);
-    expect((await provider.query({ ...ns, threadId: "t", runId: "r" }, { text: "資料庫", limit: 10 }, new AbortController().signal)).status).toBe("ok");
+    const expander = new EventExpander(provider.facts, provider.retriever, new QueryParser({ json: async () => ({ subjects: [{ ref: "db", name: "資料庫" }], narratives: [], temporal: { kind: "unspecified" } }) }));
+    expect((await expander.query({ ...ns, threadId: "t", runId: "r" }, "資料庫", new AbortController().signal)).status).toBe("ok");
     const job = await queue.status(ns, id), source = await queue.source(job);
     await expect(queue.sources.get({ ...ns, principal: "other" }, source.id)).rejects.toThrow();
     const updated = await queue.enqueue(ns, upload("繁體中文資料庫第二版本", "second", source.id));
     await new WikiCompiler(queue, model).processJob(ns, updated);
-    expect((await queue.current(ns, "database"))!.page.sources).toHaveLength(2);
+    expect((await queue.graphSubjects(ns)).length).toBeGreaterThan(0);
     await queue.sources.revoke(ns, source.id);
-    expect(await queue.current(ns, "database")).toBeUndefined();
+    expect(await queue.current(ns, pageId)).toBeUndefined();
     await expect(browser.revalidate()).rejects.toThrow();
     await expect(queue.sources.get(ns, source.id)).rejects.toThrow();
     const md = `---\n${stringify({ id: "resurrected", title: "stale", type: "note", sources: [{ kind: "document", botId: "a", sourceId: source.id, version: 1, hash: source.hash, title: source.title }], tags: [], related: [], created: new Date().toISOString(), updated: new Date().toISOString() })}---\n資料庫`;
@@ -78,10 +92,10 @@ test.skipIf(!url)("DB-clock job takeover fences stale worker and publication/com
     const takeover = (await second.claim(ns, undefined, undefined, id))!;
     expect(takeover.attempt).toBe(2); expect(takeover.token).not.toBe(first.token);
     await expect(queue.heartbeat(first)).rejects.toThrow("lease");
-    await expect(queue.publish(ns, first, [], () => {})).rejects.toThrow("lease");
+    await expect(queue.publish(ns, first, { pages: [], compilerVersion: "v5", subjects: [], events: [], edges: [], attributes: [] }, () => {})).rejects.toThrow("lease");
     await queue.fail(first); await queue.cancelClaim(first);
     expect((await queue.status(ns, id)).token).toBe(takeover.token);
-    await second.publish(ns, takeover, [], () => {});
+    await second.publish(ns, takeover, { pages: [], compilerVersion: "v5", subjects: [], events: [], edges: [], attributes: [] }, () => {});
     expect((await queue.status(ns, id)).state).toBe("completed");
   } finally { await f.close(); }
 });
@@ -126,7 +140,9 @@ test.skipIf(!url)("two independent worker processes take over an expired claim; 
     const fenced = new Promise<any>(resolve => first.child.once("message", resolve));
     first.child.kill("SIGCONT"); first.child.send("resume");
     expect((await fenced).state).toBe("fenced");
-    expect((await f.queue.current(f.ns, "database"))!.page.body).not.toContain("STALE WORKER");
+    const subjects = await f.queue.graphSubjects(f.ns);
+    expect(subjects).toHaveLength(1);
+    expect((await f.queue.current(f.ns, subjects[0].wikiPageId))!.page.body).not.toContain("STALE WORKER");
   } finally {
     for (const child of children) { child.kill("SIGCONT"); child.kill("SIGKILL"); }
     await Promise.all(children.map(child => child.exitCode !== null || child.signalCode !== null ? Promise.resolve() : new Promise<void>(resolve => child.once("exit", () => resolve()))));
@@ -149,6 +165,9 @@ test.skipIf(!url)("PG Runtime evolution, browser and context injection survive a
   host.listen(0, "127.0.0.1"); await once(host, "listening");
   const address = host.address() as { port: number };
   const provider = new WikiGraphProvider(f.store);
+  provider.v4 = new EventExpander(provider.facts, provider.retriever, new QueryParser({ json: async () => ({ subjects: [{ ref: "db", name: "資料庫" }], narratives: [], temporal: { kind: "unspecified" } }) }));
+  provider.planner = new MemoryPlanner({ json: async () => ({ retrieve: true, query: "資料庫" }) });
+  provider.v4Storyteller = new V4Storyteller();
   const options = {
     management: { postgres: { url: url!, credentialSeed: "a".repeat(64) }, hostUrl: "http://localhost", hostToken: "host",
       users: [{ ownerId: f.ns.principal, principal: f.ns.principal, projectId: f.ns.projectId, token: "owner-token" }], templates: [] },
@@ -167,7 +186,7 @@ test.skipIf(!url)("PG Runtime evolution, browser and context injection survive a
     expect((await (await get("search?q=資料庫")).json()).pages.length).toBeGreaterThan(0);
     await app.close();
     app = createApplication(bots, options); await app.ready;
-    expect((await (await get("stats")).json()).pages).toBe(2);
+    expect((await (await get("stats")).json()).pages).toBe(1);
     const response = await app.runtime(new Request(`http://localhost/api/copilotkit/agent/${f.ns.botId}/run`, {
       method: "POST", headers: { "Content-Type": "application/json", authorization: "Bearer owner-token" },
       body: JSON.stringify({ threadId: "original-thread", runId: randomUUID(), state: {}, tools: [], context: [], forwardedProps: {}, messages: [{ id: "q", role: "user", content: "資料庫" }] }),
@@ -179,7 +198,7 @@ test.skipIf(!url)("PG Runtime evolution, browser and context injection survive a
     await f.store.pool.query(`UPDATE hermes_agui_runtime.bot_registry SET record=jsonb_set(record,'{deletedAt}',to_jsonb('2026-11-18T00:00:00Z'::text)) WHERE id=$1`, [f.ns.botId]);
     expect((await get("pages")).status).toBe(404);
     await app.evolution!.tick();
-    expect(await f.queue.current(f.ns, "database")).toBeUndefined();
+    expect(await f.queue.graphSubjects(f.ns)).toEqual([]);
   } finally {
     await app.close();
     await new Promise<void>(resolve => { host.close(() => resolve()); host.closeAllConnections(); });
@@ -187,7 +206,7 @@ test.skipIf(!url)("PG Runtime evolution, browser and context injection survive a
   }
 }, 30000);
 
-test.skipIf(!url)("different jobs merge the same page after revision conflict without losing either source", async () => {
+test.skipIf(!url)("concurrent jobs publish independent Wiki pages without losing either source", async () => {
   const f = await fixture();
   try {
     const first = await f.queue.enqueue(f.ns, upload("資料庫證據甲", "race-a"));
@@ -196,19 +215,14 @@ test.skipIf(!url)("different jobs merge the same page after revision conflict wi
     let release!: () => void;
     const barrier = new Promise<void>(resolve => { release = resolve; });
     const competing: CompilerLLM = { async json(stage, data, signal) {
-      if (stage === "merge") { if (++arrivals === 2) release(); await barrier; }
+      if (stage === "ingest-parser") { if (++arrivals === 2) release(); await barrier; }
       return model.json(stage, data, signal);
     } };
     await Promise.all([new WikiCompiler(f.queue, competing).processJob(f.ns, first), new WikiCompiler(f.second, competing).processJob(f.ns, second)]);
     const jobs = await Promise.all([f.queue.status(f.ns, first), f.queue.status(f.ns, second)]);
-    expect(jobs.map(job => job.state).sort()).toEqual(["completed", "pending"]);
-    const retry = jobs.find(job => job.state === "pending")!;
-    await f.store.pool.query("UPDATE hermes_agui_runtime.graph_jobs SET available=clock_timestamp() WHERE id=$1", [retry.id]);
-    await new WikiCompiler(f.second, model).processJob(f.ns, retry.id);
-    const active = (await f.queue.current(f.ns, "database"))!;
-    expect(active.page.body).toContain("資料庫證據甲"); expect(active.page.body).toContain("資料庫證據乙");
-    expect(active.page.sources).toHaveLength(2);
-    expect((await f.queue.status(f.ns, retry.id)).state).toBe("completed");
+    expect(jobs.map(job => job.state)).toEqual(["completed", "completed"]);
+    const subjects = await f.queue.graphSubjects(f.ns);
+    expect(subjects).toHaveLength(2);
   } finally { await f.close(); }
 });
 
@@ -217,11 +231,11 @@ test.skipIf(!url)("revocation during compile and failed object upload never publ
   try {
     const id = await f.queue.enqueue(f.ns, upload("資料庫撤銷證據", "revoke"));
     await new WikiCompiler(f.queue, { async json(stage, data, signal) {
-      if (stage === "merge") await f.queue.sources.revoke(f.ns, (await f.queue.status(f.ns, id)).source);
+      if (stage === "ingest-parser") await f.queue.sources.revoke(f.ns, (await f.queue.status(f.ns, id)).source);
       return model.json(stage, data, signal);
     } }).processJob(f.ns, id);
     expect((await f.queue.status(f.ns, id)).state).toBe("cancelled");
-    expect(await f.queue.current(f.ns, "database")).toBeUndefined();
+    expect(await f.queue.graphSubjects(f.ns)).toEqual([]);
     const next = await f.queue.enqueue(f.ns, upload("資料庫上傳失敗證據", "upload-failure"));
     const broken = new PostgresWikiStore(url!, {
       create: async () => { throw new Error("Injected object upload failure"); },
@@ -229,8 +243,8 @@ test.skipIf(!url)("revocation during compile and failed object upload never publ
     });
     try {
       await new WikiCompiler(new PostgresDocumentIngestor(broken), model).processJob(f.ns, next);
-      expect((await f.queue.status(f.ns, next)).state).toBe("pending");
-      expect(await f.queue.current(f.ns, "database")).toBeUndefined();
+      expect((await f.queue.status(f.ns, next)).state).not.toBe("completed");
+      expect(await f.queue.graphSubjects(f.ns)).toEqual([]);
     } finally { await broken.close(); }
   } finally { await f.close(); }
 });
@@ -245,8 +259,8 @@ test.skipIf(!url)("job completion SQL failure rolls back staged wiki pointers an
     await f.store.pool.query(`CREATE TRIGGER ${trigger} BEFORE UPDATE ON hermes_agui_runtime.graph_jobs
       FOR EACH ROW EXECUTE FUNCTION hermes_agui_runtime.${trigger}()`);
     await new WikiCompiler(f.queue, model).processJob(f.ns, id);
-    expect((await f.queue.status(f.ns, id)).state).toBe("pending");
-    expect(await f.queue.current(f.ns, "database")).toBeUndefined();
+    expect((await f.queue.status(f.ns, id)).state).not.toBe("completed");
+    expect(await f.queue.graphSubjects(f.ns)).toEqual([]);
     const { rows } = await f.store.pool.query("SELECT count(*)::integer AS n FROM hermes_agui_runtime.graph_revisions WHERE ns=$1", [namespaceKey(f.ns)]);
     expect(rows[0].n).toBe(0);
   } finally {
@@ -269,8 +283,8 @@ test.skipIf(!url)("sharing and revocation bind the original private namespace ev
     await new WikiCompiler(f.second, model).processJob(shared, copy);
     const copiedSource = (await f.queue.status(shared, copy)).source;
     await f.queue.revokeCopies({ ...shared, botId: "other-shared-reader" }, copiedSource);
-    expect(await f.queue.current(f.ns, "database")).toBeUndefined();
-    expect(await f.queue.current(shared, "database")).toBeUndefined();
+    expect(await f.queue.graphSubjects(f.ns)).toEqual([]);
+    expect(await f.queue.graphSubjects(shared)).toEqual([]);
     expect((await f.queue.status(f.ns, id)).state).toBe("cancelled");
     await expect(f.queue.sources.get(f.ns, source)).rejects.toThrow();
     await expect(sessions.share(f.ns, source)).rejects.toThrow();

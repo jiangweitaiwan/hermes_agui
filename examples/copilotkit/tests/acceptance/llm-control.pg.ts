@@ -196,7 +196,7 @@ test("real API requires deployment-admin, rejects cross scope/CSRF/secrets and r
   await expect(store.ensureInitialRelease(llm)).rejects.toMatchObject({status:503});
   const id=await queue.enqueue(ns,{title:"Fail closed",mime:"text/plain",content:"No candidate may publish.",idempotencyKey:"incompatible-job"});
   let calls=0;
-  await new WikiCompiler(queue,{json:async()=>{calls++;throw new Error("must not infer");}},120000,"v2").processJob(ns,id);
+  await new WikiCompiler(queue,{json:async()=>{calls++;throw new Error("must not infer");}},120000).processJob(ns,id);
   expect(calls).toBe(0);expect((await queue.status(ns,id)).state).toBe("failed");
   expect((await store.pool.query("SELECT count(*)::int AS n FROM hermes_agui_runtime.graph_pages")).rows[0].n).toBe(0);
   await store.pool.query("UPDATE hermes_agui_runtime.llm_active_release SET release_id='release-001'");
@@ -212,13 +212,13 @@ test("publication between parser and relations cannot change a running job's rou
   const routes:string[]=[];const model=fixtureModel();let paused=false;
   const llmClient=new RegistryLLM(llm,"graph_parser",{token:async()=>"local-fixture",transport:async(input,init)=>{
     routes.push(String(input));const wire=JSON.parse(String(init?.body)),data=JSON.parse(wire.contents[0].parts[0].text);
-    const stage=data.narratives?"v2-relations":"v2-parser";
-    if(stage==="v2-parser" && !paused){paused=true;entered();await gate;}
+    const stage=data.narratives?"ingest-abstractor":"ingest-parser";
+    if(stage==="ingest-parser" && !paused){paused=true;entered();await gate;}
     const output=await model.json(stage,data,AbortSignal.timeout(2000));
     return Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:JSON.stringify(output)}]}}]});
   }},true);
   const id=await queue.enqueue(own,{title:"inflight",mime:"text/plain",content:meeting,idempotencyKey:"inflight"});
-  const compiler=new WikiCompiler(queue,llmClient,120000,"v2");
+  const compiler=new WikiCompiler(queue,llmClient,120000);
   const running=compiler.processJob(own,id);
   try{
     await waiting;
@@ -293,19 +293,19 @@ test("release history pagination retains every ID when creation timestamps tie",
 
 test("prompt publication is candidate-bound, immutable and pinned across replicas",async()=>{
   const prior=await store.active(),draft=await store.draft();
-  const edits={"v2-parser":"Parser candidate from real PG",agent_primary:"Native test guidance"};
+  const edits={"ingest-parser":"Parser candidate from real PG",agent_primary:"Native test guidance"};
   await store.update(draft.config,draft.revision,"prompt-admin",edits);
   const updated=await replica.draft(),snapshot=candidate(updated.config,policy,edits);
   await expect(store.publish(updated.generation,updated.revision,hash(snapshot),"prompt-admin","untested")).rejects.toMatchObject({status:422});
   const validation=await replica.validate("prompt-admin");
   const published=await store.publish(validation.generation,validation.revision,validation.candidateHash,"prompt-admin","prompt regression passed");
   const release=await replica.resolve(published.release_id);
-  expect((release.snapshot.tasks["v2-parser"] as {prompt:string}).prompt).toContain(edits["v2-parser"]);
+  expect((release.snapshot.tasks["ingest-parser"] as {prompt:string}).prompt).toContain(edits["ingest-parser"]);
   expect((await store.resolve(prior.release_id)).release_fingerprint).toBe(prior.release_fingerprint);
-  const rows=await store.pool.query("SELECT * FROM hermes_agui_runtime.llm_prompt_versions WHERE task_id='v2-parser'");
+  const rows=await store.pool.query("SELECT * FROM hermes_agui_runtime.llm_prompt_versions WHERE task_id='ingest-parser'");
   expect(rows.rowCount).toBeGreaterThan(0);
   await expect(store.pool.query("UPDATE hermes_agui_runtime.llm_prompt_versions SET editable_text='tampered'")).rejects.toThrow(/immutable/);
-  await store.update(updated.config,updated.revision,"prompt-admin",{"v2-parser":"another candidate"});
+  await store.update(updated.config,updated.revision,"prompt-admin",{"ingest-parser":"another candidate"});
   const changed=await store.draft();
   await expect(store.publish(published.generation,changed.revision,validation.candidateHash,"prompt-admin","stale tests")).rejects.toMatchObject({status:409});
   await store.rollback(prior.release_id,published.generation,"prompt-admin","preserve old pin");
@@ -314,7 +314,7 @@ test("prompt publication is candidate-bound, immutable and pinned across replica
 test("embedding plans persist without activation and reject unapproved encoders",async()=>{
   const {planMigration,migrationStatus}=await import("../../server/llm/embedding-migration");
   const draft=await store.draft(),before=await store.active(),model=llm.models.find(m=>m.alias==="graph_embedding")!;
-  const body={expectedRevision:draft.revision,target:{provider:model.provider,model:model.model,dimension:model.dimension!,version:model.version!},retrievalMode:"v3",reason:"Safe migration planning"};
+  const body={expectedRevision:draft.revision,target:{provider:model.provider,model:model.model,dimension:model.dimension!,version:model.version!},reason:"Safe migration planning"};
   const plan=await planMigration(store,body,"migration-admin");expect(plan.state).toBe("planned");expect(plan.gate).toContain("BLOCKED");
   expect((await migrationStatus(replica)).activationEnabled).toBe(false);
   expect((await store.active()).release_id).toBe(before.release_id);

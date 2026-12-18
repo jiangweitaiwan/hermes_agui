@@ -68,7 +68,7 @@ const application=createApplication({}, {managedRun:managedRunPreparation(store)
     templates:[{id:"native",name:"Native",harness:"hermes",model:"legacy-ignored",provider:"legacy",llmManaged:true,skills:[],toolsets:["todo"]}]}});
 await application.ready;
 auth=application.management!.auth;
-const handle=controlApi(store,auth,{token:async()=>"local-playground-fixture",transport:async()=>Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:JSON.stringify({subjects:[],narratives:[],stableAttributes:[]})}]}}]})});
+const handle=controlApi(store,auth,{token:async()=>"local-playground-fixture",transport:async()=>Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:JSON.stringify({wikis:[],narratives:[]})}]}}]})});
 const wiki=new PostgresWikiStore(url.href,new FilesystemGraphObjects(root));
 const queue=new PostgresDocumentIngestor(wiki);queue.useReleases(store);await queue.ready();
 async function syntheticJob(){
@@ -78,12 +78,12 @@ async function syntheticJob(){
   const client=new RegistryLLM(llm,"graph_parser",{token:async()=>"scripted-local-only",transport:async(input,init)=>{
     routes.push(String(input));
     const body=JSON.parse(String(init?.body));prompts.push(body.systemInstruction.parts[0].text);const data=JSON.parse(body.contents[0].parts[0].text);
-    const stage=data.candidates ? "v2-subject-disambiguation" : data.narratives?"v2-relations":"v2-parser";
-    const output=stage==="v2-subject-disambiguation"?{decisions:data.subjects.map((s:{ref:string})=>({ref:s.ref,action:"create"}))}:await model.json(stage,data,AbortSignal.timeout(2000));
+    const stage=data.narratives?"ingest-abstractor":"ingest-parser";
+    const output=await model.json(stage,data,AbortSignal.timeout(2000));
     return Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:JSON.stringify(output)}]}}]});
   }},true);
   const id=await queue.enqueue(ns,{title:"Synthetic acceptance",mime:"text/plain",content:meeting,idempotencyKey:randomUUID()});
-  await new WikiCompiler(queue,client,120000,"v2").processJob(ns,id);
+  await new WikiCompiler(queue,client,120000).processJob(ns,id);
   return {job:await queue.status(ns,id),release:(await queue.releaseForJob(await queue.status(ns,id)))!.release_id,routes,prompts};
 }
 const listener=getRequestListener(async request=>{

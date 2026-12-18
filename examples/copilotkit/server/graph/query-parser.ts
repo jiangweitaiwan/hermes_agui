@@ -15,14 +15,14 @@ export class QueryParser {
     let onAbort: (() => void) | undefined;
     try {
       bounded.throwIfAborted();
-      const output = await Promise.race([this.llm.json("v3-query", {
+      const output = await Promise.race([this.llm.json("retrieve-parser", {
         schema: "{subjects:[{ref,name,type?,aliases?}],narratives:[{ref,text,subjectRefs,intent,time:{kind,originalText?,anchorRef?}}],temporal:{kind,originalText?,anchorRef?}}",
-        rule: promptFor("v3-query").rule, message,
+        rule: promptFor("retrieve-parser").rule, message,
       }, bounded), new Promise<never>((_, reject) => {
         onAbort = () => reject(new Error("Query aborted")); bounded.addEventListener("abort", onAbort, {once:true});
       })]);
       bounded.throwIfAborted();
-      const plan=validateRetrieval("v3-query",output,()=>{
+      const plan=validateRetrieval("retrieve-parser",output,()=>{
       if (Buffer.byteLength(JSON.stringify(output)) > 16384) throw new Error("Query output budget");
       const plan = QueryPlanSchema.parse(output);
       const subjects = new Set(plan.subjects.map(s => s.ref)), narratives = new Set(plan.narratives.map(n => n.ref));

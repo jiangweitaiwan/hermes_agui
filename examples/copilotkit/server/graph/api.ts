@@ -1,7 +1,7 @@
 import { createIngestApi,isIngestRoute } from "./ingest-api";
 import { createDocumentApi, isDocumentRoute } from "./document-api";
 import { ProvenanceBrowser } from "./provenance-browser";
-import { V2Browser } from "./v2-browser";
+import { V2Browser } from "./graph-browser";
 import { BotError } from "../bots/types";
 import { sameOrigin } from "../bots/api";
 import type { createBotManagement } from "../bots/application";
@@ -104,7 +104,7 @@ export function createGraphApi(options: BrowserOptions) {
             const window=await facts.list(`${binding}:health-facts`);
             return {...health,facts:{edges:window.edges.length,subjects:window.subjects.length,
               events:new Set(window.edges.map(e=>e.eventId).filter(Boolean)).size,partial:window.partial,
-              vectorEnabled:!!provider.edgeVectors}};
+              vectorEnabled:!!provider.eventVectors}};
           }, jobs: () => browser.jobs(),
         };
         const value = await actions[endpoint]();

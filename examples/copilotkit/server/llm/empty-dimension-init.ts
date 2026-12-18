@@ -12,7 +12,7 @@ export async function initializeEmpty2048(store: ControlStore, baseline: unknown
     if (!fence.rows[0]?.closed) throw new ControlError(409,"Close deployment and job admission before dimension initialization");
     await client.query("SELECT pg_advisory_xact_lock(92017012)");
     const columns = await client.query(`SELECT count(*)::int AS count FROM pg_attribute
-      WHERE attrelid IN ('hermes_agui_runtime.graph_embeddings'::regclass,'hermes_agui_runtime.graph_edge_embeddings'::regclass)
+      WHERE attrelid IN ('hermes_agui_runtime.graph_event_embeddings'::regclass,'hermes_agui_runtime.graph_wiki_identity_embeddings'::regclass)
       AND attname='vector' AND atttypid='public.vector'::regtype AND atttypmod=2048`);
     if(columns.rows[0]?.count!==2)throw new ControlError(409,"Apply the 2048 vector migration before identity initialization");
     const status = await client.query("SELECT hermes_agui_runtime.embedding_switch_status() AS reason");

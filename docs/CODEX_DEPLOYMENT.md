@@ -292,7 +292,7 @@ Do not repeat the empty-vector checks or init-2048 publication for an already co
 
 1. 由部署操作者確認目標資料庫、Runtime、Worker 與 Frontend。備份資料庫與目前 Runtime Config／Release ID。
 2. 使用既有 maintenance fence 關閉新工作與 Graph jobs admission，暫停 Cloud Tasks delivery，停止舊 Runtime／Worker 的 Graph Ingest／Retrieve 流量，等待進行中工作結束。關閉 admission 本身不會停止既有 Retrieval 或 Worker，不能略過流量隔離。
-3. 查詢 `hermes_agui_runtime.graph_embeddings`、`graph_edge_embeddings` 筆數，以及 `graph_jobs` 的 pending/running 狀態。兩張向量表必須為空，jobs 必須排空；存在需保留的舊向量時停止，禁止刪除或轉型。
+3. 查詢 `hermes_agui_runtime.graph_event_embeddings`、`graph_wiki_identity_embeddings` 筆數，以及 `graph_jobs` 的 pending/running 狀態。兩張向量表必須為空，jobs 必須排空；存在需保留的舊向量時停止，禁止刪除或轉型。
 4. 檢查 Active Release 的 `graph_embedding` provider/model/dimension/version、Draft 是否存在未發布變更，並確認所用模型實際回傳 2048 個有限數值。Vertex Gemini Embedding 使用 `outputDimensionality: 2048`；OpenAI compatible 使用 `dimensions: 2048`。OpenRouter 原生不支援 dimensions 時保留原有重試行為，回傳維度仍必須通過檢查。沒有實際成功回應不得宣告模型驗收完成。
 5. 資料庫需提供 pgvector extension，Migration 身分需具備建立 extension 與變更資料表權限；既有 extension 應位於 public schema。測試／staging PostgreSQL Image 已改用固定 digest 的 pgvector PostgreSQL 17 Image。
 
@@ -436,78 +436,58 @@ embedding 維度、token budgets、retry、Cloud Tasks 或基礎設施。
 無歷史 Graph 批次重跑或 migration。詳細測試與限制見
 `docs/GRAPH_MEMORY_INGEST_SIMPLIFICATION_MVP_REPORT.md`。
 
-### Event-based Spreading Activation (v4) compatibility and rollout
+### Graph Memory single-pipeline architecture & migration 023
 
-When migration 021 or the v4 retrieval task contract is pending:
+Graph Memory runs a single Wiki-first Ingest pipeline, a single Event-based Spreading Activation
+Retrieve pipeline, and an asynchronous Dreaming pipeline (see `docs/GRAPH_MEMORY_ARCHITECTURE.md`).
+All V1/V2/V3 runtime switches (`graph.evolution.graphCompilerVersion`, `graph.retrievalMode`,
+`graph.v4`), retired vector tables (`graph_embeddings`, `graph_edge_embeddings`), and legacy
+`compatibleTaskFingerprints` are removed.
 
-- **Schema (`SCHEMA_CHANGE`)**: Additive runtime migration `021_graph_event_embeddings.sql` adds
-  `hermes_agui_runtime.graph_event_embeddings`, index `graph_event_edge_member`, the existing
-  `embedding_identity` trigger, updates `embedding_switch_status()` to include event vectors, and
-  grants `SELECT,INSERT,UPDATE,DELETE` to `hermes_runtime` via a role-guarded block. It does not
-  modify historical `database-grants.sql`, `graph_edge_embeddings`, or existing event/edge rows.
-- **Task contract & images (`BACKEND_FULL`)**: `v4-planner` (reusing `graph_query`) and `v4-story`
-  (reusing `graph_story`) are added to `taskRegistry` and `hermes_agui/core/llm_task_contract.json`,
-  while retaining prior v3 and legacy fingerprints in `compatibleTaskFingerprints`. Rebuild both
-  `hermes-runtime` and `hermes-host` from the same committed HEAD. No new GCP services, jobs,
-  queues, secrets, IAM roles, or LLM model aliases are required. Existing Active Releases and
-  `retrievalMode` (`v2`/`v3`) continue working without rewriting published releases.
-- **Staged rollout & backfill**:
-  1. Drain/fence per section 9 and apply pending runtime migration `021_graph_event_embeddings.sql`
-     via `hermes-runtime-migrate` (`node --import tsx server/storage/migrate-cli.ts`).
-  2. Roll out `hermes-runtime`, `hermes-host`, `hermes-worker` and Jobs; verify Active Release and
-     health under the existing `retrievalMode`.
-  3. Inspect readiness and run idempotent Event vector backfill from `examples/copilotkit` using
-     the scoped CLI config (`event-readiness` / `event-vectors` via `server/graph/ingest-cli.ts`).
-  4. When Event vectors are ready (`missing = 0`), switch `graph.retrievalMode` to `"v4"` in
-     versioned `hermes-runtime-config` (optional `graph.v4` tuning overrides; `graph.planner`
-     defaults to `graph.queryParser` / `graph_query`). To customize `v4-planner` or `v4-story`
-     prompts, use existing LLM Management Draft → Validate → Publish.
-  5. Run isolated smoke in a test bot/thread/namespace: Planner skip on greetings (empty context,
-     no V2/V3 fallback), Planner rewrite → Parser → Keyword Matcher (no Subject embedding) → Event
-     Expander → dual-section Context (`[Graph Memory — Event Story]` and
-     `[Graph Memory — Subject Knowledge]`), and source revocation deleting `graph_event_embeddings`.
-  6. **Rollback**: switch `graph.retrievalMode` back to `"v3"` or `"v2"` in config without dropping
-     `graph_event_embeddings` or downgrading schema.
-
-### Wiki-first Ingest & Dreaming (v5) compatibility and rollout
-
-When migration 022 or the v5 Wiki-first Ingest & Dreaming contract is pending:
-
-- **Schema (`SCHEMA_CHANGE`)**: Additive runtime migration `022_graph_memory_v5.sql` allows `'v5'`
-  in `graph_compiler_namespaces` and adds `graph_subject_state_evidence`, `graph_event_memberships`,
-  `graph_merge_decisions`, `graph_subject_redirects`, `graph_wiki_identity_embeddings` (with the
-  existing `embedding_identity` trigger and included in `embedding_switch_status()`), and
-  `graph_dreaming_jobs`, with role-guarded grants to `hermes_runtime`. Existing v1/v2/v4 tables,
-  constraints, and historical rows remain intact and readable.
-- **Task contract & images (`BACKEND_FULL`)**: `v5-parser` (`graph_parser`), `v5-relations`
-  (`graph_relations`), `v5-verifier` (`graph_matcher`), and `v5-rewriter` (`graph_parser`) are
-  added to `taskRegistry` and `hermes_agui/core/llm_task_contract.json`, while retaining v4, v3,
-  and legacy fingerprints in `compatibleTaskFingerprints`. Rebuild `hermes-runtime`, `hermes-host`,
-  and `hermes-worker` from the same committed HEAD. No new GCP services, queues, secrets, IAM roles,
-  or LLM model aliases are required. Existing Active Releases and v2/v4 namespaces continue working
-  without rewriting published releases.
-- **Feature flags & generation isolation**:
-  - `graph.evolution.graphCompilerVersion`: `"v1" | "v2" | "v5"` (default unchanged; namespaces
-    cannot mix `v2` and `v5` compiler generations).
-  - `graph.evolution.dreaming`: `{ enabled: boolean, apply: boolean, topK?, similarityThreshold?,
-    maxVerifiersPerJob? }` (default `enabled: false, apply: false`). Dry-run (`apply: false`) records
-    proposals in `graph_merge_decisions` without writing `graph_subject_redirects`.
-- **Staged rollout**:
-  1. Drain/fence per section 9 and apply additive migration `022_graph_memory_v5.sql` via
-     `hermes-runtime-migrate`.
-  2. Roll out `hermes-runtime`, `hermes-host`, `hermes-worker`, and Jobs with existing v2/v4 config
-     flags unchanged; verify Active Release and health.
-  3. Enable `graphCompilerVersion: "v5"` + `dreaming: { enabled: true, apply: false }` on an
-     isolated test/shadow namespace; verify Wiki-first ingest (zero synchronous matcher), 0-edge
-     events, dry-run merge proposals, and `EventVectorIndex` readiness.
-  4. Enable `dreaming.apply: true` in the test namespace; verify atomic canonical merge redirects,
-     source revocation (redirect invalidation & state recomputation), Explorer canonical resolution,
-     and V4 three-section Context (`Event Story` / `Subject Attributes` / `Subject States`).
-  5. Production cutover uses source replay into a fresh v5 generation (never mixing legacy v2 rows
-     in place) followed by atomic compiler+reader switch after verifying watermark catch-up.
-  6. **Rollback**: disable `dreaming.enabled` / `dreaming.apply` and switch serving generation back
-     to the prior consistent compiler + reader generation without dropping v5 tables; replay any
-     post-cutover sources into the active generation if needed.
+- **Schema (`SCHEMA_CHANGE`)**: Additive runtime migration `023_graph_memory_cleanup.sql`
+  enforces fail-fast preconditions (retired tables, state edges, and self-edges must be empty),
+  drops `graph_embeddings`, `graph_edge_embeddings`, and `graph_compiler_namespaces`, enforces
+  `fact_kind = 'event' AND state_slot_key IS NULL AND from_subject_id <> to_subject_id` on
+  `graph_fact_edges`, and updates `embedding_switch_status()` to check only
+  `graph_event_embeddings` and `graph_wiki_identity_embeddings`. Historical migrations `001`–`022`
+  and `deploy/gcp/*grants.sql` remain immutable.
+- **Task contract & images (`BACKEND_FULL`)**: `taskRegistry` and
+  `hermes_agui/core/llm_task_contract.json` expose exactly 7 Graph LLM generation tasks
+  (`ingest-parser`, `ingest-abstractor`, `retrieve-planner`, `retrieve-parser`,
+  `retrieve-storyteller`, `dreaming-verifier`, `dreaming-rewriter`) with
+  `compatibleTaskFingerprints: []`. Rebuild and deploy `hermes-runtime`, `hermes-host`,
+  `hermes-worker`, and migration/scheduler Jobs from the same committed HEAD.
+- **Config**: Remove `graph.evolution.graphCompilerVersion`, `graph.retrievalMode`, and `graph.v4`
+  from versioned `hermes-runtime-config`; place retrieval tuning under `graph.retrieval`. Keep
+  `graph.evolution.dreaming` (`enabled`, `apply`) explicitly configured (default `false`).
+- **One-time Graph-only reset & cutover sequence** (only when upgrading a database that still
+  holds legacy V1/V2/V3 derived rows; never run as a routine deploy step):
+  1. **Plan**: Inventory live Cloud Run services/jobs, Cloud SQL, Cloud Tasks/Scheduler, active
+     config, migration ledger, Active Release, and GCS bucket prefixes; confirm target DB/scope.
+  2. **Prepare**: Build and verify new images (matching TS and Python `llm_task_contract.json`),
+     and dry-run reset, migration `023`, and prompt-override upgrade on an isolated database.
+  3. **Fence**: Close maintenance/admission fences (`jobs_closed = true`), pause Cloud Tasks /
+     Scheduler delivery, drain active writers, and verify zero running leases.
+  4. **Graph-only Reset** (when legacy derived rows exist): Run dry-run first, inspect summary,
+     then apply scoped clear via `examples/copilotkit/server/storage/graph-reset-cli.ts`
+     (`--confirm-db <db> --confirm-phrase RESET_GRAPH_DERIVED_MEMORY --apply`). This clears only
+     Graph derived tables and preserves `graph_sources` (including `deleted` flags),
+     `bot_registry`, `thread_mappings`, `llm_*` control/release/audit tables, and migration ledgers.
+  5. **Migrate + Release Upgrade**: Apply `023_graph_memory_cleanup.sql` via
+     `hermes-runtime-migrate`, clear stale Cloud Tasks deliveries, and upgrade Active Release /
+     Draft prompt overrides via `migratePromptOverrides` (`server/llm/control-upgrade.ts`) so
+     kept prompt overrides map to the 7 functional task IDs and retired keys are dropped without
+     mutating immutable historical releases.
+  6. **Deploy**: Deploy updated `hermes-runtime`, `hermes-host`, `hermes-worker`, Jobs, and
+     frontend with version switches removed from config.
+  7. **Smoke & Open**: Verify health/DB/contract readiness, empty Explorer state, isolated source
+     ingest → event embedding → keyword/event retrieval → 3-section Context, Dreaming dry-run,
+     and source revocation; then reopen fences and resume delivery.
+  8. **Stateful update**: Record actual commit, migration head, deployed revisions, active
+     contract, and smoke evidence in this document / deployment report.
+- **Failure handling**: Before reset, deployment can be aborted safely. After reset or migration
+  `023`, keep maintenance fences closed and fix forward; do not point legacy images at the new
+  schema/contract or re-enable old workers.
 
 ### Additional configuration and legacy upgrade contracts
 

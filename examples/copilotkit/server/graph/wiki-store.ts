@@ -51,8 +51,6 @@ export class WikiStore {
         path TEXT NOT NULL UNIQUE, hash TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS pages (ns TEXT NOT NULL, page TEXT NOT NULL, revision TEXT NOT NULL REFERENCES revisions(revision),
         PRIMARY KEY(ns,page));
-      CREATE TABLE IF NOT EXISTS embeddings (ns TEXT NOT NULL,page TEXT NOT NULL,ordinal INTEGER NOT NULL,
-        revision TEXT NOT NULL,model TEXT NOT NULL,vector TEXT NOT NULL,PRIMARY KEY(ns,page,ordinal,model));
       CREATE TABLE IF NOT EXISTS page_owners (ns TEXT NOT NULL, page TEXT NOT NULL, bot TEXT NOT NULL, PRIMARY KEY(ns,page,bot));
       CREATE TABLE IF NOT EXISTS edges (ns TEXT NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL,
         PRIMARY KEY(ns,source,target));
@@ -121,7 +119,6 @@ export class WikiStore {
     });
   }
   private index(ns: string, page: Page) {
-    this.db.prepare("DELETE FROM embeddings WHERE ns=? AND page=?").run(ns, page.id);
     this.db.prepare("DELETE FROM page_owners WHERE ns=? AND page=?").run(ns, page.id);
     for (const bot of new Set(page.sources.map(s => s.botId))) this.db.prepare("INSERT INTO page_owners VALUES (?,?,?)").run(ns, page.id, bot);
     this.db.prepare("DELETE FROM sections WHERE ns=? AND page=?").run(ns, page.id);

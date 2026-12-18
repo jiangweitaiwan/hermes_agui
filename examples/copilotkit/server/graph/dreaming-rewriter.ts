@@ -2,7 +2,7 @@ import { promptFor } from "../llm/prompts/registry";
 import { outputSchema } from "../llm/schema/registry";
 import { V5RewriterOutputSchema, type V5RewriterOutput } from "../llm/schema/v5-dreaming";
 import type { CompilerLLM } from "./compiler";
-import type { Attribute, Subject } from "./v2-types";
+import type { Attribute, Subject } from "./graph-types";
 
 export interface RewriteMergeInput {
   winner: Subject;
@@ -50,7 +50,7 @@ export async function rewriteMergedWiki(
 
   const payload = {
     schema: outputSchema(V5RewriterOutputSchema),
-    rule: promptFor("v5-rewriter").rule,
+    rule: promptFor("dreaming-rewriter").rule,
     winner: { name: input.winner.canonicalName, type: input.winner.type, identity: input.winner.identity ?? null },
     loser: { name: input.loser.canonicalName, type: input.loser.type, identity: input.loser.identity ?? null },
     aliases: allAliases,
@@ -62,7 +62,7 @@ export async function rewriteMergedWiki(
     })),
   };
 
-  const raw = await llm.json("v5-rewriter", payload, signal);
+  const raw = await llm.json("dreaming-rewriter", payload, signal);
   const parsed = V5RewriterOutputSchema.parse(raw);
 
   // Verify canonicalName is grounded in supplied names/aliases

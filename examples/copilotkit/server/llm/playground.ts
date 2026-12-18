@@ -4,16 +4,19 @@ import { candidate, hash, ControlError, type Snapshot } from "./control-contract
 import type { ControlStore, Release } from "./control-store";
 import { RegistryLLM, type ClientDependencies } from "./client";
 import { withRelease } from "./execution-release";
-import { parseSource, type Parsed } from "../graph/parser";
-import { matchSubjects } from "../graph/subject-matcher";
-import { abstractRelations } from "../graph/relation-abstractor";
+import { parseV5Source } from "../graph/ingest-parser";
+import { assembleV5Events, abstractV5Relations } from "../graph/relation-abstractor";
 import { QueryParser } from "../graph/query-parser";
-import { Storyteller } from "../memory/storyteller";
-import type { MemoryNet } from "../graph/memory-net";
+import { MemoryPlanner } from "../memory/planner";
+import { V4Storyteller } from "../memory/storyteller";
+import { verifyWikiPair } from "../graph/dreaming-verifier";
+import { rewriteMergedWiki } from "../graph/dreaming-rewriter";
+import type { V4MemoryNet } from "../graph/memory-net";
+import type { Subject } from "../graph/graph-types";
 import { failure, result, issue } from "./validation/pipeline";
 import type { ExecutionRecord } from "./observability";
 export const PlaygroundInput=z.object({draftRevision:z.number().int().positive(),
-  mode:z.enum(["v2-parser","v2-subject-disambiguation","v2-relations","v3-query","v3-story","ingest","retrieval"]),
+  mode:z.enum(["ingest-parser","ingest-abstractor","retrieve-planner","retrieve-parser","retrieve-storyteller","dreaming-verifier","dreaming-rewriter","ingest","retrieval"]),
   input:z.string().min(1).max(4000),vendorEgressAcknowledged:z.literal(true)}).strict();
 function release(snapshot:Snapshot):Release{return {snapshot,release_id:`playground-${hash(snapshot)}`,release_fingerprint:hash(snapshot),model_fingerprint:snapshot.modelFingerprint,task_fingerprint:snapshot.taskFingerprint};}
 /** No store, queue, tools or publication capability is supplied to this runner. */
@@ -26,28 +29,37 @@ export async function playgroundSnapshot(snapshot:Snapshot,input:z.infer<typeof 
     const client=new RegistryLLM(config,"graph_parser",{...deps,observe:r=>records.push(r)});
     const llm={json:async(stage:string,data:unknown,s:AbortSignal)=>{const output=await client.json(stage,data,s);if(Buffer.byteLength(JSON.stringify(output))>65536){throw new ControlError(422,"Playground output budget");}raw.push({stage,output});return output;}};
     const source={id:"synthetic",ns:"playground",version:1,hash:"synthetic",title:"Synthetic input",content:input.input,deleted:0};
-    const emptyNet:MemoryNet={query:{subjects:[],narratives:[],temporal:{kind:"unknown"}},temporal:{kind:"unknown"},subjects:[],wikiSections:[],edges:[],events:[],provenance:[],partial:false,warnings:[]};
+    const emptyNet:V4MemoryNet={query:{subjects:[],narratives:[],temporal:{kind:"unknown"}},temporal:{kind:"unknown"},seeds:[],subjects:[],events:[],edges:[],wikiSections:[],wikiAttributes:[],wikiStates:[],provenance:[],activationPaths:[],truncated:false,truncationReasons:[],stats:{querySubjectCount:0,matchedSeedCount:0,matchKinds:{exact:0,normalized_exact:0,partial:0},depthCandidates:[],missingVectorEvents:0}};
     try{
       let output:unknown;
-      if(input.mode==="v3-query"||input.mode==="retrieval"){
+      if(input.mode==="retrieve-planner"){
+        output=await new MemoryPlanner(llm,3000).plan(input.input,[],bounded);
+      }else if(input.mode==="retrieve-parser"||input.mode==="retrieval"){
         const query=await new QueryParser(llm,3000).parse(input.input,bounded);
-        output=input.mode==="retrieval"?{query,story:await new Storyteller(llm,3000).tell({...emptyNet,query:query.plan},bounded)}:query;
-      }else if(input.mode==="v3-story")output=await new Storyteller(llm,3000).tell(emptyNet,bounded);
-      else {
-        const parsed:Parsed=input.mode==="v2-parser"||input.mode==="ingest"?await parseSource(llm,source,bounded):{subjects:[],narratives:[],stableAttributes:[]};
-        if(input.mode==="v2-parser")output=parsed;
-        else if(input.mode==="v2-subject-disambiguation"){
-          // Retain the legacy playground mode as a deterministic matcher preview.
-          parsed.subjects=[{ref:"s",name:"Bob",identity:"Bob engineer",type:"person",aliases:[],grouping:"independent",quote:"Bob engineer",position:0}];
-          output=matchSubjects(parsed,[{subjectId:"synthetic-bob",canonicalName:"Bob",type:"person",identityKey:"person:bob doctor",aliases:[],wikiPageId:"synthetic",sectionKey:"synthetic"}]);
-        }else{
-          const matches=matchSubjects(parsed,[]);
-          output=await abstractRelations(llm,parsed,matches,source,undefined,bounded);
+        output=input.mode==="retrieval"?{query,story:await new V4Storyteller(llm,3000).tell(input.input,{...emptyNet,query:query.plan},bounded)}:query;
+      }else if(input.mode==="retrieve-storyteller"){
+        output=await new V4Storyteller(llm,3000).tell(input.input,emptyNet,bounded);
+      }else if(input.mode==="dreaming-verifier"){
+        const subjA:Subject={subjectId:"subj_a",canonicalName:"Synthetic A",type:"person",wikiPageId:"page_subj_a",sectionKey:"subj_a",identityKey:"v5:subj_a",identity:input.input.slice(0,120),aliases:[]};
+        const subjB:Subject={subjectId:"subj_b",canonicalName:"Synthetic B",type:"person",wikiPageId:"page_subj_b",sectionKey:"subj_b",identityKey:"v5:subj_b",identity:input.input.slice(0,120),aliases:[]};
+        output=await verifyWikiPair(llm,{subject:subjA,aliases:[],attributes:[],states:[],revision:"rev-a"},{subject:subjB,aliases:[],attributes:[],states:[],revision:"rev-b"},bounded);
+      }else if(input.mode==="dreaming-rewriter"){
+        const winner:Subject={subjectId:"subj_a",canonicalName:"Synthetic",type:"person",wikiPageId:"page_subj_a",sectionKey:"subj_a",identityKey:"v5:subj_a",identity:input.input.slice(0,120),aliases:[]};
+        const loser:Subject={subjectId:"subj_b",canonicalName:"Synthetic Alias",type:"person",wikiPageId:"page_subj_b",sectionKey:"subj_b",identityKey:"v5:subj_b",aliases:[]};
+        output=await rewriteMergedWiki(llm,{winner,loser,attributes:[],aliases:[]},bounded);
+      }else {
+        const parsed=await parseV5Source(llm,source,bounded);
+        if(input.mode==="ingest-parser")output=parsed;
+        else {
+          const subjectsByRef=new Map<string,Subject>(parsed.wikis.map((w,i)=>[w.ref,{subjectId:`subj_${i}`,canonicalName:w.name,type:w.type,wikiPageId:`page_subj_${i}`,sectionKey:`subj_${i}`,identityKey:`v5:subj_${i}`,...(w.identity?{identity:w.identity}:{}),aliases:w.aliases}]));
+          const assembled=assembleV5Events(parsed,subjectsByRef,source,undefined);
+          const edges=await abstractV5Relations(llm,parsed,subjectsByRef,assembled,source,undefined,bounded);
+          output=input.mode==="ingest-abstractor"?{events:assembled.events,edges}:{parsed,events:assembled.events,edges};
         }
       }
       if(Buffer.byteLength(JSON.stringify(raw))>65536)throw new ControlError(422,"Playground output budget");
       const serialized=output as {status?:string;query?:{status?:string};story?:{status?:string}};
-      const fallback=serialized?.status==="fallback"||serialized?.status==="deterministic"||serialized?.query?.status==="fallback"||serialized?.story?.status==="deterministic";
+      const fallback=serialized?.status==="fallback"||serialized?.status==="deterministic_fallback"||serialized?.query?.status==="fallback"||serialized?.story?.status==="deterministic_fallback";
       return envelope(output,result(input.mode,fallback?[issue(input.mode,"domain","SEMANTIC_UNCERTAIN","needs_review")]:[],["output","evidence","domain"]));
     }catch(error){return envelope(null,failure(input.mode,error,bounded.aborted));}
     function envelope(output:unknown,validation:ReturnType<typeof result>|null){

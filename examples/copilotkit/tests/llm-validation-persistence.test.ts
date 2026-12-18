@@ -4,8 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WikiStore, namespaceKey } from "../server/graph/wiki-store";
 import { DocumentIngestor } from "../server/graph/ingest-queue";
-import { WikiCompiler } from "../server/graph/compiler";
-import { compileV2 } from "../server/graph/compiler-v2";
+import { WikiCompiler, compileV5 } from "../server/graph/compiler";
 import { validatePersistence } from "../server/llm/validation/persistence";
 import { validateIntegrity } from "../server/llm/validation/integrity";
 import { fixtureModel, meeting } from "./fixtures/graph-v2/model";
@@ -19,13 +18,13 @@ test("review retains source and normalized issues without automatic retry; never
   const f=fixture(),logs=vi.spyOn(console,"error").mockImplementation(()=>{});
   try{
     const base=fixtureModel(),id=f.add("review");
-    const llm={async json(stage:string,data:unknown,signal:AbortSignal){const value:any=await base.json(stage,data,signal);if(stage==="v2-parser")value.subjects[0].quote="Missing source quote";return value;}};
-    const compiler=new WikiCompiler(f.queue,llm,120000,"v2");
+    const llm={async json(stage:string,data:unknown,signal:AbortSignal){const value:any=await base.json(stage,data,signal);if(stage==="ingest-parser")value.wikis[0].quote="Missing source quote";return value;}};
+    const compiler=new WikiCompiler(f.queue,llm,120000);
     for(let attempt=1;attempt<=3;attempt++){
       f.store.db.prepare("UPDATE ingest_jobs SET available=0 WHERE id=?").run(id);
       await compiler.processJob(ns,id);
       const job=f.queue.status(ns,id),validation=JSON.parse(job.error!);
-      expect(validation).toMatchObject({verdict:"rejected",stage:"v2-parser",validatorVersion:"2"});
+      expect(validation).toMatchObject({verdict:"rejected",stage:"ingest-parser",validatorVersion:"2"});
       expect(validation.issues.some((i:any)=>i.code==="SPAN_INVALID")).toBe(true);
       expect(job.state).toBe("failed");expect(job.attempt).toBe(1);
       expect(await f.queue.graphSubjects(ns)).toEqual([]);
@@ -35,7 +34,7 @@ test("review retains source and normalized issues without automatic retry; never
     expect(logged.some(r=>r.phase==="publication"&&r.validation.verdict==="rejected"&&r.jobId===id)).toBe(true);
     expect(JSON.stringify(logged)).not.toContain(meeting);
     // An operator retries the original source after a validated fix; no direct promote API exists.
-    f.queue.cancel(ns,id);f.queue.retry(ns,id);await new WikiCompiler(f.queue,base,120000,"v2").processJob(ns,id);
+    f.queue.cancel(ns,id);f.queue.retry(ns,id);await new WikiCompiler(f.queue,base,120000).processJob(ns,id);
     expect(f.queue.status(ns,id).state).toBe("completed");
   }finally{logs.mockRestore();f.close();}
 });
@@ -44,7 +43,7 @@ test("persistence preflight rejects namespace/version mismatch and revoked in-fl
     const id=f.add("scope"),job=f.queue.claim(ns)!,source=f.queue.source(job);
     await expect(validatePersistence(f.queue,{...ns,botId:"b"},job,source)).rejects.toThrow("PERSISTENCE_CONFLICT");
     await expect(validatePersistence(f.queue,ns,job,{...source,version:source.version+1})).rejects.toThrow("PERSISTENCE_CONFLICT");
-    const publication=await compileV2(f.queue,fixtureModel(),ns,source,AbortSignal.timeout(5000));
+    const publication=await compileV5(f.queue,fixtureModel(),ns,source,AbortSignal.timeout(5000));
     const bad=structuredClone(publication);bad.edges[0].evidence[0].sourceVersion++;
     expect(validateIntegrity(bad,source).verdict).toBe("rejected");
     const foreign=structuredClone(publication);foreign.edges[0].fromSubjectId="foreign-subject";
@@ -66,24 +65,14 @@ test("foreign endpoints and subjects outside narrative are rejected",async()=>{
     for(const mode of ["cause","actor"]){
       const id=f.add(mode),base=fixtureModel();
       // Each case owns an independent source because completed source deduplication is intentional.
-      const model={async json(stage:string,data:unknown,signal:AbortSignal){const v:any=await base.json(stage,data,signal);if(stage==="v2-relations"){
+      const model={async json(stage:string,data:unknown,signal:AbortSignal){const v:any=await base.json(stage,data,signal);if(stage==="ingest-abstractor"){
         if(mode==="cause"){const p=v.edges.find((e:any)=>e.relationLabel==="caused_degradation");p.fromRef="foreign";}
         else {const p=v.edges.find((e:any)=>e.relationLabel==="drafted");p.fromRef="bob";}
       }return v;}};
-      await new WikiCompiler(f.queue,model,120000,"v2").processJob(ns,id);
+      await new WikiCompiler(f.queue,model,120000).processJob(ns,id);
       expect(JSON.parse(f.queue.status(ns,id).error!).verdict).toBe("rejected");
       expect(await f.queue.graphSubjects(ns)).toEqual([]);
       f.queue.cancel(ns,id);
     }
   }finally{logs.mockRestore();f.close();}
-});
-
-test("matcher exact identities stay separate",async()=>{
- const {matchSubjects}=await import("../server/graph/subject-matcher");
- const {ParsedSchema}=await import("../server/llm/schema/parser");
- const input=ParsedSchema.parse({subjects:[{ref:"bob",name:"Bob",type:"person",identity:"Bob engineer",aliases:[],grouping:"independent",quote:"Bob engineer",position:0}],narratives:[],stableAttributes:[]});
- const prior=matchSubjects(input,[])[0].subject;
- expect(matchSubjects(input,[prior])[0].status).toBe("matched");
- input.subjects[0].identity="Bob surgeon";
- expect(matchSubjects(input,[prior])[0].status).toBe("create");
 });

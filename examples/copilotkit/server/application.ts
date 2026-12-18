@@ -1,7 +1,6 @@
 import { deploymentEpoch } from "./storage/epoch";
 import { PostgresWikiStore } from "./graph/postgres-wiki-store";
-import { V3Orchestrator } from "./memory/v3-orchestrator";
-import { V4Orchestrator } from "./memory/v4-orchestrator";
+import { V4Orchestrator } from "./memory/retrieval-orchestrator";
 import type { PrepareManagedRun } from "./llm/run-pinning";
 import { ContextAssembler } from "./memory/assembler";
 import { validateComposition } from "./application-config";
@@ -11,7 +10,6 @@ import { createGraphApi } from "./graph/api";
 import { MemoryEvolution, type EvolutionOptions } from "./graph/evolution";
 import type { Namespace } from "./graph/types";
 import { RuntimeMemoryManager } from "./memory/runtime-memory-manager";
-import { MemoryRetriever } from "./memory/retriever";
 import { RuntimeMemoryMiddleware } from "./memory/middleware";
 import { prepareRunInput } from "./memory/pipeline";
 import { createGraphMemory, type GraphMemoryOptions } from "./graph-memory";
@@ -75,15 +73,13 @@ export function createApplication(initialBots: Record<string, RuntimeSettings>, 
   if (management && evolution) management.manager.options.onChange = () => { void Promise.resolve(evolution.reconcile()).catch(() => { evolution.metrics.errors++; }); };
   const memory = new RuntimeMemoryMiddleware(
     new RuntimeMemoryManager(
-      new MemoryRetriever(graph),
-      new ContextAssembler(),
-      new V3Orchestrator(graph, options.graph?.storyteller ?? options.graph?.provider?.storyteller, options.graph?.provider?.runtimeDeadlineMs),
       new V4Orchestrator(
         graph,
         options.graph?.planner ?? options.graph?.provider?.planner,
         options.graph?.v4Storyteller ?? options.graph?.provider?.v4Storyteller,
         options.graph?.provider?.runtimeDeadlineMs,
       ),
+      new ContextAssembler(),
     ),
     graph.scope,
   );

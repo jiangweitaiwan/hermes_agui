@@ -1,5 +1,5 @@
 import { ProvenanceBrowser } from "../server/graph/provenance-browser";
-import { V2RetrievalStore } from "../server/graph/v2-retrieval-store";
+import { V2RetrievalStore } from "../server/graph/graph-retrieval-store";
 import { parseQuery } from "../server/graph/browser-query";
 import { groupThreads } from "../frontend/memory/SourcePanel";
 import { test, expect } from "vitest";
@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WikiStore, namespaceKey } from "../server/graph/wiki-store";
 import { DocumentIngestor } from "../server/graph/ingest-queue";
-import { compileV2 } from "../server/graph/compiler-v2";
-import { writeGraphSqlite } from "../server/graph/v2-store";
+import { compileV5 } from "../server/graph/compiler";
+import { writeV5GraphSqlite } from "../server/graph/graph-store";
 import { fixtureModel, meeting, profile } from "./fixtures/graph-v2/model";
 const ns = {principal:"owner",projectId:"project",botId:"a",visibility:"bot_private" as const};
 function fixture() {
@@ -24,10 +24,17 @@ test("same knowledge in different runs keeps sources; replay stays idempotent",(
 });
 test("shared semantic edge retains both event memberships and specific evidence",async()=>{
  const f=fixture();try {
+ let basePub: Awaited<ReturnType<typeof compileV5>> | undefined;
  for(const run of ["a","b"]) {
   const source=f.queue.source(f.queue.status(ns,f.add(run)));
-  const pub=await compileV2(f.queue,fixtureModel(),ns,source,new AbortController().signal),eventId=`event_${run}`;
-  writeGraphSqlite(f.store.db,namespaceKey(ns),{...pub,events:pub.events.map(e=>({...e,eventId})),edges:pub.edges.map(e=>({...e,eventId}))},source);
+  const pub=basePub ? {
+    ...basePub,
+    edges: basePub.edges.map(e => ({ ...e, evidence: e.evidence.map(ev => ({ ...ev, sourceId: source.id, sourceVersion: source.version })) })),
+    attributes: basePub.attributes.map(a => ({ ...a, evidence: { ...a.evidence, sourceId: source.id, sourceVersion: source.version } })),
+    memberships: basePub.memberships?.map(m => ({ ...m, evidence: { ...m.evidence, sourceId: source.id, sourceVersion: source.version } })),
+  } : (basePub = await compileV5(f.queue,fixtureModel(),ns,source,new AbortController().signal));
+  const eventId=`event_${run}`;
+  writeV5GraphSqlite(f.store.db,namespaceKey(ns),{...pub,events:pub.events.map(e=>({...e,eventId})),edges:pub.edges.map(e=>({...e,eventId})),memberships:pub.memberships?.map(m=>({...m,eventId}))},source);
  }
  const retrieval=new V2RetrievalStore(f.store);
  const relatedA=await retrieval.related(ns,{factKind:"event",eventId:"event_a"});
@@ -49,10 +56,17 @@ test("shared semantic edge retains both event memberships and specific evidence"
 test("bounded source/event queries: membership, subject events, attributes, revoke, ACL and cursors",async()=>{
  const f=fixture();try {
  const retrieval=new V2RetrievalStore(f.store);
+ let basePub: Awaited<ReturnType<typeof compileV5>> | undefined;
  for(const run of ["a","b"]) {
   const source=f.queue.source(f.queue.status(ns,f.add(run)));
-  const pub=await compileV2(f.queue,fixtureModel(),ns,source,new AbortController().signal),eventId=`event_${run}`;
-  writeGraphSqlite(f.store.db,namespaceKey(ns),{...pub,events:pub.events.map(e=>({...e,eventId})),edges:pub.edges.map(e=>({...e,eventId}))},source);
+  const pub=basePub ? {
+    ...basePub,
+    edges: basePub.edges.map(e => ({ ...e, evidence: e.evidence.map(ev => ({ ...ev, sourceId: source.id, sourceVersion: source.version })) })),
+    attributes: basePub.attributes.map(a => ({ ...a, evidence: { ...a.evidence, sourceId: source.id, sourceVersion: source.version } })),
+    memberships: basePub.memberships?.map(m => ({ ...m, evidence: { ...m.evidence, sourceId: source.id, sourceVersion: source.version } })),
+  } : (basePub = await compileV5(f.queue,fixtureModel(),ns,source,new AbortController().signal));
+  const eventId=`event_${run}`;
+  writeV5GraphSqlite(f.store.db,namespaceKey(ns),{...pub,events:pub.events.map(e=>({...e,eventId})),edges:pub.edges.map(e=>({...e,eventId})),memberships:pub.memberships?.map(m=>({...m,eventId}))},source);
  }
  const ids=await retrieval.related(ns,{factKind:"event",eventId:"event_a"});
  const otherIds=await retrieval.related(ns,{factKind:"event",eventId:"event_b"});
@@ -75,8 +89,8 @@ test("bounded source/event queries: membership, subject events, attributes, revo
  expect((await browser("sources","eventId=event_a").sources("revoked")).sources).toEqual([]);
  expect((await browser("sources","eventId=event_b").sources("valid")).sources).toHaveLength(1);
  const job=f.queue.enqueue(ns,{title:"Profile",content:profile,mime:"text/plain",idempotencyKey:"profile"});
- const source=f.queue.source(f.queue.status(ns,job));const pub=await compileV2(f.queue,fixtureModel(),ns,source,new AbortController().signal);
- writeGraphSqlite(f.store.db,namespaceKey(ns),pub,source);
+ const source=f.queue.source(f.queue.status(ns,job));const pub=await compileV5(f.queue,fixtureModel(),ns,source,new AbortController().signal);
+ writeV5GraphSqlite(f.store.db,namespaceKey(ns),pub,source);
  const attribute=pub.attributes[0];
  expect((await browser("sources",`subjectId=${attribute.subjectId}`).sources("attr")).sources.some(s=>s.sourceId===source.id)).toBe(true);
  expect(await new ProvenanceBrowser(retrieval,[{...ns,projectId:"other"}],parseQuery(new URL(`http://local/?edgeId=${edge}`),"sources"),()=>true,async()=>[]).sources("other")).toMatchObject({sources:[]});
@@ -88,10 +102,10 @@ test("revoked subject membership cannot borrow another live edge's event sources
  let subject="",revoked="";
  for(const run of ["a","b"]) {
   const source=f.queue.source(f.queue.status(ns,f.add(run)));
-  const pub=await compileV2(f.queue,fixtureModel(),ns,source,new AbortController().signal);
+  const pub=await compileV5(f.queue,fixtureModel(),ns,source,new AbortController().signal);
   const edge=run==="a" ? pub.edges[0]:pub.edges.find(e=>e.fromSubjectId!==subject && e.toSubjectId!==subject)!;
   if(run==="a"){subject=edge.fromSubjectId;revoked=source.id;}
-  writeGraphSqlite(f.store.db,namespaceKey(ns),{...pub,events:[{...pub.events[0],eventId:"shared_event"}],edges:[{...edge,eventId:"shared_event"}],attributes:[]},source);
+  writeV5GraphSqlite(f.store.db,namespaceKey(ns),{...pub,events:[{...pub.events[0],eventId:"shared_event"}],edges:[{...edge,eventId:"shared_event"}],memberships:[],attributes:[]},source);
  }
  const read=()=>new ProvenanceBrowser(new V2RetrievalStore(f.store),[ns],parseQuery(new URL(`http://local/?subjectId=${subject}`),"sources"),()=>true,async()=>[]).sources("subject");
  expect((await read()).sources).toHaveLength(2);

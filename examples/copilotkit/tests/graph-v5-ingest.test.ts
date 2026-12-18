@@ -38,7 +38,7 @@ describe("Part 1: Graph Memory V5 Wiki-first Ingest", () => {
     const llm: CompilerLLM = {
       async json(stage, data: any) {
         calls.push(stage);
-        if (stage === "v5-parser") {
+        if (stage === "ingest-parser") {
           const content = String(data.content);
           if (content.includes("FeatureHub 採用事件驅動架構")) {
             return {
@@ -139,7 +139,7 @@ describe("Part 1: Graph Memory V5 Wiki-first Ingest", () => {
           }
           return { wikis: [], narratives: [] };
         }
-        if (stage === "v5-relations") {
+        if (stage === "ingest-abstractor") {
           return {
             edges: [
               {
@@ -158,7 +158,7 @@ describe("Part 1: Graph Memory V5 Wiki-first Ingest", () => {
       },
     };
 
-    const compiler = new WikiCompiler(queue, llm, 30000, "v5");
+    const compiler = new WikiCompiler(queue, llm, 30000);
     const nsKey = namespaceKey(ns);
 
     const upload = (title: string, content: string, key: string) =>
@@ -169,7 +169,7 @@ describe("Part 1: Graph Memory V5 Wiki-first Ingest", () => {
     await compiler.runNext(ns);
     expect(queue.status(ns, j1).state).toBe("completed");
     expect(matcherScanCalls).toBe(0);
-    expect(calls).toEqual(["v5-parser", "v5-relations"]);
+    expect(calls).toEqual(["ingest-parser", "ingest-abstractor"]);
 
     // Verify states normalized (current_version -> deployed_version) & memberships & dreaming jobs
     const stateRows = store.db.prepare("SELECT * FROM graph_subject_state_evidence WHERE ns=?").all(nsKey) as any[];
@@ -189,7 +189,7 @@ describe("Part 1: Graph Memory V5 Wiki-first Ingest", () => {
     const j3 = upload("S3", "FeatureHub 今天發生服務中斷。", "s3");
     await compiler.runNext(ns);
     expect(queue.status(ns, j3).state).toBe("completed");
-    expect(calls).toEqual(["v5-parser"]); // Abstractor skipped!
+    expect(calls).toEqual(["ingest-parser"]); // Abstractor skipped!
     const events = store.db.prepare("SELECT * FROM graph_events WHERE ns=?").all(nsKey) as any[];
     expect(events).toHaveLength(2);
     const edges = store.db.prepare("SELECT * FROM graph_fact_edges WHERE ns=?").all(nsKey) as any[];
@@ -210,23 +210,6 @@ describe("Part 1: Graph Memory V5 Wiki-first Ingest", () => {
     const jEmpty = upload("Empty", "Hello!", "empty");
     await compiler.runNext(ns);
     expect(queue.status(ns, jEmpty).state).toBe("completed");
-
-    // Compiler generation isolation: v2 compiler cannot write into a v5 namespace
-    const v2Compiler = new WikiCompiler(queue, {
-      async json(stage) {
-        if (stage === "v2-parser") {
-          return {
-            subjects: [{ ref: "a", name: "Bob", type: "person", quote: "Bob joined" }],
-            narratives: [],
-            stableAttributes: [],
-          };
-        }
-        return { edges: [] };
-      },
-    }, 30000, "v2");
-    const jConflict = upload("Conflict", "Bob joined.", "conflict");
-    await v2Compiler.runNext(ns);
-    expect(queue.status(ns, jConflict).state).not.toBe("completed");
   });
 
   test("rejects self-edge and bad quote without partial publication", async () => {
@@ -235,7 +218,7 @@ describe("Part 1: Graph Memory V5 Wiki-first Ingest", () => {
 
     const selfEdgeLLM: CompilerLLM = {
       async json(stage) {
-        if (stage === "v5-parser") {
+        if (stage === "ingest-parser") {
           return {
             wikis: [
               { ref: "a", name: "Alice", type: "person", quote: "Alice", attributes: [], states: [] },
@@ -254,7 +237,7 @@ describe("Part 1: Graph Memory V5 Wiki-first Ingest", () => {
         };
       },
     };
-    const compiler = new WikiCompiler(queue, selfEdgeLLM, 30000, "v5");
+    const compiler = new WikiCompiler(queue, selfEdgeLLM, 30000);
     const j1 = queue.enqueue(ns, { title: "SelfEdge", mime: "text/plain", content: "Alice met Bob.", idempotencyKey: "se1" });
     await compiler.runNext(ns);
     expect(queue.status(ns, j1).state).not.toBe("completed");
@@ -268,7 +251,7 @@ describe("Part 1: Graph Memory V5 Wiki-first Ingest", () => {
         };
       },
     };
-    const compiler2 = new WikiCompiler(queue, badQuoteLLM, 30000, "v5");
+    const compiler2 = new WikiCompiler(queue, badQuoteLLM, 30000);
     const j2 = queue.enqueue(ns, { title: "BadQuote", mime: "text/plain", content: "Alice met Bob.", idempotencyKey: "bq1" });
     await compiler2.runNext(ns);
     expect(queue.status(ns, j2).state).not.toBe("completed");

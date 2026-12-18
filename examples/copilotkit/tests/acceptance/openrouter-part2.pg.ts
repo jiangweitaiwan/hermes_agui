@@ -66,28 +66,23 @@ test("real PostgreSQL fences pending/running work, concurrent retrieval, publica
  const key=namespaceKey(ns),encoder=embeddingClient({registry:config,role:"graph_embedding"});
  await wiki.pool.query(`INSERT INTO hermes_agui_runtime.graph_subjects(ns,subject_id,identity_key,wiki_page_id,section_key,data,canonical_name,subject_type,created_at,updated_at)
  VALUES($1,'s','identity','page','section','{}','Synthetic','concept','now','now')`,[key]);
- await wiki.pool.query(`INSERT INTO hermes_agui_runtime.graph_fact_edges(ns,edge_id,from_subject_id,to_subject_id,relation,fact_kind,state_slot_key,semantic_hash,data)
- VALUES($1,'e','s','s','related_to','state','slot',$2,'{}')`,[key,"a".repeat(64)]);
- const modelKey=JSON.stringify([encoder.fingerprint,"edge-narrative-v3"]);
- const insert=(model:string)=>wiki.pool.query(`INSERT INTO hermes_agui_runtime.graph_edge_embeddings VALUES($1,'e',$2,2048,$4,$3,'now')`,[key,model,"a".repeat(64),vector]);
+ await wiki.pool.query(`INSERT INTO hermes_agui_runtime.graph_events(ns,event_id,data) VALUES($1,'ev','{}')`,[key]);
+ const modelKey=JSON.stringify([encoder.fingerprint,"event-narrative-v4"]);
+ const insert=(model:string)=>wiki.pool.query(`INSERT INTO hermes_agui_runtime.graph_event_embeddings VALUES($1,'ev',$2,2048,$4,$3,'now')`,[key,model,"a".repeat(64),vector]);
  const writer=await wiki.pool.connect();
  try{
   await writer.query("BEGIN");
-  await writer.query(`INSERT INTO hermes_agui_runtime.graph_edge_embeddings VALUES($1,'e',$2,2048,$4,$3,'now')`,[key,modelKey,"a".repeat(64),vector]);
+  await writer.query(`INSERT INTO hermes_agui_runtime.graph_event_embeddings VALUES($1,'ev',$2,2048,$4,$3,'now')`,[key,modelKey,"a".repeat(64),vector]);
   await expect(store.rollback(original.release_id,2,"test","concurrent ingest")).rejects.toThrow(/Graph execution running/);
   await writer.query("COMMIT");
  }finally{writer.release();}
  await expect(store.rollback(original.release_id,2,"test","unsafe rollback")).rejects.toThrow(/Graph vectors already exist/);
  expect((await store.active()).release_id).toBe(activated.release_id);
  // Test fixture cleanup only: production code never clears graph data.
- await wiki.pool.query("DELETE FROM hermes_agui_runtime.graph_edge_embeddings");
- const revision=randomUUID();
- await wiki.pool.query(`INSERT INTO hermes_agui_runtime.graph_revisions VALUES($1,'page',$2,'test-object','1',$3,1)`,[key,revision,"a".repeat(64)]);
- await wiki.pool.query(`INSERT INTO hermes_agui_runtime.graph_pages VALUES($1,'page',$2)`,[key,revision]);
- await wiki.pool.query(`INSERT INTO hermes_agui_runtime.graph_sections VALUES($1,'page',0,'synthetic','{}')`,[key]);
- await wiki.pool.query(`INSERT INTO hermes_agui_runtime.graph_embeddings VALUES($1,'page',0,$2,$3,$4)`,[key,revision,JSON.stringify([encoder.fingerprint,"wiki-sections-v1"]),vector]);
- await expect(store.rollback(original.release_id,2,"test","wiki vectors block rollback")).rejects.toThrow(/Graph vectors already exist/);
- await wiki.pool.query("DELETE FROM hermes_agui_runtime.graph_embeddings");
+ await wiki.pool.query("DELETE FROM hermes_agui_runtime.graph_event_embeddings");
+ await wiki.pool.query(`INSERT INTO hermes_agui_runtime.graph_wiki_identity_embeddings(ns,subject_id,revision,model,dimension,vector,content_hash,indexed_at) VALUES($1,'s','rev-1',$2,2048,$4,$3,'now')`,[key,JSON.stringify([encoder.fingerprint,"wiki-identity-v5"]),"a".repeat(64),vector]);
+ await expect(store.rollback(original.release_id,2,"test","wiki identity vectors block rollback")).rejects.toThrow(/Graph vectors already exist/);
+ await wiki.pool.query("DELETE FROM hermes_agui_runtime.graph_wiki_identity_embeddings");
  await store.rollback(original.release_id,2,"test","empty rollback");
  await expect(insert(modelKey)).rejects.toThrow(/Incompatible Graph vector/);
  expect((await store.active()).release_id).toBe(original.release_id);

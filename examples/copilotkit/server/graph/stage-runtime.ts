@@ -1,4 +1,3 @@
-import { matcherAlgorithmVersion } from "./subject-matcher";
 import { systemPrompt } from "../llm/prompts/registry";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { canonical } from "../llm/config";
@@ -22,11 +21,10 @@ export async function ingestStage<T>(stage:IngestStage,source:RawSource,input:un
   const superseded=history.filter(a=>a.stage===stage && a.status==="superseded").at(-1)?.id;
   let taskConfig:unknown=c.configHash;
   try { const config=JSON.parse(c.configHash);taskConfig=config[stage]??(config.parser?"deterministic":config); }catch { /* Injected clients use an opaque fingerprint. */ }
-  if(stage==="subject_matcher")taskConfig={algorithm:matcherAlgorithmVersion};
-  const taskId=({parser:"v2-parser",relation_abstractor:"v2-relations"} as Partial<Record<IngestStage,string>>)[stage];
+  const taskId=({parser:"ingest-parser",relation_abstractor:"ingest-abstractor"} as Partial<Record<IngestStage,string>>)[stage];
   const promptHash=taskId?digest(systemPrompt(taskId)):undefined;
   const identity=digest(canonical({stage,superseded,sourceHash:source.hash,sourceVersion:source.version,input,upstream,configHash:taskConfig,
-    promptHash,schema:"1",validator:validatorVersion,algorithm:stage==="subject_matcher"?matcherAlgorithmVersion:undefined,ns:c.job.ns}));
+    promptHash,schema:"1",validator:validatorVersion,ns:c.job.ns}));
   const latest=history.filter(a=>a.stage===stage).at(-1);
   const prior=latest?.status==="accepted"?await c.store.get(c.job.id,latest.id):latest;
   if(reuse && prior?.status==="accepted" && prior.identity===identity && prior.checkpoint!==undefined){

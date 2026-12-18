@@ -1,72 +1,210 @@
-import { validateRelation } from "../llm/validation/relation";
-import { requireAccepted } from "../llm/validation/pipeline";
 import { promptFor } from "../llm/prompts/registry";
-import type { CompilerLLM } from "./compiler";
-import type { Parsed } from "./parser";
-import { evidence } from "./parser";
-import type { RawSource } from "./ingest-queue";
-import type { Match } from "./subject-matcher";
-import { EdgeSchema, type FactEdge, type MemoryEvent } from "./v2-types";
-import { resolveTime, type ReferenceTime } from "./temporal-resolver";
-import { digest } from "./wiki-store";
 import { outputSchema } from "../llm/schema/registry";
-import { RelationOutputSchema as Output } from "../llm/schema/relations";
-export async function abstractRelations(llm: CompilerLLM, parsed: Parsed, matches: Match[], source: RawSource, reference: ReferenceTime | undefined, signal: AbortSignal) {
-  if (!parsed.narratives.length) return {events:[],edges:[]};
-  const output = Output.parse(await llm.json("v2-relations", { schema:outputSchema(Output),
-    subjects:parsed.subjects,narratives:parsed.narratives,
-    rule: promptFor("v2-relations").rule },signal));
-  const subjects = new Map(matches.map(m => [m.ref,m.subject]));
-  const times = narrativeTimes(parsed,reference);
-  const events = new Map<string,MemoryEvent>(); const edges: FactEdge[] = [];
-  for (const proposal of output.edges) {
-    requireAccepted(validateRelation(parsed,proposal));
-    const n = parsed.narratives.find(n => n.ref === proposal.narrativeRef);
-    const from = subjects.get(proposal.fromRef), to = subjects.get(proposal.toRef);
-    if (!n || !n.subjectRefs.includes(proposal.fromRef) || !n.subjectRefs.includes(proposal.toRef)) throw new Error("Relation outside narrative");
-    if (!from || !to) throw new Error("Unresolved relation subject");
-    const time = times.get(n.ref)!;
-    const eventId = `event_${digest(JSON.stringify([source.hash,n.eventRef,reference?.instant ?? source.id])).slice(0,32)}`;
-    if (!events.has(eventId)) events.set(eventId,{eventId,title:n.text,summary:n.text,time,
-      narrative:[...new Set(parsed.narratives.filter(m=>m.eventRef===n.eventRef).map(m=>m.text))].join("\n").slice(0,8000)});
-    const relation = legacyRelation(proposal.relationLabel);
-    const factKind = proposal.factKind === "state" ? "state" : "event";
-    const relationType = proposal.factKind === "event" ? "action" : proposal.factKind;
-    const stateProperty = proposal.stateProperty ? normalizeStateProperty(proposal.stateProperty) : undefined;
-    const semanticHash = digest(JSON.stringify([from.subjectId,to.subjectId,relation,proposal.description,factKind,time,
-      // Unknown time cannot establish that independent sessions describe the same event.
-      time.occurredFrom ? null : [source.id,n.ref],relationType,proposal.relationLabel]));
-    edges.push(EdgeSchema.parse({ edgeId:`edge_${semanticHash}`,eventId,fromSubjectId:from.subjectId,toSubjectId:to.subjectId,
-      relation,relationType,relationLabel:proposal.relationLabel,description:proposal.description,factKind,
-      stateSlotKey:stateProperty ? `${from.subjectId}:${stateProperty}` : undefined,time,observedAt:reference?.instant,
-      recordedAt:new Date().toISOString(),certainty:proposal.certainty,status:proposal.certainty === "disputed" ? "disputed":"active",semanticHash,attribution:evidence(source,{quote:n.quote,position:n.position}).attribution,
-      evidence:[evidence(source,{quote:n.quote,position:n.position})] }));
-  }
-  return {events:[...events.values()],edges};
+import { V5RelationOutputSchema } from "../llm/schema/v5-relations";
+import type { V5Parsed } from "../llm/schema/v5-parser";
+import type { CompilerLLM } from "./compiler";
+import type { RawSource } from "./ingest-queue";
+import { evidence } from "./ingest-parser";
+import { resolveTime, type ReferenceTime } from "./temporal-resolver";
+import { EdgeSchema, EventSchema, type FactEdge, type MemoryEvent, type Subject } from "./graph-types";
+import { EventMembershipSchema, type EventMembership } from "./graph-types";
+import { digest } from "./wiki-store";
+
+export interface AssembledEvents {
+  events: MemoryEvent[];
+  memberships: EventMembership[];
+  narrativeEventIds: Map<string, string>;
+  narrativeTimes: Map<string, ReturnType<typeof resolveTime>>;
 }
 
-function narrativeTimes(parsed:Parsed,reference:ReferenceTime|undefined) {
-  const times = new Map<string,ReturnType<typeof resolveTime>>();
-  for (const narrative of parsed.narratives) {
-    if (narrative.anchorRef && !times.has(narrative.anchorRef)) throw new Error("Missing temporal anchor");
-    if (narrative.anchorRef && !times.get(narrative.anchorRef)?.occurredFrom) {
-      times.set(narrative.ref,{timePrecision:"relative",originalTimeText:narrative.timeText,confidence:"uncertain"}); continue;
+/** Deterministic Event Assembler: builds Events and EventMemberships independently of Abstractor edges. */
+export function assembleV5Events(
+  parsed: V5Parsed,
+  subjectsByRef: Map<string, Subject>,
+  source: RawSource,
+  reference: ReferenceTime | undefined,
+): AssembledEvents {
+  const narrativeTimes = new Map<string, ReturnType<typeof resolveTime>>();
+  for (const n of parsed.narratives) {
+    if (n.anchorRef && !narrativeTimes.has(n.anchorRef)) {
+      throw new Error(`Missing temporal anchor: ${n.anchorRef}`);
     }
-    times.set(narrative.ref, resolveTime(narrative.timeText,reference,narrative.anchorRef ? times.get(narrative.anchorRef)?.occurredFrom : undefined));
+    if (n.anchorRef && !narrativeTimes.get(n.anchorRef)?.occurredFrom) {
+      narrativeTimes.set(n.ref, {
+        timePrecision: "relative",
+        originalTimeText: n.timeText || undefined,
+        confidence: "uncertain",
+      });
+      continue;
+    }
+    narrativeTimes.set(
+      n.ref,
+      resolveTime(n.timeText, reference, n.anchorRef ? narrativeTimes.get(n.anchorRef)?.occurredFrom : undefined),
+    );
   }
-  return times;
+
+  const events = new Map<string, MemoryEvent>();
+  const memberships: EventMembership[] = [];
+  const narrativeEventIds = new Map<string, string>();
+
+  // Group narratives by eventRef while preserving source/version isolation in eventId.
+  const byEventRef = new Map<string, V5Parsed["narratives"]>();
+  for (const n of parsed.narratives) {
+    byEventRef.set(n.eventRef, [...(byEventRef.get(n.eventRef) ?? []), n]);
+  }
+
+  for (const [eventRef, group] of byEventRef) {
+    const first = group[0];
+    const time = narrativeTimes.get(first.ref)!;
+    const eventId = `event_${digest(JSON.stringify(["v5", source.id, source.version, eventRef])).slice(0, 32)}`;
+    const combinedNarrative = [...new Set(group.map(g => g.text))].join("\n").slice(0, 8000);
+    events.set(
+      eventId,
+      EventSchema.parse({
+        eventId,
+        title: first.text,
+        summary: first.text,
+        time,
+        narrative: combinedNarrative,
+      }),
+    );
+
+    const seenMembership = new Set<string>();
+    for (const n of group) {
+      narrativeEventIds.set(n.ref, eventId);
+      const ev = evidence(source, { quote: n.quote, position: n.position });
+      const nTime = narrativeTimes.get(n.ref)!;
+      for (const subjectRef of n.subjectRefs) {
+        const subject = subjectsByRef.get(subjectRef);
+        if (!subject) throw new Error(`Unresolved narrative subjectRef: ${subjectRef}`);
+        const key = `${eventId}:${subject.subjectId}:${ev.quoteHash}`;
+        if (seenMembership.has(key)) continue;
+        seenMembership.add(key);
+        memberships.push(
+          EventMembershipSchema.parse({
+            eventId,
+            subjectId: subject.subjectId,
+            narrativeText: n.text,
+            time: nTime,
+            evidence: ev,
+          }),
+        );
+      }
+    }
+  }
+
+  return { events: [...events.values()], memberships, narrativeEventIds, narrativeTimes };
 }
 
-// Exact labels only: unknown semantics must not be forced into a legacy category.
-function legacyRelation(label:string):FactEdge["relation"] {
-  const labels:Record<string,FactEdge["relation"]>={
-    reported_issue:"reported_issue",caused_degradation:"caused_degradation",rolled_back:"rolled_back",
-    restored:"restored",drafted:"drafted",delivered_to:"delivered_to",deployed_version:"deployed_version",
-    "報告問題":"reported_issue","導致退化":"caused_degradation","回滾":"rolled_back",
-    "恢復":"restored","草擬":"drafted","交付":"delivered_to","部署版本":"deployed_version",
+/** V5 Relation Abstractor: only cross-subject action/association Fact Edges; skips LLM if no multi-subject narratives. */
+export async function abstractV5Relations(
+  llm: CompilerLLM,
+  parsed: V5Parsed,
+  subjectsByRef: Map<string, Subject>,
+  assembled: AssembledEvents,
+  source: RawSource,
+  reference: ReferenceTime | undefined,
+  signal: AbortSignal,
+): Promise<FactEdge[]> {
+  const multiSubjectNarratives = parsed.narratives.filter(n => new Set(n.subjectRefs).size >= 2);
+  if (!multiSubjectNarratives.length) return [];
+
+  const output = V5RelationOutputSchema.parse(
+    await llm.json(
+      "ingest-abstractor",
+      {
+        schema: outputSchema(V5RelationOutputSchema),
+        subjects: parsed.wikis.map(w => ({ ref: w.ref, name: w.name, type: w.type, identity: w.identity })),
+        narratives: multiSubjectNarratives,
+        rule: promptFor("ingest-abstractor").rule,
+      },
+      signal,
+    ),
+  );
+
+  const byRef = new Map(parsed.narratives.map(n => [n.ref, n]));
+  const edges: FactEdge[] = [];
+  const seenEdgeIds = new Set<string>();
+
+  for (const proposal of output.edges) {
+    if (proposal.fromRef === proposal.toRef) {
+      throw new Error("V5 forbids self-edge relations");
+    }
+    const n = byRef.get(proposal.narrativeRef);
+    if (!n || !n.subjectRefs.includes(proposal.fromRef) || !n.subjectRefs.includes(proposal.toRef)) {
+      throw new Error("Relation outside narrative subjectRefs");
+    }
+    const from = subjectsByRef.get(proposal.fromRef);
+    const to = subjectsByRef.get(proposal.toRef);
+    if (!from || !to) throw new Error("Unresolved relation subject");
+    if (from.subjectId === to.subjectId) {
+      throw new Error("V5 forbids self-edge on resolved Subject IDs");
+    }
+
+    const time = assembled.narrativeTimes.get(n.ref)!;
+    const eventId = assembled.narrativeEventIds.get(n.ref)!;
+    const relation = legacyRelation(proposal.relationLabel);
+    const ev = evidence(source, { quote: n.quote, position: n.position });
+    const semanticHash = digest(
+      JSON.stringify([
+        "v5",
+        from.subjectId,
+        to.subjectId,
+        relation,
+        proposal.description,
+        "event",
+        time,
+        time.occurredFrom ? null : [source.id, n.ref],
+        proposal.relationType,
+        proposal.relationLabel,
+      ]),
+    );
+    const edgeId = `edge_${semanticHash}`;
+    if (seenEdgeIds.has(edgeId)) continue;
+    seenEdgeIds.add(edgeId);
+
+    edges.push(
+      EdgeSchema.parse({
+        edgeId,
+        eventId,
+        fromSubjectId: from.subjectId,
+        toSubjectId: to.subjectId,
+        relation,
+        relationType: proposal.relationType,
+        relationLabel: proposal.relationLabel,
+        description: proposal.description,
+        factKind: "event",
+        time,
+        observedAt: reference?.instant,
+        recordedAt: new Date().toISOString(),
+        certainty: proposal.certainty,
+        status: proposal.certainty === "disputed" ? "disputed" : "active",
+        attribution: ev.attribution,
+        semanticHash,
+        evidence: [ev],
+      }),
+    );
+  }
+
+  return edges;
+}
+
+function legacyRelation(label: string): FactEdge["relation"] {
+  const labels: Record<string, FactEdge["relation"]> = {
+    reported_issue: "reported_issue",
+    caused_degradation: "caused_degradation",
+    rolled_back: "rolled_back",
+    restored: "restored",
+    drafted: "drafted",
+    delivered_to: "delivered_to",
+    deployed_version: "deployed_version",
+    "報告問題": "reported_issue",
+    "導致退化": "caused_degradation",
+    "回滾": "rolled_back",
+    "恢復": "restored",
+    "草擬": "drafted",
+    "交付": "delivered_to",
+    "部署版本": "deployed_version",
   };
   return labels[label.normalize("NFKC").trim().toLowerCase()] ?? "related_to";
-}
-function normalizeStateProperty(property:string) {
-  return ({current_version:"deployed_version",deployment_version:"deployed_version"} as Record<string,string>)[property] ?? property;
 }

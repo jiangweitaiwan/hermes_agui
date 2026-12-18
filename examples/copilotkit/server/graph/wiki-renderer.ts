@@ -1,9 +1,14 @@
 import { stringify } from "yaml";
-import type { Attribute, Subject } from "./v2-types";
-import type { WikiStateClaim } from "./v5-types";
-import type { Page } from "./types";
+import type { Attribute, Subject } from "./graph-types";
+import type { WikiStateClaim } from "./graph-types";
+import type { Namespace, Page } from "./types";
+import type { RawSource } from "./ingest-queue";
 import type { Publication } from "./ingest-store";
 import { parsePage } from "./markdown";
+
+export function sourceProvenance(source: RawSource, ns: Namespace): Page["sources"][number] {
+  return source.provenance ?? { kind: "document", botId: source.botId ?? ns.botId, sourceId: source.id, version: source.version, hash: source.hash, title: source.title };
+}
 
 export interface V5WikiRenderOptions {
   summary?: string;

@@ -121,7 +121,7 @@ test.skipIf(!database)("PostgreSQL HTTP documents persist versions/owners/jobs; 
   } finally {await store.pool.query("UPDATE hermes_agui_runtime.deployment_fence SET jobs_closed=false");}
   const claim=(await queue.claim({...ns,visibility:"project_shared"},undefined,undefined,updated.jobId))!;
   expect((await f.call(`a/documents/${first.sourceId}?visibility=project_shared`,"DELETE")).status).toBe(200);
-  await expect(queue.publish({...ns,visibility:"project_shared"},claim,[],()=>{})).rejects.toThrow();
+  await expect(queue.publish({...ns,visibility:"project_shared"},claim,{pages:[],compilerVersion:"v5",subjects:[],events:[],edges:[],attributes:[]},()=>{})).rejects.toThrow();
   expect((await f.call(`a/jobs/${updated.jobId}/retry`,"POST",{visibility:"project_shared"})).status).toBe(409);
   expect((await(await f.call("a/documents")).json()).documents.some((d:any)=>d.sourceId===first.sourceId)).toBe(false);
 });

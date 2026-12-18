@@ -5,12 +5,12 @@ import { afterEach, describe, expect, test } from "vitest";
 import { WikiStore, namespaceKey } from "../server/graph/wiki-store";
 import { DocumentIngestor } from "../server/graph/ingest-queue";
 import { WikiCompiler, type CompilerLLM } from "../server/graph/compiler";
-import { V2RetrievalStore } from "../server/graph/v2-retrieval-store";
+import { V2RetrievalStore } from "../server/graph/graph-retrieval-store";
 import { WikiIdentityVectorIndex } from "../server/graph/wiki-identity-embedding";
 import { DreamingWorker } from "../server/graph/dreaming-worker";
 import { DreamingMerger } from "../server/graph/dreaming-merger";
 import { resolveCanonicalSubject, membersOf } from "../server/graph/canonical-store";
-import { sqliteGraphConnection } from "../server/graph/v2-store";
+import { sqliteGraphConnection } from "../server/graph/graph-store";
 import type { Encoder } from "../server/graph/embedding";
 import type { Namespace } from "../server/graph/types";
 
@@ -58,7 +58,7 @@ describe("Part 2 & Part 3: V5 Dreaming Pipeline, Canonical Redirects, Atomic Mer
     // Ingest S1 (FeatureHub) and S2 (FH = FeatureHub) and S4 (FeatureHub Cache)
     const ingestLLM: CompilerLLM = {
       async json(stage, data: any) {
-        if (stage === "v5-parser") {
+        if (stage === "ingest-parser") {
           const content = String(data.content);
           if (content.includes("事件驅動架構")) {
             return {
@@ -99,7 +99,7 @@ describe("Part 2 & Part 3: V5 Dreaming Pipeline, Canonical Redirects, Atomic Mer
       },
     };
 
-    const compiler = new WikiCompiler(queue, ingestLLM, 30000, "v5");
+    const compiler = new WikiCompiler(queue, ingestLLM, 30000);
     const j1 = queue.enqueue(ns, { title: "S1", mime: "text/plain", content: "FeatureHub 採用事件驅動架構。2026-12-15 部署 v2.1。", idempotencyKey: "s1" });
     await compiler.runNext(ns);
     expect(queue.status(ns, j1).state).toBe("completed");
@@ -118,7 +118,7 @@ describe("Part 2 & Part 3: V5 Dreaming Pipeline, Canonical Redirects, Atomic Mer
     let verifierCalls = 0;
     const badCiteLLM: CompilerLLM = {
       async json(stage) {
-        if (stage === "v5-verifier") {
+        if (stage === "dreaming-verifier") {
           verifierCalls++;
           return { decision: "same", reason: "hallucinated", supportingEvidenceRefs: ["L:fake_ref"] };
         }
@@ -136,7 +136,7 @@ describe("Part 2 & Part 3: V5 Dreaming Pipeline, Canonical Redirects, Atomic Mer
 
     const goodDreamLLM: CompilerLLM = {
       async json(stage, data: any) {
-        if (stage === "v5-verifier") {
+        if (stage === "dreaming-verifier") {
           const leftRef = data.left.evidence[0].ref;
           const rightRef = data.right.evidence[0].ref;
           return {
@@ -145,7 +145,7 @@ describe("Part 2 & Part 3: V5 Dreaming Pipeline, Canonical Redirects, Atomic Mer
             supportingEvidenceRefs: [leftRef, rightRef],
           };
         }
-        if (stage === "v5-rewriter") {
+        if (stage === "dreaming-rewriter") {
           return {
             canonicalName: "FeatureHub",
             aliases: ["FH"],

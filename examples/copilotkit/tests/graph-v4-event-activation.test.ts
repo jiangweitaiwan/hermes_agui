@@ -6,15 +6,15 @@ import { describe, expect, test } from "vitest";
 import { WikiStore, digest, namespaceKey } from "../server/graph/wiki-store";
 import { DocumentIngestor } from "../server/graph/ingest-queue";
 import { WikiGraphProvider } from "../server/graph/provider";
-import { writeGraphSqlite } from "../server/graph/v2-store";
+import { writeV5GraphSqlite } from "../server/graph/graph-store";
 import { EventVectorIndex, eventEmbeddingText } from "../server/graph/event-embedding";
 import { KeywordMatcher } from "../server/graph/keyword-matcher";
 import { EventExpander } from "../server/graph/event-expander";
 import { QueryParser } from "../server/graph/query-parser";
-import { VectorIndex, type Encoder } from "../server/graph/embedding";
+import type { Encoder } from "../server/graph/embedding";
 import { createGraphMemory } from "../server/graph-memory";
 import type { Namespace } from "../server/graph/types";
-import type { FactEdge, MemoryEvent, Subject } from "../server/graph/v2-types";
+import type { FactEdge, MemoryEvent, Subject } from "../server/graph/graph-types";
 
 const ns: Namespace = { principal: "alice", projectId: "proj-1", botId: "bot-a", visibility: "bot_private" };
 const sharedNs: Namespace = { principal: "alice", projectId: "proj-1", botId: "bot-a", visibility: "project_shared" };
@@ -114,14 +114,14 @@ describe("Part 1: Event embedding, readiness, backfill idempotency, revocation",
         time: { timePrecision: "day", occurredFrom: "2026-11-10T00:00:00.000Z", confidence: "certain" },
       };
       const edge = mkEdge("edge_1", "evt_1", "sub_hub", "sub_alice", "Alice 回報 FeatureHub 快取異常", src, "FeatureHub 快取異常由 Alice 回報");
-      writeGraphSqlite(f.store.db, namespaceKey(ns), { subjects: [sHub, sAlice], events: [ev], edges: [edge], attributes: [] }, src);
+      writeV5GraphSqlite(f.store.db, namespaceKey(ns), { pages: [], compilerVersion: "v5", subjects: [sHub, sAlice], events: [ev], edges: [edge], attributes: [] }, src);
 
       const embedCalls: string[][] = [];
       const encoder: Encoder = {
         model: "fake-embed", dimension: 3, version: "1", fingerprint: "fp-1",
         embed: async texts => { embedCalls.push(texts); return texts.map(() => [1, 0, 0]); },
       };
-      const provider = new WikiGraphProvider(f.store, 5000, { vectors: new VectorIndex(f.store, encoder) });
+      const provider = new WikiGraphProvider(f.store, 5000, { encoder });
       const idx = provider.eventVectors!;
 
       // Before indexing
@@ -167,9 +167,9 @@ describe("Part 2: KeywordMatcher (no Subject Embedding, no LLM)", () => {
       const sShared = mkSubject("sub_shared", "FeatureHub Shared", "system");
       const sRevoked = mkSubject("sub_revoked", "RevokedService", "system");
 
-      writeGraphSqlite(f.store.db, namespaceKey(ns), { subjects: [sHub, sHubExt, sSearch, sAi], events: [], edges: [], attributes: [] }, src1);
-      writeGraphSqlite(f.store.db, namespaceKey(sharedNs), { subjects: [sShared], events: [], edges: [], attributes: [] }, src2);
-      writeGraphSqlite(f.store.db, namespaceKey(ns), { subjects: [sRevoked], events: [], edges: [], attributes: [] }, srcRevoked);
+      writeV5GraphSqlite(f.store.db, namespaceKey(ns), { pages: [], compilerVersion: "v5", subjects: [sHub, sHubExt, sSearch, sAi], events: [], edges: [], attributes: [] }, src1);
+      writeV5GraphSqlite(f.store.db, namespaceKey(sharedNs), { pages: [], compilerVersion: "v5", subjects: [sShared], events: [], edges: [], attributes: [] }, src2);
+      writeV5GraphSqlite(f.store.db, namespaceKey(ns), { pages: [], compilerVersion: "v5", subjects: [sRevoked], events: [], edges: [], attributes: [] }, srcRevoked);
       new DocumentIngestor(f.store).revoke(ns, srcRevoked.id);
 
       const provider = new WikiGraphProvider(f.store, 5000);
@@ -258,7 +258,7 @@ describe("Part 3: §14.1 Spreading Fixture & EventExpander invariants", () => {
       mkEdge("e6_1", "E6", "s_bob", "s_recovery", "Bob verified Recovery", src, "E6: Bob—Recovery"),
       mkEdge("e7_1", "E7", "s_unrel_proj", "s_unrel_inc", "UnrelatedProject had UnrelatedIncident", src, "E7: UnrelatedProject—UnrelatedIncident"),
     ];
-    writeGraphSqlite(f.store.db, namespaceKey(ns), { subjects, events, edges, attributes: [] }, src);
+    writeV5GraphSqlite(f.store.db, namespaceKey(ns), { pages: [], compilerVersion: "v5", subjects, events, edges, attributes: [] }, src);
 
     // Publish Wiki page for FeatureHub so Wiki lookup is also exercised
     f.store.import(ns, [{
@@ -278,7 +278,7 @@ describe("Part 3: §14.1 Spreading Fixture & EventExpander invariants", () => {
       }),
     };
 
-    const provider = new WikiGraphProvider(f.store, 5000, { vectors: new VectorIndex(f.store, encoder) });
+    const provider = new WikiGraphProvider(f.store, 5000, { encoder });
     await provider.eventVectors!.update(ns, AbortSignal.timeout(5000));
     const parser = new QueryParser({
       json: async () => ({
@@ -367,18 +367,17 @@ describe("Part 3: §14.1 Spreading Fixture & EventExpander invariants", () => {
       };
       const edges: FactEdge[] = [
         mkEdge("e_v1", "ev_v1", "s_alpha", "s_v1", "Alpha deployed v1", src, "Alpha v1 deployed on 2026-11-01", {
-          factKind: "state", stateSlotKey: "s_alpha:deployed_version",
           time: { timePrecision: "day", occurredFrom: "2026-11-01T00:00:00.000Z", confidence: "certain" },
         }),
         mkEdge("e_v2", "ev_v2", "s_alpha", "s_v2", "Alpha deployed v2", src, "Alpha v2 deployed on 2026-11-12", {
-          factKind: "state", stateSlotKey: "s_alpha:deployed_version",
           time: { timePrecision: "day", occurredFrom: "2026-11-12T00:00:00.000Z", confidence: "certain" },
         }),
-        mkEdge("e_self", "ev_cycle", "s_alpha", "s_alpha", "Alpha self loop", src, "Alpha self loop"),
         mkEdge("e_ab", "ev_cycle", "s_alpha", "s_beta", "Alpha to Beta", src, "cycle with Beta"),
         mkEdge("e_ba", "ev_cycle", "s_beta", "s_alpha", "Beta to Alpha", src, "cycle with Beta"),
       ];
-      writeGraphSqlite(f.store.db, namespaceKey(ns), {
+      writeV5GraphSqlite(f.store.db, namespaceKey(ns), {
+        pages: [],
+        compilerVersion: "v5",
         subjects: [sAlpha, sBeta, sV1, sV2],
         events: [evOldState, evNewState, evCycle],
         edges,
@@ -400,18 +399,18 @@ describe("Part 3: §14.1 Spreading Fixture & EventExpander invariants", () => {
           return [1, 0, 0];
         }),
       };
-      const provider = new WikiGraphProvider(f.store, 5000, { vectors: new VectorIndex(f.store, encoder) });
+      const provider = new WikiGraphProvider(f.store, 5000, { encoder });
       await provider.eventVectors!.update(ns, AbortSignal.timeout(5000));
 
-      // Multi-narrative max + threshold inclusive + cycle safety + state slot validity check
+      // Multi-narrative max + threshold inclusive + cycle safety
       const parserMulti = new QueryParser({
         json: async () => ({
           subjects: [{ ref: "a", name: "Alpha" }],
           narratives: [
-            { ref: "n1", text: "version query", subjectRefs: ["a"], intent: "find_state", time: { kind: "current" } },
+            { ref: "n1", text: "version query", subjectRefs: ["a"], intent: "find_event", time: { kind: "unspecified" } },
             { ref: "n2", text: "cycle query", subjectRefs: ["a"], intent: "find_event", time: { kind: "unspecified" } },
           ],
-          temporal: { kind: "current" },
+          temporal: { kind: "unspecified" },
         }),
       });
       const expander = new EventExpander(provider.facts, provider.retriever, parserMulti, provider.eventVectors, {
@@ -426,8 +425,6 @@ describe("Part 3: §14.1 Spreading Fixture & EventExpander invariants", () => {
       // ev_v1 (0.70 inclusive) and ev_cycle (1.0 via narrative 2) activated; ev_v2 NOT recalled into Net
       expect(res.net.events.map(e => e.eventId).sort()).toEqual(["ev_cycle", "ev_v1"]);
       expect(res.net.events.find(e => e.eventId === "ev_cycle")?.matchedNarrativeIndex).toBe(1);
-      // Crucial §8 check: ev_v1's state edge was superseded by ev_v2 in the state slot, so view MUST be downgraded to "history" (NOT "latest")!
-      expect(res.net.edges.find(e => e.edgeId === "e_v1")?.view).toBe("history");
 
       // Wiki-only: subjects present, zero narratives -> no events activated, Wiki section returned
       const parserWikiOnly = new QueryParser({
@@ -441,9 +438,9 @@ describe("Part 3: §14.1 Spreading Fixture & EventExpander invariants", () => {
       expect(wikiRes.net.wikiSections.length).toBe(1);
       expect(wikiRes.net.wikiSections[0].text).toContain("Alpha 是核心排程服務");
 
-      // Atomic budget: maxFactEdges=2 allows ev_v1 (1 edge) but skips ev_cycle (3 edges) atomically without slicing!
+      // Atomic budget: maxFactEdges=1 allows ev_v1 (1 edge) but skips ev_cycle (2 edges) atomically without slicing!
       provider.v4 = new EventExpander(provider.facts, provider.retriever, parserMulti, provider.eventVectors, {
-        eventActivationThreshold: 0.70, eventTopKPerSubject: 3, maxExpansionDepth: 3, maxFactEdges: 2,
+        eventActivationThreshold: 0.70, eventTopKPerSubject: 3, maxExpansionDepth: 3, maxFactEdges: 1,
       });
       const budgetRes = await memory.v4Query(scope, "Alpha version query and cycle query");
       expect(budgetRes.status).toBe("ok");

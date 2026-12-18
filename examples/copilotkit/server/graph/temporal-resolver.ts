@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import type { TimeSchema } from "./v2-types";
+import type { TimeSchema } from "./graph-types";
 export interface ReferenceTime { instant: string; timezone: string }
 /** Calendar arithmetic uses an explicitly supplied local date, never the machine clock. */
 export function resolveTime(originalTimeText: string, reference?: ReferenceTime, previous?: string): z.infer<typeof TimeSchema> {

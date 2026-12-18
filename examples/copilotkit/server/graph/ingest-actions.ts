@@ -8,8 +8,8 @@ import { DocumentIngestor,type Job,type RawSource } from "./ingest-queue";
 import { claimInspection,finishInspection } from "./ingest-inspector-store";
 import { ingestStages, type IngestStage,type StageArtifact } from "./stage-artifact-store";
 import { ingestStage,withStageArtifacts } from "./stage-runtime";
-import { ParserLLMOutputSchema } from "../llm/schema/parser";
-import { validateParserCandidate } from "./parser";
+import { V5ParserLLMOutputSchema } from "../llm/schema/v5-parser";
+import { validateV5ParserCandidate } from "./ingest-parser";
 import type { Namespace } from "./types";
 export interface EvidenceCorrection {path:string;startOffset:number;endOffset:number}
 export async function ingestAction(evolution:MemoryEvolution,ns:Namespace,id:string,action:string,input:{expectedSourceVersion:number;artifactId?:string;stage?:IngestStage;corrections?:EvidenceCorrection[]},actor:string) {
@@ -38,8 +38,16 @@ export async function ingestAction(evolution:MemoryEvolution,ns:Namespace,id:str
   next="pending";
  }catch(error){
   if(error instanceof BotError)throw error;
-  const validation=failure("v2-parser",error);next=validation.verdict==="needs_review"?"needs_review":"failed";diagnostic=JSON.stringify(validation);throw error;
+  const validation=failure("ingest-parser",error);next=validation.verdict==="needs_review"?"needs_review":"failed";diagnostic=JSON.stringify(validation);throw error;
  }finally{await finishInspection(queue,job,next,diagnostic);}
+}
+
+function resolveV5CorrectionTarget(value:any,path:string):{quote?:unknown}|undefined {
+  const top=path.match(/^(wikis|narratives)\[(\d+)\]\.evidence$/);
+  if(top)return value?.[top[1]]?.[Number(top[2])];
+  const nested=path.match(/^wikis\[(\d+)\]\.(attributes|states)\[(\d+)\]\.evidence$/);
+  if(nested)return value?.wikis?.[Number(nested[1])]?.[nested[2]]?.[Number(nested[3])];
+  return undefined;
 }
 
 function evidenceCorrections(last:StageArtifact,source:RawSource,changes:EvidenceCorrection[]) {
@@ -48,8 +56,7 @@ function evidenceCorrections(last:StageArtifact,source:RawSource,changes:Evidenc
   const effective=new Map((last.operation?.corrections as EvidenceCorrection[]??[]).map(c=>[c.path,c]));
   for(const correction of changes)effective.set(correction.path,correction);
   for(const correction of effective.values()){
-   const match=correction.path.match(/^(subjects|narratives|stableAttributes)\[(\d+)\]\.evidence$/);
-   const item=match?value[match[1]]?.[Number(match[2])]:undefined;
+   const item=resolveV5CorrectionTarget(value,correction.path);
    if(!item||typeof item.quote!=="string"||correction.endOffset!==correction.startOffset+item.quote.length||source.content.slice(correction.startOffset,correction.endOffset)!==item.quote)throw new BotError(400,"Evidence does not match source quote");
    if(corrections[correction.path]!==undefined)throw new BotError(400,"Duplicate correction");
    corrections[correction.path]=correction.startOffset;
@@ -60,10 +67,10 @@ function evidenceCorrections(last:StageArtifact,source:RawSource,changes:Evidenc
 async function revalidate(evolution:MemoryEvolution,job:Job,source:RawSource,last:StageArtifact,value:unknown,corrections:Record<string,number>,effective:EvidenceCorrection[],actor:string) {
   const queue=evolution.queue;
   const validate=()=>withStageArtifacts(queue.artifacts,job,compilerConfigHash(evolution.worker.llm),async()=>{
-   await ingestStage("source_admission",source,{classification:source.classification,referenceTime:source.referenceTime},async()=>({hash:source.hash}));
-   await ingestStage("parser",source,{},async()=>{
+   await ingestStage("source_admission",source,{classification:source.classification,referenceTime:source.referenceTime,compilerVersion:"v5"},async()=>({hash:source.hash}));
+   await ingestStage("parser",source,{compilerVersion:"v5"},async()=>{
     await captureGeneration(last.rawOutput!,last.metadata??{provider:"unknown",model:"unknown",durationMs:0});
-    return validateParserCandidate(value,source,corrections);
+    return validateV5ParserCandidate(value,source,corrections);
    });
   },{actor,at:new Date().toISOString(),originalArtifactId:last.id,corrections:effective});
   const release=queue instanceof DocumentIngestor?undefined:await queue.releaseForJob(job);
@@ -74,12 +81,12 @@ async function actionableArtifact(queue:MemoryEvolution["queue"],artifacts:Stage
  const stage=input.stage??"parser",summary=artifacts.filter(a=>a.stage===stage).at(-1);
  const last=summary?await queue.artifacts.get(summary.jobId,summary.id):undefined;
  if(!last||last.id!==input.artifactId||!["failed","needs_review"].includes(last.status))throw new BotError(409,"Artifact changed or is not actionable");
- const start=ingestStages.indexOf(stage);if(start<1||start>3)throw new BotError(409,"Only compiler stages can regenerate");return {stage,last,start};
+ const start=ingestStages.indexOf(stage);if(start<1||start>2)throw new BotError(409,"Only compiler stages can regenerate");return {stage,last,start};
 }
 
 function usableParserRaw(artifact:StageArtifact):boolean {
  if(["OUTPUT_TRUNCATED","OUTPUT_SIZE_LIMIT_EXCEEDED"].includes(artifact.errorCode??""))return false;
  let raw:unknown;
  try{raw=artifact.rawOutput===null?undefined:JSON.parse(artifact.rawOutput);}catch{return false;}
- return ParserLLMOutputSchema.safeParse(raw).success;
+ return V5ParserLLMOutputSchema.safeParse(raw).success;
 }

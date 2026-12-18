@@ -6,23 +6,21 @@ import { describe, expect, test } from "vitest";
 import { WikiStore, digest, namespaceKey } from "../server/graph/wiki-store";
 import { DocumentIngestor } from "../server/graph/ingest-queue";
 import { WikiGraphProvider, loadWiki } from "../server/graph/provider";
-import { writeGraphSqlite } from "../server/graph/v2-store";
+import { writeV5GraphSqlite } from "../server/graph/graph-store";
 import { EventExpander } from "../server/graph/event-expander";
 import { QueryParser } from "../server/graph/query-parser";
 import { RetrievalConfig } from "../server/graph/query-config";
-import { VectorIndex, type Encoder } from "../server/graph/embedding";
+import type { Encoder } from "../server/graph/embedding";
 import { createGraphMemory } from "../server/graph-memory";
 import { MemoryPlanner, extractRecentTurns } from "../server/memory/planner";
-import { V4Storyteller } from "../server/memory/v4-storyteller";
-import { V4Orchestrator, type V4Trace } from "../server/memory/v4-orchestrator";
+import { V4Storyteller } from "../server/memory/storyteller";
+import { V4Orchestrator, type V4Trace } from "../server/memory/retrieval-orchestrator";
 import { RuntimeMemoryManager } from "../server/memory/runtime-memory-manager";
-import { MemoryRetriever } from "../server/memory/retriever";
-import { ContextAssembler } from "../server/memory/assembler";
 import { RuntimeMemoryMiddleware } from "../server/memory/middleware";
 import { prepareRunInput } from "../server/memory/pipeline";
 import { candidate, deployedTaskContract, hash, verifySnapshot, type ControlPolicy } from "../server/llm/control-contract";
 import type { Namespace } from "../server/graph/types";
-import type { FactEdge, MemoryEvent, Subject } from "../server/graph/v2-types";
+import type { FactEdge, MemoryEvent, Subject } from "../server/graph/graph-types";
 
 const ns: Namespace = { principal: "alice", projectId: "proj-1", botId: "bot-a", visibility: "bot_private" };
 
@@ -56,7 +54,16 @@ function buildRuntimeFixture() {
     semanticHash: digest("edge_1"), attribution: "user_stated",
     evidence: [{ sourceId: srcId, sourceVersion: 1, quote: content, quoteHash: digest(content), position: 0, attribution: "user_stated" }],
   };
-  writeGraphSqlite(store.db, key, { subjects: [sHub, sAlice], events: [ev], edges: [edge], attributes: [] }, src);
+  writeV5GraphSqlite(store.db, key, {
+    pages: [], compilerVersion: "v5",
+    subjects: [sHub, sAlice],
+    events: [ev],
+    edges: [edge],
+    attributes: [{
+      attributeId: "attr_hub_1", subjectId: "s_hub", kind: "background", text: "FeatureHub 是功能旗標管理服務",
+      evidence: { sourceId: srcId, sourceVersion: 1, quote: content, quoteHash: digest(content), position: 0, attribution: "user_stated" },
+    }],
+  }, src);
   store.import(ns, [{
     expectedRevision: null,
     markdown: `---\nid: wiki_s_hub\ntitle: FeatureHub\ntype: note\nsources:\n  - kind: document\n    botId: ${ns.botId}\n    sourceId: ${srcId}\n    version: 1\n    hash: ${srcHash}\n    title: incident\ntags: []\nrelated: []\ncreated: 2026-11-10T00:00:00.000Z\nupdated: 2026-11-10T00:00:00.000Z\n---\n# FeatureHub\n\n## Overview\n- FeatureHub 是功能旗標管理服務\n`,
@@ -66,18 +73,18 @@ function buildRuntimeFixture() {
     model: "fake", dimension: 3, version: "1", fingerprint: "fp-rt",
     embed: async texts => texts.map(() => [1, 0, 0]),
   };
-  const provider = new WikiGraphProvider(store, 5000, { vectors: new VectorIndex(store, encoder) });
+  const provider = new WikiGraphProvider(store, 5000, { encoder });
   return { root, store, provider, srcId, close: () => { store.close(); rmSync(root, { recursive: true, force: true }); } };
 }
 
 describe("Part 4: Planner, Storyteller, Dual-section Context, Revalidation & Config", () => {
-  test("Planner skip/timeout/invalid fail-open without calling Parser/Expander/V2 fallback; resume guard works", async () => {
+  test("Planner skip/timeout/invalid fail-open without calling Parser/Expander; resume guard works", async () => {
     const f = buildRuntimeFixture();
     try {
       await f.provider.eventVectors!.update(ns, AbortSignal.timeout(5000));
-      let parserCalls = 0, v2QueryCalls = 0;
+      let parserCalls = 0, queryCalls = 0;
       const origQuery = f.provider.query.bind(f.provider);
-      f.provider.query = async (...args) => { v2QueryCalls++; return origQuery(...args); };
+      f.provider.query = async (...args) => { queryCalls++; return origQuery(...args); };
 
       const parser = new QueryParser({
         json: async () => {
@@ -93,30 +100,24 @@ describe("Part 4: Planner, Storyteller, Dual-section Context, Revalidation & Con
       const memory = createGraphMemory({ provider: f.provider, authorize: () => true });
       const scope = memory.scope({ ...ns, threadId: "t1", runId: "r1" });
       const manager = new RuntimeMemoryManager(
-        new MemoryRetriever(memory),
-        new ContextAssembler(),
-        undefined,
         new V4Orchestrator(memory, plannerSkip, new V4Storyteller(), 5000, t => traces.push(t)),
       );
 
       const ctxSkip = await manager.prepare(scope, "你好！");
       expect(ctxSkip).toEqual({ version: 2, records: [] });
       expect(parserCalls).toBe(0);
-      expect(v2QueryCalls).toBe(0);
+      expect(queryCalls).toBe(0);
       expect(traces[0].plannerDecision).toBe("skip");
 
-      // 2. Planner invalid output -> fail-open, NO fallback to V2
+      // 2. Planner invalid output -> fail-open
       const plannerBad = new MemoryPlanner({ json: async () => ({ retrieve: true }) }); // missing query
       const managerBad = new RuntimeMemoryManager(
-        new MemoryRetriever(memory),
-        new ContextAssembler(),
-        undefined,
         new V4Orchestrator(memory, plannerBad, new V4Storyteller(), 5000, t => traces.push(t)),
       );
       const ctxBad = await managerBad.prepare(scope, "上次那個問題呢？");
       expect(ctxBad).toEqual({ version: 2, records: [] });
       expect(parserCalls).toBe(0);
-      expect(v2QueryCalls).toBe(0);
+      expect(queryCalls).toBe(0);
       expect(traces.at(-1)?.plannerDecision).toBe("failed");
 
       // 3. prepareRunInput bypasses memory on resume and extracts recent turns for normal user runs
@@ -172,9 +173,6 @@ describe("Part 4: Planner, Storyteller, Dual-section Context, Revalidation & Con
       const scope = memory.scope({ ...ns, threadId: "t1", runId: "r1" });
       const traces: V4Trace[] = [];
       const manager = new RuntimeMemoryManager(
-        new MemoryRetriever(memory),
-        new ContextAssembler(),
-        undefined,
         new V4Orchestrator(memory, planner, storyteller, 5000, t => traces.push(t)),
       );
 
@@ -186,10 +184,10 @@ describe("Part 4: Planner, Storyteller, Dual-section Context, Revalidation & Con
       expect(ctx.records[0].content).toContain("[Graph Memory — Event Story]");
       expect(ctx.records[0].content).toContain("FeatureHub 曾發生快取異常，由 Alice 回報。");
       expect(ctx.records[0].content).toContain("Events: ev:");
-      // Section 2: Verbatim Subject Knowledge
-      expect(ctx.records[1].content).toContain("[Graph Memory — Subject Knowledge]");
+      // Section 2: Verbatim Subject Attributes
+      expect(ctx.records[1].content).toContain("[Graph Memory — Subject Attributes]");
       expect(ctx.records[1].content).toContain("FeatureHub 是功能旗標管理服務");
-      expect(ctx.records[1].content).toContain("Sources: wiki:");
+      expect(ctx.records[1].content).toContain("Sources: attr:");
       expect(traces[0].status).toBe("v4_model");
 
       // Hallucinated eventRef -> deterministic facts fallback (clearly labeled)
@@ -197,9 +195,6 @@ describe("Part 4: Planner, Storyteller, Dual-section Context, Revalidation & Con
         json: async () => ({ story: "杜撰故事", eventRefs: ["ev:nonexistent"], wikiRefs: [] }),
       });
       const managerFallback = new RuntimeMemoryManager(
-        new MemoryRetriever(memory),
-        new ContextAssembler(),
-        undefined,
         new V4Orchestrator(memory, planner, badStory, 5000),
       );
       const fbCtx = await managerFallback.prepare(scope, "FeatureHub 快取異常");
@@ -214,9 +209,6 @@ describe("Part 4: Planner, Storyteller, Dual-section Context, Revalidation & Con
         },
       });
       const managerRevoke = new RuntimeMemoryManager(
-        new MemoryRetriever(memory),
-        new ContextAssembler(),
-        undefined,
         new V4Orchestrator(memory, planner, revokingStory, 5000),
       );
       const revokedCtx = await managerRevoke.prepare(scope, "FeatureHub 快取異常");
@@ -224,29 +216,27 @@ describe("Part 4: Planner, Storyteller, Dual-section Context, Revalidation & Con
     } finally { f.close(); }
   });
 
-  test("RetrievalConfig v4 validation, loadWiki v4 wiring, and LLM Management prompt publish compatibility", () => {
-    // Config defaults to v2, requires queryParser for v4
-    expect(RetrievalConfig.parse({}).retrievalMode).toBe("v2");
-    expect(() => RetrievalConfig.parse({ retrievalMode: "v4" })).toThrow(/V4 requires explicit queryParser/);
+  test("RetrievalConfig strict validation, loadWiki single-pipeline wiring, and LLM Management prompt publish contract", () => {
+    // Rejects retired retrievalMode / v4 keys, parses strict retrieval config
+    expect(() => RetrievalConfig.parse({ retrievalMode: "v4" })).toThrow();
+    expect(() => RetrievalConfig.parse({ v4: {} })).toThrow();
     const parsed = RetrievalConfig.parse({
-      retrievalMode: "v4",
       queryParser: { baseUrl: "https://example.com/v1", model: "m", keyEnv: "K" },
     });
-    expect(parsed.retrievalMode).toBe("v4");
+    expect(parsed.queryParser).toMatchObject({ model: "m" });
 
-    // loadWiki configures v4 without configuring v3 structured retriever
+    // loadWiki configures single retrieval pipeline
     const root = mkdtempSync(join(realpathSync(tmpdir()), "v4-cfg-"));
     const prevKey = process.env.V4_TEST_LLM_KEY;
     process.env.V4_TEST_LLM_KEY = "test-key";
     try {
       const p = loadWiki({
-        enabled: true, dataRoot: root, retrievalMode: "v4",
+        enabled: true, dataRoot: root,
         queryParser: { baseUrl: "https://example.com/v1", model: "m", keyEnv: "V4_TEST_LLM_KEY" },
       }) as WikiGraphProvider;
       expect(p.v4).toBeDefined();
       expect(p.planner).toBeDefined();
       expect(p.v4Storyteller).toBeDefined();
-      expect(p.structured).toBeUndefined();
       p.close();
     } finally {
       if (prevKey === undefined) delete process.env.V4_TEST_LLM_KEY;
@@ -254,9 +244,9 @@ describe("Part 4: Planner, Storyteller, Dual-section Context, Revalidation & Con
       rmSync(root, { recursive: true, force: true });
     }
 
-    // LLM Management: v4-planner and v4-story editable prompts publish cleanly & contract includes compatible v3/legacy hashes
+    // LLM Management: retrieve-planner and retrieve-storyteller editable prompts publish cleanly with strict contract
     const contract = deployedTaskContract();
-    expect(contract.compatibleTaskFingerprints.length).toBe(3);
+    expect(contract.compatibleTaskFingerprints).toEqual([]);
     const llm = {
       version: 1 as const,
       providers: [{ id: "p1", driver: "openai-compatible" as const, baseUrl: "https://api.example.com/v1", keyEnv: "K", capabilities: ["chat" as const, "structured_output" as const, "embedding" as const] }],
@@ -271,8 +261,8 @@ describe("Part 4: Planner, Storyteller, Dual-section Context, Revalidation & Con
       ],
     };
     const policy: ControlPolicy = { mode: "managed", scope: "deployment", admins: ["admin"], approved: llm };
-    const snap = candidate(llm, policy, { "v4-planner": "Prefer retrieving for project history.", "v4-story": "Keep concise." });
-    expect(verifySnapshot(snap, hash(snap), policy).tasks["v4-planner"]).toBeDefined();
-    expect(verifySnapshot(snap, hash(snap), policy).tasks["v4-story"]).toBeDefined();
+    const snap = candidate(llm, policy, { "retrieve-planner": "Prefer retrieving for project history.", "retrieve-storyteller": "Keep concise." });
+    expect(verifySnapshot(snap, hash(snap), policy).tasks["retrieve-planner"]).toBeDefined();
+    expect(verifySnapshot(snap, hash(snap), policy).tasks["retrieve-storyteller"]).toBeDefined();
   });
 });

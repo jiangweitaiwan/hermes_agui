@@ -1,7 +1,7 @@
 import type { Job } from "./ingest-queue";
 import type { GenerationMetadata } from "../llm/generation";
 import type { ValidationResult } from "../llm/validation/pipeline";
-export const ingestStages = ["source_admission","parser","subject_matcher","relation_abstractor","wiki_merge","publication","embedding"] as const;
+export const ingestStages = ["source_admission","parser","relation_abstractor","wiki_merge","publication","embedding"] as const;
 export type IngestStage = typeof ingestStages[number];
 export interface StageArtifact {
   id: string; jobId: string; stage: IngestStage; attempt: number; status: string;

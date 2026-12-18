@@ -1,16 +1,24 @@
 import { EmbeddingBudgets, type EmbeddingBudgetValues } from "./budgets";
 import { digest, namespaceKey } from "./wiki-store";
 import { boundedEmbedding, validVector, type Encoder } from "./embedding";
-import { decode, type V2RetrievalStore } from "./v2-retrieval-store";
-import { queryEmbeddingTextV3 } from "./edge-embedding";
-import { EventSchema, type MemoryEvent } from "./v2-types";
+import { decode, type V2RetrievalStore } from "./graph-retrieval-store";
+import { EventSchema, type MemoryEvent } from "./graph-types";
 import type { Namespace } from "./types";
 
-/** Original Ingest Parser narrative of the event. Legacy events stored the (first) parser narrative as summary. */
+export function queryEmbeddingTextV3(description: string, time: { from?: string; to?: string; timezone?: string; originalText?: string }) {
+  return [
+    `Narrative: ${description}`,
+    time.from ? `Occurred: ${time.from}${time.to ? ` / ${time.to}` : ""}` : "",
+    time.timezone ? `Timezone: ${time.timezone}` : "",
+    time.originalText ? `Time expression: ${time.originalText}` : "",
+  ].filter(Boolean).join("\n");
+}
+
+/** Original Ingest Parser narrative of the event. */
 export function eventNarrative(event: MemoryEvent) { return event.narrative ?? event.summary; }
 /** Same template as query narratives so both sides live in one comparable text space. */
 export function eventEmbeddingText(event: MemoryEvent) {
-  return queryEmbeddingTextV3(eventNarrative(event),{from:event.time.occurredFrom,to:event.time.occurredTo,timezone:event.time.timezone,originalText:event.time.originalTimeText});
+  return queryEmbeddingTextV3(eventNarrative(event), { from: event.time.occurredFrom, to: event.time.occurredTo, timezone: event.time.timezone, originalText: event.time.originalTimeText });
 }
 export function cosine(a: number[], b: number[]) {
   let dot=0,na=0,nb=0;

@@ -1,12 +1,27 @@
 import type { Namespace } from "./types";
 import type { BrowserQuery } from "./browser-query";
 import { pagination } from "./browser-query";
-import type { V2RetrievalStore, ReadEdge } from "./v2-retrieval-store";
-import { edgeDisplay, publicSubject } from "./edge-retriever";
+import type { V2RetrievalStore, ReadEdge } from "./graph-retrieval-store";
 import { temporalView, type TemporalRow } from "./temporal-view";
 import { terms } from "./markdown";
 import { BotError } from "../bots/types";
 import type { FactsResult } from "./browser-types";
+
+export function publicSubject(subject: ReadEdge["from"]) {
+  const { subjectId, canonicalName, type, wikiPageId, parentSubjectId, sectionKey } = subject;
+  return { subjectId, canonicalName, type, wikiPageId, parentSubjectId, sectionKey };
+}
+
+export function edgeDisplay(row: ReadEdge, selected: TemporalRow) {
+  const { evidence: _, ...edge } = row.edge;
+  return {
+    ...edge,
+    fromSubject: publicSubject(row.from),
+    toSubject: publicSubject(row.to),
+    view: selected.view,
+    uncertainty: selected.view === "uncertain" ? "Unknown/overlapping effective time or conflicting claims; latest is not established" : undefined,
+  };
+}
 interface Window {
   rows:FactsResult["edges"]; subjects:Map<string,FactsResult["subjects"][number]>;
   last:string; scanned:number; partial:boolean;
@@ -60,19 +75,17 @@ export class V2Browser {
   }
   private async expand(ns:Namespace,ids:string[]) {
     const reads=new Map<string,ReadEdge>(),visited=new Set<string>();
-    const compilerVersion = await this.store.compilerVersion(ns);
     const add=async(id:string)=>{
       if (visited.has(id)) return;
       if (visited.size>=512) throw new BotError(503,"Fact browser scan budget exceeded");
       visited.add(id);
       const row=await this.store.read(ns,id,this.query.eventId);
       if (!row || row.sources.some(s=>!this.retained(ns,s.botId))) return;
-      if (compilerVersion === "v5" && row.from.subjectId === row.to.subjectId) return;
+      if (row.from.subjectId === row.to.subjectId) return;
       reads.set(id,row);this.reads.push({ns,id,snapshot:JSON.stringify(row)});
     };
     for (const id of ids.slice(0,300)) {
-      await add(id);const row=reads.get(id);
-      if (row?.edge.factKind === "state") for (const sibling of await this.store.related(ns,row.edge)) await add(sibling);
+      await add(id);
     }
     return reads;
   }

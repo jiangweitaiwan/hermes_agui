@@ -1,4 +1,4 @@
-import type { FactEdge } from "./v2-types";
+import type { FactEdge } from "./graph-types";
 export interface TemporalIntent { mode: "current" | "history" | "as_of"; at?: string; from?:string; to?:string }
 export function temporalIntent(text: string): TemporalIntent {
   const range = text.match(/(\d{4}-\d{2}-\d{2})\s*(?:至|到|\.\.|and|to|~|–)\s*(\d{4}-\d{2}-\d{2})/i);

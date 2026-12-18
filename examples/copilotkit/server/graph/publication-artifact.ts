@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { IngestStore } from "./ingest-store";
 import type { Job,RawSource } from "./ingest-queue";
-import type { GraphPublication } from "./v2-types";
+import type { GraphPublication } from "./graph-types";
 import type { Namespace } from "./types";
 import type { StageArtifact } from "./stage-artifact-store";
 import { result,failure,domainStage } from "../llm/validation/pipeline";
@@ -20,7 +20,7 @@ export async function publishWithArtifact(queue:IngestStore,ns:Namespace,job:Job
   upstreamArtifactIds:history?.filter(a=>a.status==="accepted").map(a=>a.id)??[],releaseId:executionRelease()?.release_id});
  try {
   await validatePersistence(queue,ns,job,source);signal.throwIfAborted();
-  await domainStage("v2-relations","PERSISTENCE_CONFLICT",()=>Promise.resolve(queue.publish(ns,job,publication,()=>signal.throwIfAborted())),"persistence");
+  await domainStage("ingest-abstractor","PERSISTENCE_CONFLICT",()=>Promise.resolve(queue.publish(ns,job,publication,()=>signal.throwIfAborted())),"persistence");
  }catch(error){
   const current=await queue.status(ns,job.id);
   if(artifact && current.state==="running" && current.token===job.token){
