@@ -6,7 +6,7 @@ export const TimeSchema = z.object({ occurredFrom: z.string().datetime().optiona
   timezone: z.string().max(100).optional(), anchor: z.string().datetime().optional(), confidence: z.enum(["certain", "uncertain"]),
 }).strict();
 export const SubjectSchema = z.object({ subjectId: id, canonicalName: text, type: z.enum(["person", "system", "component", "concept", "role", "document", "value"]),
-  wikiPageId: id, parentSubjectId: id.optional(), sectionKey: id, identityKey: z.string().min(1).max(512), aliases: z.array(text).max(32),
+  wikiPageId: id, parentSubjectId: id.optional(), sectionKey: id, identityKey: z.string().min(1).max(512), identity: text.optional(), aliases: z.array(text).max(32),
 }).strict();
 export const EvidenceSchema = z.object({ sourceId: z.string().uuid(), sourceVersion: z.number().int().positive(), quote: text,
   quoteHash: z.string().regex(/^[a-f0-9]{64}$/), position: z.number().int().nonnegative(),
@@ -35,4 +35,9 @@ export type MemoryEvent = z.infer<typeof EventSchema>;
 export type FactEdge = z.infer<typeof EdgeSchema>;
 export type Attribute = z.infer<typeof AttributeSchema>;
 export type GraphData = z.infer<typeof GraphDataSchema>;
-export interface GraphPublication extends GraphData { pages: import("./ingest-store").Publication[]; compilerVersion: "v2" }
+export interface GraphPublication extends GraphData {
+  pages: import("./ingest-store").Publication[];
+  compilerVersion: "v2" | "v5";
+  states?: import("./v5-types").WikiStateClaim[];
+  memberships?: import("./v5-types").EventMembership[];
+}

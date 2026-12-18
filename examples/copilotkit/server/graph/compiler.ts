@@ -12,6 +12,7 @@ import { domainStage, result, failure } from "../llm/validation/pipeline";
 import { execution, observe, withExecutionContext } from "../llm/observability";
 import { promptFor, systemPrompt } from "../llm/prompts/registry";
 import { compileV2 } from "./compiler-v2";
+import { compileV5 } from "./compiler-v5";
 import { z } from "zod";
 import { stringify } from "yaml";
 import { namespaceKey } from "./wiki-store";
@@ -60,7 +61,7 @@ function validateBudget(value: number, maximum: number) {
 }
 
 export class WikiCompiler {
-  constructor(readonly queue: IngestStore, readonly llm: CompilerLLM, readonly timeoutMs = 480000, readonly graphCompilerVersion: "v1" | "v2" = "v1") { CompilerTimeout.parse(timeoutMs); }
+  constructor(readonly queue: IngestStore, readonly llm: CompilerLLM, readonly timeoutMs = 480000, readonly graphCompilerVersion: "v1" | "v2" | "v5" = "v1") { CompilerTimeout.parse(timeoutMs); }
   async runNext(namespace: Namespace, signal = new AbortController().signal): Promise<string | undefined> {
     return this.process(namespace, null, signal);
   }
@@ -79,7 +80,7 @@ export class WikiCompiler {
         const release=await this.queue.releaseForJob(job);
         if(release)return await withGraphRelease(release,()=>withExecutionContext(job.id,job.attempt,()=>this.compileAttempt(ns,job,signal),job.version));
       } catch(error) {
-        await this.queue.fail(job,failure("v2-parser",error));
+        await this.queue.fail(job,failure(this.graphCompilerVersion==="v5"?"v5-parser":"v2-parser",error));
         return job.id;
       }
     }
@@ -102,18 +103,23 @@ export class WikiCompiler {
     renew();
     try {
       combined.throwIfAborted();
-      const source = await domainStage(this.graphCompilerVersion==="v2"?"v2-parser":"analysis","PERSISTENCE_CONFLICT",()=>Promise.resolve(this.queue.source(job)),"persistence");
-      if (this.graphCompilerVersion === "v2") {
+      const sourceStage = this.graphCompilerVersion==="v5"?"v5-parser":this.graphCompilerVersion==="v2"?"v2-parser":"analysis";
+      const source = await domainStage(sourceStage,"PERSISTENCE_CONFLICT",()=>Promise.resolve(this.queue.source(job)),"persistence");
+      if (this.graphCompilerVersion === "v2" || this.graphCompilerVersion === "v5") {
         await validatePersistence(this.queue,ns,job,source);
         const scoped={json:(stage:string,data:unknown,signal:AbortSignal)=>this.call(stage,data,signal)};
         const configHash=compilerConfigHash(this.llm);
-        const publication = await withStageArtifacts(this.queue.artifacts,job,configHash,()=>compileV2(this.queue, scoped, ns,source,combined));
+        const publication = await withStageArtifacts(this.queue.artifacts,job,configHash,()=>
+          this.graphCompilerVersion === "v5"
+            ? compileV5(this.queue, scoped, ns, source, combined)
+            : compileV2(this.queue, scoped, ns, source, combined));
         combined.throwIfAborted();
         await publishWithArtifact(this.queue,ns,job,source,publication,combined);
         if (!publication.subjects.length && !publication.attributes.length && !publication.edges.length && !publication.events.length) {
           console.error(JSON.stringify({event:"graph_ingest",outcome:"completed_no_knowledge",jobId:job.id}));
         }
-        observe(execution("v2-relations",started,result("v2-relations",[],["output","evidence","domain","persistence"]),{phase:"publication",jobId:job.id,attempt:job.attempt,sourceVersion:job.version}));
+        const relStage = this.graphCompilerVersion === "v5" ? "v5-relations" : "v2-relations";
+        observe(execution(relStage,started,result(relStage,[],["output","evidence","domain","persistence"]),{phase:"publication",jobId:job.id,attempt:job.attempt,sourceVersion:job.version}));
         return job.id;
       }
       const claims = await this.analyze(source, combined);

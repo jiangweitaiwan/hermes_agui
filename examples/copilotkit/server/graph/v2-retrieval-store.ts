@@ -3,13 +3,22 @@ import { PostgresWikiStore } from "./postgres-wiki-store";
 import { DocumentIngestor, type RawSource, type Job } from "./ingest-queue";
 import { PostgresSourceStore } from "./postgres-source-store";
 import { sqliteGraphConnection, postgresGraphConnection, type GraphConnection } from "./v2-store";
-import { EdgeSchema, EventSchema, SubjectSchema, EvidenceSchema, type FactEdge, type MemoryEvent, type Subject } from "./v2-types";
+import { AttributeSchema, EdgeSchema, EventSchema, SubjectSchema, EvidenceSchema, type Attribute, type Evidence, type FactEdge, type MemoryEvent, type Subject } from "./v2-types";
+import { EventMembershipSchema, WikiStateClaimSchema, type WikiStateClaim } from "./v5-types";
+import { loadRedirectMap, membersOf, resolveCanonicalSubject, resolveFromMap } from "./canonical-store";
 import type { Namespace } from "./types";
 import { ProvenanceSchema, type Provenance } from "./provenance";
 
 export const decode = (value: any) => typeof value === "string" ? JSON.parse(value) : value;
 export interface ReadEdge { edge: FactEdge; sources: Provenance[]; from: Subject; to: Subject }
-export interface ReadEvent { event: MemoryEvent; edges: ReadEdge[] }
+export interface ReadEvent {
+  event: MemoryEvent;
+  edges: ReadEdge[];
+  participants?: Subject[];
+  membershipEvidence?: Array<{ evidence: Evidence; source: Provenance }>;
+}
+export interface ReadAttribute { attribute: Attribute; source: Provenance }
+export interface ReadState { state: WikiStateClaim; source: Provenance }
 /** All callers supply a server-resolved namespace. No object download is needed for candidate discovery. */
 export class V2RetrievalStore {
   readonly local?: DocumentIngestor;
@@ -23,29 +32,64 @@ export class V2RetrievalStore {
     const client = await this.wiki.pool.connect();
     try { return await action(postgresGraphConnection(client)); } finally { client.release(); }
   }
+  async compilerVersion(ns: Namespace): Promise<"v1" | "v2" | "v5" | undefined> {
+    return this.connection(async db => {
+      const v = (await db.rows("SELECT version FROM graph_compiler_namespaces WHERE ns=$1", [namespaceKey(ns)]))[0]?.version;
+      return v === "v1" || v === "v2" || v === "v5" ? v : undefined;
+    });
+  }
   async enabled(ns: Namespace) {
-    return this.connection(async db => (await db.rows("SELECT version FROM graph_compiler_namespaces WHERE ns=$1", [namespaceKey(ns)]))[0]?.version === "v2");
+    const v = await this.compilerVersion(ns);
+    return v === "v2" || v === "v5";
+  }
+  async resolveCanonical(ns: Namespace, subjectId: string): Promise<string> {
+    return this.connection(db => resolveCanonicalSubject(db, namespaceKey(ns), subjectId, !!this.local));
+  }
+  async canonicalMembers(ns: Namespace, subjectId: string): Promise<{ canonicalId: string; memberIds: string[] }> {
+    return this.connection(db => membersOf(db, namespaceKey(ns), subjectId, !!this.local));
   }
   async subjects(ns: Namespace, text: string, page?: string): Promise<Subject[]> {
     const normalized = text.normalize("NFKC").toLowerCase();
     return this.connection(async db => {
+      const nsKey = namespaceKey(ns);
       const rows = await db.rows(`SELECT DISTINCT s.subject_id,s.data FROM graph_subjects s JOIN graph_subject_aliases a ON a.ns=s.ns AND a.subject_id=s.subject_id
         JOIN document_sources d ON d.ns=a.ns AND d.id=a.source_id AND d.version=a.source_version
         WHERE s.ns=$1 AND NOT d.deleted ${page ? "AND s.wiki_page_id=$2" : "AND (a.alias_normalized=$2 OR $3 LIKE '%' || a.alias_normalized || '%')"}
-        ORDER BY s.subject_id LIMIT 65`, page ? [namespaceKey(ns), page] : [namespaceKey(ns), normalized, normalized]);
+        ORDER BY s.subject_id LIMIT 65`, page ? [nsKey, page] : [nsKey, normalized, normalized]);
       if (rows.length > 64) throw new Error("Subject query budget exceeded");
-      return rows.map(r => SubjectSchema.parse(decode(r.data)));
+      const redirects = await loadRedirectMap(db, nsKey, !!this.local);
+      if (!redirects.size) return rows.map(r => SubjectSchema.parse(decode(r.data)));
+      const seen = new Set<string>();
+      const out: Subject[] = [];
+      for (const r of rows) {
+        const canonicalId = resolveFromMap(redirects, String(r.subject_id));
+        if (seen.has(canonicalId)) continue;
+        seen.add(canonicalId);
+        if (canonicalId === String(r.subject_id)) {
+          out.push(SubjectSchema.parse(decode(r.data)));
+        } else {
+          const rootRows = await db.rows(`SELECT data FROM graph_subjects WHERE ns=$1 AND subject_id=$2`, [nsKey, canonicalId]);
+          if (rootRows.length) out.push(SubjectSchema.parse(decode(rootRows[0].data)));
+        }
+      }
+      return out;
     });
   }
   async candidates(ns: Namespace, tokens: string[], subjects: string[], after = "", limit = 65, all = false): Promise<string[]> {
     return this.connection(async db => {
-      const args: unknown[] = [namespaceKey(ns), after];
+      const nsKey = namespaceKey(ns);
+      const expandedSubjects: string[] = [];
+      for (const sid of subjects) {
+        const { memberIds } = await membersOf(db, nsKey, sid, !!this.local);
+        for (const mid of memberIds) if (!expandedSubjects.includes(mid)) expandedSubjects.push(mid);
+      }
+      const args: unknown[] = [nsKey, after];
       const bind = (v: unknown) => { args.push(v); return `$${args.length}`; };
       const conditions: string[] = [];
-      if (subjects.length) {
-        const ids = subjects.map(bind).join(",");
+      if (expandedSubjects.length) {
+        const ids = expandedSubjects.map(bind).join(",");
         // Different placeholders are required by SQLite's anonymous-parameter adapter.
-        const targets = subjects.map(bind).join(",");
+        const targets = expandedSubjects.map(bind).join(",");
         conditions.push(`f.from_subject_id IN (${ids}) OR f.to_subject_id IN (${targets})`);
       }
       if (tokens.length) conditions.push(`EXISTS (SELECT 1 FROM graph_fact_tokens t WHERE t.ns=f.ns AND t.edge_id=f.edge_id AND t.token IN (${tokens.map(bind).join(",")}))`);
@@ -124,70 +168,229 @@ export class V2RetrievalStore {
     }
     const from = await this.subject(ns,record.fromSubjectId), to = await this.subject(ns,record.toSubjectId);
     if (!from || !to) return;
-    return {edge:record, sources, from, to};
+    const canonicalRecord = (from.subjectId !== record.fromSubjectId || to.subjectId !== record.toSubjectId)
+      ? { ...record, fromSubjectId: from.subjectId, toSubjectId: to.subjectId }
+      : record;
+    return {edge:canonicalRecord, sources, from, to};
   }
   async subject(ns:Namespace,id:string):Promise<Subject|undefined> {
-    const rows=await this.connection(db=>db.rows(`SELECT s.data,a.alias_normalized,a.source_id,a.source_version FROM graph_subjects s
-      JOIN graph_subject_aliases a ON a.ns=s.ns AND a.subject_id=s.subject_id JOIN document_sources d
-      ON d.ns=a.ns AND d.id=a.source_id AND d.version=a.source_version
-      WHERE s.ns=$1 AND s.subject_id=$2 AND NOT d.deleted ORDER BY a.alias_normalized,a.source_id,a.source_version LIMIT 97`,[namespaceKey(ns),id]));
+    const nsKey = namespaceKey(ns);
+    const { canonicalId, memberIds, rootData } = await this.connection(async db => {
+      const { canonicalId, memberIds } = await membersOf(db, nsKey, id, !!this.local);
+      const rootRows = await db.rows(`SELECT data FROM graph_subjects WHERE ns=$1 AND subject_id=$2`, [nsKey, canonicalId]);
+      return { canonicalId, memberIds, rootData: rootRows[0]?.data };
+    });
+    if (!rootData) return;
+    const subject = SubjectSchema.parse(decode(rootData));
+    const ph = memberIds.map((_, i) => `$${i + 2}`).join(",");
+    const rows = await this.connection(db => db.rows(`SELECT a.alias_normalized,a.source_id,a.source_version FROM graph_subject_aliases a
+      JOIN document_sources d ON d.ns=a.ns AND d.id=a.source_id AND d.version=a.source_version
+      WHERE a.ns=$1 AND a.subject_id IN (${ph}) AND NOT d.deleted ORDER BY a.alias_normalized,a.source_id,a.source_version LIMIT 97`,
+      [nsKey, ...memberIds]));
     // Choose a display name backed by a currently authorized alias; the original canonical name may have been revoked.
+    const canonical = subject.canonicalName.normalize("NFKC").toLowerCase();
+    let fallbackAlias: string | undefined;
     for (const row of rows.slice(0,96)) {
       const source=await this.source(ns,String(row.source_id),Number(row.source_version));
       if (!await this.allowed(ns,source)) continue;
-      const subject=SubjectSchema.parse(decode(row.data));
-      const canonical=subject.canonicalName.normalize("NFKC").toLowerCase();
-      return {...subject,canonicalName:canonical===row.alias_normalized ? subject.canonicalName : String(row.alias_normalized),aliases:[]};
+      if (canonical === row.alias_normalized) return { ...subject, subjectId: canonicalId, aliases: [] };
+      if (!fallbackAlias) fallbackAlias = String(row.alias_normalized);
     }
+    if (fallbackAlias) return { ...subject, subjectId: canonicalId, canonicalName: fallbackAlias, aliases: [] };
   }
-  /** Bounded live subject+alias read for V4 KeywordMatcher; callers still re-verify ACL via subject(). */
+  /** Bounded live subject+alias read for V4 KeywordMatcher; maps redirected aliases to their canonical root. */
   async subjectAliases(ns: Namespace, limit = 5000): Promise<{ rows: Array<{ subject: Subject; alias: string }>; truncated: boolean }> {
     const cap = Math.max(1, Math.min(limit, 20000));
+    const nsKey = namespaceKey(ns);
     return this.connection(async db => {
       const rows = await db.rows(`SELECT DISTINCT s.subject_id,s.data,a.alias_normalized FROM graph_subjects s
         JOIN graph_subject_aliases a ON a.ns=s.ns AND a.subject_id=s.subject_id
         JOIN document_sources d ON d.ns=a.ns AND d.id=a.source_id AND d.version=a.source_version
-        WHERE s.ns=$1 AND NOT d.deleted ORDER BY s.subject_id,a.alias_normalized LIMIT $2`, [namespaceKey(ns), cap + 1]);
+        WHERE s.ns=$1 AND NOT d.deleted ORDER BY s.subject_id,a.alias_normalized LIMIT $2`, [nsKey, cap + 1]);
       const truncated = rows.length > cap;
-      return {
-        truncated,
-        rows: rows.slice(0, cap).map(r => ({ subject: SubjectSchema.parse(decode(r.data)), alias: String(r.alias_normalized) })),
-      };
+      const redirects = await loadRedirectMap(db, nsKey, !!this.local);
+      if (!redirects.size) {
+        return {
+          truncated,
+          rows: rows.slice(0, cap).map(r => ({ subject: SubjectSchema.parse(decode(r.data)), alias: String(r.alias_normalized) })),
+        };
+      }
+      const rootCache = new Map<string, Subject>();
+      const out: Array<{ subject: Subject; alias: string }> = [];
+      const seen = new Set<string>();
+      for (const r of rows.slice(0, cap)) {
+        const sid = String(r.subject_id);
+        const alias = String(r.alias_normalized);
+        const canonicalId = resolveFromMap(redirects, sid);
+        const dedupKey = `${canonicalId}:${alias}`;
+        if (seen.has(dedupKey)) continue;
+        seen.add(dedupKey);
+        let rootSubj = rootCache.get(canonicalId);
+        if (!rootSubj) {
+          if (canonicalId === sid) {
+            rootSubj = SubjectSchema.parse(decode(r.data));
+          } else {
+            const rootRows = await db.rows(`SELECT data FROM graph_subjects WHERE ns=$1 AND subject_id=$2`, [nsKey, canonicalId]);
+            if (!rootRows.length) continue;
+            rootSubj = SubjectSchema.parse(decode(rootRows[0].data));
+          }
+          rootCache.set(canonicalId, rootSubj);
+        }
+        out.push({ subject: rootSubj, alias });
+      }
+      return { truncated, rows: out };
     });
   }
-  /** All distinct live Events connected to subjectId via at least one valid incident Fact Edge in ns. */
+  /** All distinct live Events connected to subjectId (or any member of its canonical group) via edges OR V5 memberships. */
   async relatedEvents(ns: Namespace, subjectId: string, limit = 512): Promise<{ events: MemoryEvent[]; truncated: boolean }> {
     const cap = Math.max(1, Math.min(limit, 4096));
+    const nsKey = namespaceKey(ns);
     return this.connection(async db => {
-      const rows = await db.rows(`SELECT DISTINCT ev.event_id,ev.data FROM graph_fact_edges f
-        JOIN graph_event_edge_evidence m ON m.ns=f.ns AND m.edge_id=f.edge_id
-        JOIN graph_events ev ON ev.ns=m.ns AND ev.event_id=m.event_id
-        JOIN document_sources d ON d.ns=m.ns AND d.id=m.source_id AND d.version=m.source_version
-        WHERE f.ns=$1 AND (f.from_subject_id=$2 OR f.to_subject_id=$3) AND NOT d.deleted
-        ORDER BY ev.event_id LIMIT $4`, [namespaceKey(ns), subjectId, subjectId, cap + 1]);
+      const { memberIds } = await membersOf(db, nsKey, subjectId, !!this.local);
+      const args: unknown[] = [nsKey];
+      const bindList = (ids: string[]) => ids.map(v => { args.push(v); return `$${args.length}`; }).join(",");
+      const phFrom = bindList(memberIds);
+      const phTo = bindList(memberIds);
+      const phMem = bindList(memberIds);
+      args.push(cap + 1);
+      const limitParam = `$${args.length}`;
+      const rows = await db.rows(`SELECT ev.event_id, ev.data FROM graph_events ev
+        WHERE ev.ns=$1 AND (
+          EXISTS (
+            SELECT 1 FROM graph_fact_edges f
+            JOIN graph_event_edge_evidence m ON m.ns=f.ns AND m.edge_id=f.edge_id
+            JOIN document_sources d ON d.ns=m.ns AND d.id=m.source_id AND d.version=m.source_version
+            WHERE m.ns=ev.ns AND m.event_id=ev.event_id AND (f.from_subject_id IN (${phFrom}) OR f.to_subject_id IN (${phTo})) AND NOT d.deleted
+          )
+          OR EXISTS (
+            SELECT 1 FROM graph_event_memberships gm
+            JOIN document_sources d ON d.ns=gm.ns AND d.id=gm.source_id AND d.version=gm.source_version
+            WHERE gm.ns=ev.ns AND gm.event_id=ev.event_id AND gm.subject_id IN (${phMem}) AND NOT d.deleted
+          )
+        )
+        ORDER BY ev.event_id LIMIT ${limitParam}`, args);
       const truncated = rows.length > cap;
       return { truncated, events: rows.slice(0, cap).map(r => EventSchema.parse(decode(r.data))) };
     });
   }
-  /** Read an Event with all of its currently live, ACL-authorized incident Fact Edges. */
+  /** Read an Event with all live ACL-authorized Fact Edges AND/OR V5 Event Memberships (0-edge events are legal). */
   async readEvent(ns: Namespace, eventId: string): Promise<ReadEvent | undefined> {
+    const nsKey = namespaceKey(ns);
     const raw = await this.connection(async db => {
-      const evRows = await db.rows("SELECT data FROM graph_events WHERE ns=$1 AND event_id=$2", [namespaceKey(ns), eventId]);
+      const evRows = await db.rows("SELECT data FROM graph_events WHERE ns=$1 AND event_id=$2", [nsKey, eventId]);
       if (!evRows.length) return;
       const edgeRows = await db.rows(`SELECT DISTINCT m.edge_id FROM graph_event_edge_evidence m
         JOIN document_sources d ON d.ns=m.ns AND d.id=m.source_id AND d.version=m.source_version
-        WHERE m.ns=$1 AND m.event_id=$2 AND NOT d.deleted ORDER BY m.edge_id LIMIT 129`, [namespaceKey(ns), eventId]);
+        WHERE m.ns=$1 AND m.event_id=$2 AND NOT d.deleted ORDER BY m.edge_id LIMIT 129`, [nsKey, eventId]);
       if (edgeRows.length > 128) throw new Error("Event edge budget exceeded");
-      return { event: EventSchema.parse(decode(evRows[0].data)), edgeIds: edgeRows.map(r => String(r.edge_id)) };
+      const memRows = await db.rows(`SELECT gm.data FROM graph_event_memberships gm
+        JOIN document_sources d ON d.ns=gm.ns AND d.id=gm.source_id AND d.version=gm.source_version
+        WHERE gm.ns=$1 AND gm.event_id=$2 AND NOT d.deleted ORDER BY gm.subject_id, gm.source_id, gm.source_version LIMIT 129`, [nsKey, eventId]);
+      return {
+        event: EventSchema.parse(decode(evRows[0].data)),
+        edgeIds: edgeRows.map(r => String(r.edge_id)),
+        memberships: memRows.slice(0, 128).map(r => EventMembershipSchema.parse(decode(r.data))),
+      };
     });
-    if (!raw || !raw.edgeIds.length) return;
+    if (!raw || (!raw.edgeIds.length && !raw.memberships.length)) return;
+
     const edges: ReadEdge[] = [];
     for (const edgeId of raw.edgeIds) {
       const read = await this.read(ns, edgeId, eventId);
-      if (read) edges.push(read);
+      if (!read) continue;
+      // If a V5 merge collapsed a cross-subject edge into a canonical self-loop, omit it from active display/spreading.
+      if (raw.memberships.length > 0 && read.from.subjectId === read.to.subjectId) continue;
+      edges.push(read);
     }
-    if (!edges.length) return;
-    return { event: raw.event, edges };
+
+    const participantMap = new Map<string, Subject>();
+    const membershipEvidence: Array<{ evidence: Evidence; source: Provenance }> = [];
+    const seenMemEv = new Set<string>();
+    for (const m of raw.memberships) {
+      const source = await this.source(ns, m.evidence.sourceId, m.evidence.sourceVersion);
+      if (!await this.allowed(ns, source)) continue;
+      if (source.content.slice(m.evidence.position, m.evidence.position + m.evidence.quote.length) !== m.evidence.quote) {
+        throw new Error("Invalid membership evidence");
+      }
+      const subj = await this.subject(ns, m.subjectId);
+      if (!subj) continue;
+      participantMap.set(subj.subjectId, subj);
+      const prov = ProvenanceSchema.parse(source.provenance ?? {
+        kind: "document", botId: source.botId, sourceId: source.id, version: source.version, hash: source.hash, title: source.title,
+      });
+      const evKey = `${m.evidence.sourceId}:${m.evidence.sourceVersion}:${m.evidence.quoteHash}`;
+      if (!seenMemEv.has(evKey)) {
+        seenMemEv.add(evKey);
+        membershipEvidence.push({ evidence: m.evidence, source: prov });
+      }
+    }
+
+    if (!edges.length && !membershipEvidence.length) return;
+    return {
+      event: raw.event,
+      edges,
+      ...(participantMap.size ? { participants: [...participantMap.values()] } : {}),
+      ...(membershipEvidence.length ? { membershipEvidence } : {}),
+    };
+  }
+  /** Read live, ACL-verified Wiki attributes for a canonical subject (across all merged member IDs). */
+  async subjectAttributes(ns: Namespace, subjectId: string, limit = 128): Promise<ReadAttribute[]> {
+    const nsKey = namespaceKey(ns);
+    const rows = await this.connection(async db => {
+      const { memberIds } = await membersOf(db, nsKey, subjectId, !!this.local);
+      const ph = memberIds.map((_, i) => `$${i + 2}`).join(",");
+      return db.rows(
+        `SELECT a.data FROM graph_subject_attribute_evidence a
+         JOIN document_sources d ON d.ns=a.ns AND d.id=a.source_id AND d.version=a.source_version
+         WHERE a.ns=$1 AND a.subject_id IN (${ph}) AND NOT d.deleted
+         ORDER BY a.attribute_id LIMIT $${memberIds.length + 2}`,
+        [nsKey, ...memberIds, Math.max(1, Math.min(limit, 256))],
+      );
+    });
+    const out: ReadAttribute[] = [];
+    for (const r of rows) {
+      const attr = AttributeSchema.parse(decode(r.data));
+      const src = await this.source(ns, attr.evidence.sourceId, attr.evidence.sourceVersion);
+      if (!await this.allowed(ns, src)) continue;
+      if (src.content.slice(attr.evidence.position, attr.evidence.position + attr.evidence.quote.length) !== attr.evidence.quote) {
+        throw new Error("Invalid attribute evidence");
+      }
+      const prov = ProvenanceSchema.parse(src.provenance ?? {
+        kind: "document", botId: src.botId, sourceId: src.id, version: src.version, hash: src.hash, title: src.title,
+      });
+      out.push({ attribute: attr, source: prov });
+    }
+    return out;
+  }
+  /** Read live, ACL-verified Wiki state claims for a canonical subject (across all merged member IDs). */
+  async subjectStates(ns: Namespace, subjectId: string, limit = 128): Promise<ReadState[]> {
+    const nsKey = namespaceKey(ns);
+    const rows = await this.connection(async db => {
+      const { memberIds } = await membersOf(db, nsKey, subjectId, !!this.local);
+      const ph = memberIds.map((_, i) => `$${i + 2}`).join(",");
+      return db.rows(
+        `SELECT s.data FROM graph_subject_state_evidence s
+         JOIN document_sources d ON d.ns=s.ns AND d.id=s.source_id AND d.version=s.source_version
+         WHERE s.ns=$1 AND s.subject_id IN (${ph}) AND NOT d.deleted
+         ORDER BY s.property, s.scope, s.occurred_from, s.state_id LIMIT $${memberIds.length + 2}`,
+        [nsKey, ...memberIds, Math.max(1, Math.min(limit, 256))],
+      );
+    });
+    const out: ReadState[] = [];
+    for (const r of rows) {
+      const st = WikiStateClaimSchema.parse(decode(r.data));
+      if (st.status === "retracted") continue;
+      const src = await this.source(ns, st.evidence.sourceId, st.evidence.sourceVersion);
+      if (!await this.allowed(ns, src)) continue;
+      if (src.content.slice(st.evidence.position, st.evidence.position + st.evidence.quote.length) !== st.evidence.quote) {
+        throw new Error("Invalid state evidence");
+      }
+      const prov = ProvenanceSchema.parse(src.provenance ?? {
+        kind: "document", botId: src.botId, sourceId: src.id, version: src.version, hash: src.hash, title: src.title,
+      });
+      out.push({ state: st, source: prov });
+    }
+    return out;
   }
   /** Read live state edges for a stateSlotKey solely to verify current-state validity (never as a recall seed). */
   async stateSlotEdges(ns: Namespace, stateSlotKey: string, limit = 64): Promise<ReadEdge[]> {

@@ -469,6 +469,46 @@ When migration 021 or the v4 retrieval task contract is pending:
   6. **Rollback**: switch `graph.retrievalMode` back to `"v3"` or `"v2"` in config without dropping
      `graph_event_embeddings` or downgrading schema.
 
+### Wiki-first Ingest & Dreaming (v5) compatibility and rollout
+
+When migration 022 or the v5 Wiki-first Ingest & Dreaming contract is pending:
+
+- **Schema (`SCHEMA_CHANGE`)**: Additive runtime migration `022_graph_memory_v5.sql` allows `'v5'`
+  in `graph_compiler_namespaces` and adds `graph_subject_state_evidence`, `graph_event_memberships`,
+  `graph_merge_decisions`, `graph_subject_redirects`, `graph_wiki_identity_embeddings` (with the
+  existing `embedding_identity` trigger and included in `embedding_switch_status()`), and
+  `graph_dreaming_jobs`, with role-guarded grants to `hermes_runtime`. Existing v1/v2/v4 tables,
+  constraints, and historical rows remain intact and readable.
+- **Task contract & images (`BACKEND_FULL`)**: `v5-parser` (`graph_parser`), `v5-relations`
+  (`graph_relations`), `v5-verifier` (`graph_matcher`), and `v5-rewriter` (`graph_parser`) are
+  added to `taskRegistry` and `hermes_agui/core/llm_task_contract.json`, while retaining v4, v3,
+  and legacy fingerprints in `compatibleTaskFingerprints`. Rebuild `hermes-runtime`, `hermes-host`,
+  and `hermes-worker` from the same committed HEAD. No new GCP services, queues, secrets, IAM roles,
+  or LLM model aliases are required. Existing Active Releases and v2/v4 namespaces continue working
+  without rewriting published releases.
+- **Feature flags & generation isolation**:
+  - `graph.evolution.graphCompilerVersion`: `"v1" | "v2" | "v5"` (default unchanged; namespaces
+    cannot mix `v2` and `v5` compiler generations).
+  - `graph.evolution.dreaming`: `{ enabled: boolean, apply: boolean, topK?, similarityThreshold?,
+    maxVerifiersPerJob? }` (default `enabled: false, apply: false`). Dry-run (`apply: false`) records
+    proposals in `graph_merge_decisions` without writing `graph_subject_redirects`.
+- **Staged rollout**:
+  1. Drain/fence per section 9 and apply additive migration `022_graph_memory_v5.sql` via
+     `hermes-runtime-migrate`.
+  2. Roll out `hermes-runtime`, `hermes-host`, `hermes-worker`, and Jobs with existing v2/v4 config
+     flags unchanged; verify Active Release and health.
+  3. Enable `graphCompilerVersion: "v5"` + `dreaming: { enabled: true, apply: false }` on an
+     isolated test/shadow namespace; verify Wiki-first ingest (zero synchronous matcher), 0-edge
+     events, dry-run merge proposals, and `EventVectorIndex` readiness.
+  4. Enable `dreaming.apply: true` in the test namespace; verify atomic canonical merge redirects,
+     source revocation (redirect invalidation & state recomputation), Explorer canonical resolution,
+     and V4 three-section Context (`Event Story` / `Subject Attributes` / `Subject States`).
+  5. Production cutover uses source replay into a fresh v5 generation (never mixing legacy v2 rows
+     in place) followed by atomic compiler+reader switch after verifying watermark catch-up.
+  6. **Rollback**: disable `dreaming.enabled` / `dreaming.apply` and switch serving generation back
+     to the prior consistent compiler + reader generation without dropping v5 tables; replay any
+     post-cutover sources into the active generation if needed.
+
 ### Additional configuration and legacy upgrade contracts
 
 - For databases predating migration ledgers, inspect schema with its owner and use existing

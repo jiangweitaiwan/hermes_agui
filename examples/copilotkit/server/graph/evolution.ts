@@ -15,20 +15,24 @@ import { DocumentIngestor } from "./ingest-queue";
 import { WikiGraphProvider } from "./provider";
 import { SessionIngestor } from "./session-ingestor";
 import { NamespaceSchema, type Namespace } from "./types";
+import { WikiIdentityVectorIndex } from "./wiki-identity-embedding";
+import { DreamingConfigSchema, DreamingWorker, type DreamingConfig } from "./dreaming-worker";
+import { DreamingMerger } from "./dreaming-merger";
 
-export interface EvolutionOptions { provider: WikiGraphProvider<WikiStore | PostgresWikiStore>; compiler: CompilerLLM; pollMs?: number; timeoutMs?: number; graphCompilerVersion?: "v1" | "v2" }
+export interface EvolutionOptions { provider: WikiGraphProvider<WikiStore | PostgresWikiStore>; compiler: CompilerLLM; pollMs?: number; timeoutMs?: number; graphCompilerVersion?: "v1" | "v2" | "v5"; dreaming?: Partial<DreamingConfig> }
 export function loadEvolution(provider: unknown, config: unknown): EvolutionOptions | undefined {
   if (!config || (config as any).enabled === false) return undefined;
-  const value = z.object({ enabled: z.literal(true), graphCompilerVersion: z.enum(["v1","v2"]).default("v1"), pollMs: z.number().int().min(100).max(60000).default(1000),
-    compiler: ChatConfig, timeoutMs: CompilerTimeout,
+  const value = z.object({ enabled: z.literal(true), graphCompilerVersion: z.enum(["v1","v2","v5"]).default("v1"), pollMs: z.number().int().min(100).max(60000).default(1000),
+    compiler: ChatConfig, timeoutMs: CompilerTimeout, dreaming: DreamingConfigSchema.partial().optional(),
   }).strict().parse(config);
   if (!(provider instanceof WikiGraphProvider)) return undefined; // unavailable store stays fail soft
-  return { provider, compiler: chatClient(value.compiler), pollMs: value.pollMs, timeoutMs: value.timeoutMs, graphCompilerVersion: value.graphCompilerVersion };
+  return { provider, compiler: chatClient(value.compiler), pollMs: value.pollMs, timeoutMs: value.timeoutMs, graphCompilerVersion: value.graphCompilerVersion, dreaming: value.dreaming };
 }
 export class MemoryEvolution {
   readonly queue: DocumentIngestor | PostgresDocumentIngestor;
   readonly sessions: SessionIngestor<IngestStore>;
   readonly worker: WikiCompiler;
+  readonly dreaming?: DreamingWorker;
   readonly controller = new AbortController();
   private timer?: ReturnType<typeof setTimeout>;
   private running?: Promise<void>;
@@ -40,6 +44,11 @@ export class MemoryEvolution {
       : new PostgresDocumentIngestor(options.provider.store);
     this.sessions = new SessionIngestor(this.queue, authorized);
     this.worker = new WikiCompiler(this.queue, options.compiler,CompilerTimeout.parse(options.timeoutMs),options.graphCompilerVersion);
+    if (options.dreaming?.enabled && options.provider.eventVectors?.encoder) {
+      const identityIndex = new WikiIdentityVectorIndex(options.provider.facts, options.provider.eventVectors.encoder, options.provider.eventVectors.budgets);
+      const merger = new DreamingMerger(options.provider.facts);
+      this.dreaming = new DreamingWorker(options.provider.facts, identityIndex, options.compiler, options.dreaming, merger);
+    }
     if (this.queue instanceof DocumentIngestor) this.queue.store.transaction(() => this.backfillOwnership(this.queue as DocumentIngestor));
     options.provider.beforeQuery = async () => { await this.refreshAcl(); await this.reconcile(); };
   }
@@ -176,6 +185,9 @@ export class MemoryEvolution {
       const published=id && (await this.queue.status(ns,id)).state==="completed"?id:await this.queue.embeddingJob(ns);
       if(published)await this.retryEmbedding(ns,published,this.controller.signal);
       else await this.indexVectors(ns,this.controller.signal);
+      if (this.dreaming) {
+        await this.dreaming.runNext(ns, this.controller.signal).catch(() => { this.metrics.errors++; });
+      }
     }
   }
   async close() {

@@ -256,7 +256,7 @@ describe("Part 4: Planner, Storyteller, Dual-section Context, Revalidation & Con
 
     // LLM Management: v4-planner and v4-story editable prompts publish cleanly & contract includes compatible v3/legacy hashes
     const contract = deployedTaskContract();
-    expect(contract.compatibleTaskFingerprints.length).toBe(2);
+    expect(contract.compatibleTaskFingerprints.length).toBe(3);
     const llm = {
       version: 1 as const,
       providers: [{ id: "p1", driver: "openai-compatible" as const, baseUrl: "https://api.example.com/v1", keyEnv: "K", capabilities: ["chat" as const, "structured_output" as const, "embedding" as const] }],

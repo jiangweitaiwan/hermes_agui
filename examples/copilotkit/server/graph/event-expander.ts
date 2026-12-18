@@ -4,14 +4,16 @@ import type { MemoryEvent, Subject } from "./v2-types";
 import type { MemoryQueryPlan, QueryTime } from "./query-types";
 import type { ReferenceTime } from "./temporal-resolver";
 import { resolveQueryTime, queryTemporalView } from "./query-temporal-resolver";
-import type { V2RetrievalStore, ReadEdge } from "./v2-retrieval-store";
+import { resolveWikiStateView } from "./state-temporal-view";
+import type { TemporalIntent } from "./temporal-view";
+import type { V2RetrievalStore, ReadEdge, ReadEvent } from "./v2-retrieval-store";
 import type { WikiRetriever } from "./retriever";
 import type { QueryParser } from "./query-parser";
 import { KeywordMatcher } from "./keyword-matcher";
 import { EventVectorIndex, cosine, eventEmbeddingText, eventNarrative } from "./event-embedding";
 import { queryEmbeddingTextV3 } from "./edge-embedding";
 import { V4RetrievalSettings, type V4RetrievalConfig } from "./query-config";
-import type { ActivatedEvent, V4MemoryNet, V4NetEdge, V4NetResult } from "./v4-net";
+import type { ActivatedEvent, V4MemoryNet, V4NetEdge, V4NetResult, V4WikiAttribute, V4WikiState } from "./v4-net";
 import { terms } from "./markdown";
 import { digest, namespaceKey } from "./wiki-store";
 
@@ -31,6 +33,17 @@ export function opaqueEventRef(ns: Namespace, eventId: string) {
 }
 export function opaqueWikiRef(ns: Namespace, pageId: string, sectionKey: string) {
   return `wiki:${digest(JSON.stringify([namespaceKey(ns), pageId, sectionKey])).slice(0, 12)}`;
+}
+function opaqueAttrRef(ns: Namespace, attributeId: string) {
+  return `attr:${digest(JSON.stringify([namespaceKey(ns), attributeId])).slice(0, 12)}`;
+}
+function opaqueStateRef(ns: Namespace, stateId: string) {
+  return `state:${digest(JSON.stringify([namespaceKey(ns), stateId])).slice(0, 12)}`;
+}
+function toTemporalIntent(q: QueryTime): TemporalIntent {
+  if (q.kind === "as_of") return { mode: "as_of", at: q.to ?? q.from };
+  if (q.kind === "history" || q.kind === "range") return { mode: "history", from: q.from, to: q.to };
+  return { mode: "current" };
 }
 
 function eventTimeCompatible(event: MemoryEvent, time: QueryTime): boolean {
@@ -180,6 +193,9 @@ export class EventExpander {
     // Wiki Page lookup for all valid subjects in Net (including matched seeds with no events).
     await this.attachWikiSections(net, signal);
 
+    // V5 structured Wiki Attributes & States (direct lookup, independent of event activation).
+    await this.attachV5WikiKnowledge(net, signal);
+
     // Final revalidation before returning Net (§8).
     await this.revalidateInPlace(net, signal);
 
@@ -267,17 +283,19 @@ export class EventExpander {
           }
           const validEvent = await this.store.readEvent(item.ns, top.event.eventId);
           if (!validEvent) continue;
-          const incident = validEvent.edges.some(
+          const incidentEdge = validEvent.edges.some(
             re => re.edge.fromSubjectId === item.subject.subjectId || re.edge.toSubjectId === item.subject.subjectId,
           );
-          if (!incident) continue;
+          const incidentMember = validEvent.participants?.some(p => p.subjectId === item.subject.subjectId) ?? false;
+          if (!incidentEdge && !incidentMember) continue;
 
           // Apply temporal view to this event's edges under the matched narrative's resolved time.
           const targetTime = resolvedTimes[top.matchedNarrativeIndex] ?? net.temporal;
           const temporalRows = queryTemporalView(validEvent.edges.map(re => re.edge), targetTime);
           const allowedEdgeMap = new Map(temporalRows.map(r => [r.edge.edgeId, r.view]));
           const validEdges = validEvent.edges.filter(re => allowedEdgeMap.has(re.edge.edgeId));
-          if (!validEdges.length) continue;
+          const hasMembershipEvidence = (validEvent.membershipEvidence?.length ?? 0) > 0;
+          if (!validEdges.length && !hasMembershipEvidence) continue;
 
           const evKey = eventKey(item.ns, validEvent.event.eventId);
           if (!activatedEvents.has(evKey)) {
@@ -288,7 +306,7 @@ export class EventExpander {
             this.addEventAtomically(
               net,
               item.ns,
-              validEvent.event,
+              validEvent,
               validEdges,
               allowedEdgeMap,
               top.score,
@@ -303,7 +321,7 @@ export class EventExpander {
           }
 
           // Propagate ONLY along edges directly incident to the current frontier subject (§7.2).
-          // Already-activated events still propagate from newly reached subjects.
+          // 0-edge membership events never propagate across subjects.
           for (const re of validEdges) {
             let neighbor: Subject | undefined;
             if (re.edge.fromSubjectId === item.subject.subjectId && re.edge.toSubjectId !== item.subject.subjectId) {
@@ -361,7 +379,7 @@ export class EventExpander {
   private addEventAtomically(
     net: V4MemoryNet,
     ns: Namespace,
-    event: MemoryEvent,
+    readEvent: ReadEvent,
     validEdges: ReadEdge[],
     views: Map<string, V4NetEdge["view"]>,
     score: number,
@@ -372,6 +390,7 @@ export class EventExpander {
     edgeSet: Set<string>,
     provSet: Set<string>,
   ) {
+    const event = readEvent.event;
     const nsKey = namespaceKey(ns);
     const eventEdgeIds: string[] = [];
     const eventEvidenceRefs: string[] = [];
@@ -401,6 +420,19 @@ export class EventExpander {
           evidenceRefs,
           view: views.get(re.edge.edgeId) ?? "event",
         });
+      }
+    }
+
+    // For V5 0-edge (or membership-backed) events, include membership provenance & participants
+    for (const p of readEvent.participants ?? []) {
+      addSubjectToNet(ns, p);
+    }
+    for (const m of readEvent.membershipEvidence ?? []) {
+      const ref = digest(JSON.stringify([nsKey, m.evidence]));
+      if (!eventEvidenceRefs.includes(ref)) eventEvidenceRefs.push(ref);
+      if (!provSet.has(ref)) {
+        provSet.add(ref);
+        net.provenance.push({ ref, namespace: ns, source: m.source, evidence: m.evidence });
       }
     }
 
@@ -540,6 +572,86 @@ export class EventExpander {
     }
   }
 
+  /** Direct structured Wiki Attribute & State lookup for V5 namespaces (independent of event activation). */
+  private async attachV5WikiKnowledge(net: V4MemoryNet, signal: AbortSignal) {
+    const seedKeys = new Set(net.seeds.map(s => subjectKey(s.namespace, s.subjectId)));
+    const provSet = new Set(net.provenance.map(p => p.ref));
+    const versionCache = new Map<string, "v1" | "v2" | "v5" | undefined>();
+    const wikiAttributes: V4WikiAttribute[] = [];
+    const wikiStates: V4WikiState[] = [];
+    const intent = toTemporalIntent(net.temporal);
+
+    for (const s of net.subjects) {
+      signal.throwIfAborted();
+      const nsKey = namespaceKey(s.namespace);
+      let version = versionCache.get(nsKey);
+      if (!versionCache.has(nsKey)) {
+        version = await this.store.compilerVersion(s.namespace);
+        versionCache.set(nsKey, version);
+      }
+      if (version !== "v5") continue;
+
+      const isSeed = seedKeys.has(subjectKey(s.namespace, s.subjectId));
+      const attrs = await this.store.subjectAttributes(s.namespace, s.subjectId, 64);
+      const seenAttr = new Set<string>();
+      for (const item of attrs) {
+        if (seenAttr.has(item.attribute.attributeId)) continue;
+        seenAttr.add(item.attribute.attributeId);
+        const evRef = digest(JSON.stringify([nsKey, item.attribute.evidence]));
+        if (!provSet.has(evRef)) {
+          provSet.add(evRef);
+          net.provenance.push({ ref: evRef, namespace: s.namespace, source: item.source, evidence: item.attribute.evidence });
+        }
+        wikiAttributes.push({
+          ref: opaqueAttrRef(s.namespace, item.attribute.attributeId),
+          attributeId: item.attribute.attributeId,
+          subjectId: s.subjectId,
+          subjectName: s.canonicalName,
+          kind: item.attribute.kind,
+          text: item.attribute.text,
+          namespace: s.namespace,
+          evidenceRefs: [evRef],
+          isSeed,
+        });
+      }
+
+      const rawStates = await this.store.subjectStates(s.namespace, s.subjectId, 64);
+      if (rawStates.length) {
+        const sourceByStateId = new Map(rawStates.map(r => [r.state.stateId, r.source]));
+        const resolved = resolveWikiStateView(
+          rawStates.map(r => ({ claim: r.state, canonicalSubjectId: s.subjectId })),
+          intent,
+        );
+        for (const row of resolved) {
+          const src = sourceByStateId.get(row.claim.stateId)!;
+          const evRef = digest(JSON.stringify([nsKey, row.claim.evidence]));
+          if (!provSet.has(evRef)) {
+            provSet.add(evRef);
+            net.provenance.push({ ref: evRef, namespace: s.namespace, source: src, evidence: row.claim.evidence });
+          }
+          wikiStates.push({
+            ref: opaqueStateRef(s.namespace, row.claim.stateId),
+            stateId: row.claim.stateId,
+            subjectId: s.subjectId,
+            subjectName: s.canonicalName,
+            property: row.claim.property,
+            value: row.claim.value,
+            ...(row.claim.scope ? { scope: row.claim.scope } : {}),
+            time: row.claim.time,
+            certainty: row.claim.certainty,
+            view: row.view,
+            namespace: s.namespace,
+            evidenceRefs: [evRef],
+            isSeed,
+          });
+        }
+      }
+    }
+
+    if (wikiAttributes.length) net.wikiAttributes = wikiAttributes;
+    if (wikiStates.length) net.wikiStates = wikiStates;
+  }
+
   private async revalidateInPlace(net: V4MemoryNet, signal: AbortSignal) {
     await this.refresh();
     // Revalidate edges; drop any edge whose source/evidence/ACL changed.
@@ -556,10 +668,22 @@ export class EventExpander {
     }
     net.edges = liveEdges;
 
-    // Keep only events that still have at least one live validated edge.
-    net.events = net.events
-      .map(ev => ({ ...ev, edgeIds: ev.edgeIds.filter(id => liveEdgeKeys.has(`${namespaceKey(ev.namespace)}:${id}`)) }))
-      .filter(ev => ev.edgeIds.length > 0);
+    // Keep events that still have at least one live validated edge OR live V5 membership evidence.
+    const liveEvents: ActivatedEvent[] = [];
+    for (const ev of net.events) {
+      signal.throwIfAborted();
+      const validEdgeIds = ev.edgeIds.filter(id => liveEdgeKeys.has(`${namespaceKey(ev.namespace)}:${id}`));
+      if (validEdgeIds.length > 0) {
+        liveEvents.push({ ...ev, edgeIds: validEdgeIds });
+        continue;
+      }
+      // 0-edge event: re-verify live membership evidence
+      const freshEvent = await this.store.readEvent(ev.namespace, ev.eventId);
+      if (freshEvent && (freshEvent.membershipEvidence?.length ?? 0) > 0) {
+        liveEvents.push({ ...ev, edgeIds: [] });
+      }
+    }
+    net.events = liveEvents;
 
     // Revalidate wiki sections.
     const liveSections = [];
@@ -578,6 +702,40 @@ export class EventExpander {
     }
     net.wikiSections = liveSections;
 
+    // Revalidate V5 structured attributes & states against current live store
+    if (net.wikiAttributes?.length) {
+      const liveAttrs: V4WikiAttribute[] = [];
+      const attrCache = new Map<string, Set<string>>();
+      for (const a of net.wikiAttributes) {
+        signal.throwIfAborted();
+        const k = subjectKey(a.namespace, a.subjectId);
+        let liveIds = attrCache.get(k);
+        if (!liveIds) {
+          const fresh = await this.store.subjectAttributes(a.namespace, a.subjectId, 128);
+          liveIds = new Set(fresh.map(f => f.attribute.attributeId));
+          attrCache.set(k, liveIds);
+        }
+        if (liveIds.has(a.attributeId)) liveAttrs.push(a);
+      }
+      net.wikiAttributes = liveAttrs;
+    }
+    if (net.wikiStates?.length) {
+      const liveStates: V4WikiState[] = [];
+      const stateCache = new Map<string, Set<string>>();
+      for (const st of net.wikiStates) {
+        signal.throwIfAborted();
+        const k = subjectKey(st.namespace, st.subjectId);
+        let liveIds = stateCache.get(k);
+        if (!liveIds) {
+          const fresh = await this.store.subjectStates(st.namespace, st.subjectId, 128);
+          liveIds = new Set(fresh.map(f => f.state.stateId));
+          stateCache.set(k, liveIds);
+        }
+        if (liveIds.has(st.stateId)) liveStates.push(st);
+      }
+      net.wikiStates = liveStates;
+    }
+
     // Revalidate subjects.
     const liveSubjects = [];
     for (const subject of net.subjects) {
@@ -590,7 +748,10 @@ export class EventExpander {
     // Prune unreferenced provenance.
     const usedRefs = new Set([
       ...net.edges.flatMap(e => e.evidenceRefs),
+      ...net.events.flatMap(e => e.evidenceRefs),
       ...net.wikiSections.flatMap(w => w.evidenceRefs),
+      ...(net.wikiAttributes ?? []).flatMap(a => a.evidenceRefs),
+      ...(net.wikiStates ?? []).flatMap(s => s.evidenceRefs),
     ]);
     net.provenance = net.provenance.filter(p => usedRefs.has(p.ref));
   }

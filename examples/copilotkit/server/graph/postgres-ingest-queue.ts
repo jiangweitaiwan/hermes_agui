@@ -1,6 +1,7 @@
 import { publicationArtifact } from "./publication-artifact";
 import { PostgresStageArtifactStore } from "./postgres-stage-artifact-store";
 import { readSubjects, readAttributes, postgresGraphConnection, writeGraph } from "./v2-store";
+import { writeV5Graph } from "./v5-store";
 import type { GraphPublication } from "./v2-types";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
@@ -188,10 +189,13 @@ export class PostgresDocumentIngestor implements IngestStore {
       check();
       await this.checkPublicationPin(client,job);
       const mode = await client.query(`SELECT version FROM ${schema}.graph_compiler_namespaces WHERE ns=$1`,[job.ns]);
-      const version = Array.isArray(publication) ? "v1" : "v2";
+      const version = Array.isArray(publication) ? "v1" : publication.compilerVersion;
       if (mode.rows[0] && mode.rows[0].version !== version) throw new Error("Namespace compiler version conflict");
       await client.query(`INSERT INTO ${schema}.graph_compiler_namespaces VALUES ($1,$2) ON CONFLICT DO NOTHING`,[job.ns,version]);
-      if (!Array.isArray(publication)) await writeGraph(postgresGraphConnection(client),job.ns,publication,raw!);
+      if (!Array.isArray(publication)) {
+        if (publication.compilerVersion === "v5") await writeV5Graph(postgresGraphConnection(client),job.ns,publication,raw!);
+        else await writeGraph(postgresGraphConnection(client),job.ns,publication,raw!);
+      }
       const source = await client.query<{ bot: string }>(`SELECT bot FROM ${schema}.graph_sources WHERE ns=$1 AND id=$2 AND version=$3`, [job.ns, job.source, job.version]);
       await this.store.authorizePublication?.(client, ns, source.rows.map(row => row.bot));
       const result = await client.query(`UPDATE ${schema}.graph_jobs j SET state='completed',token=NULL,lease=NULL,error=NULL,publication=jsonb_build_object('jobId',id,'sourceVersion',version,'status','published','publishedAt',clock_timestamp())

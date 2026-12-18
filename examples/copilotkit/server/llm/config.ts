@@ -29,7 +29,8 @@ export interface TaskContract { readonly role:string; readonly schemaVersion:num
 export const taskRegistry:Readonly<Record<string,TaskContract>> = Object.freeze(Object.fromEntries(
   Object.entries({analysis:"graph_parser",generation:"graph_parser",merge:"graph_parser","v2-parser":"graph_parser",
     "v2-subject-disambiguation":"graph_matcher","v2-relations":"graph_relations","v3-query":"graph_query","v3-story":"graph_story",
-    "v4-planner":"graph_query","v4-story":"graph_story"})
+    "v4-planner":"graph_query","v4-story":"graph_story",
+    "v5-parser":"graph_parser","v5-relations":"graph_relations","v5-verifier":"graph_matcher","v5-rewriter":"graph_parser"})
     .map(([id,role])=>[id,Object.freeze({role,schemaVersion:1,promptVersion:"1",validatorVersion:"1"})])
 ));
 export class ModelRegistry {

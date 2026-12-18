@@ -2,6 +2,7 @@ import { publicationArtifact } from "./publication-artifact";
 import { SqliteStageArtifactStore } from "./sqlite-stage-artifact-store";
 import { eventMembershipBackfill, v2SqliteSchema } from "./v2-sqlite-schema";
 import { readSubjects, readAttributes, sqliteGraphConnection, writeGraphSqlite } from "./v2-store";
+import { writeV5GraphSqlite } from "./v5-store";
 import type { GraphPublication } from "./v2-types";
 import type { IngestStore, IngestOrigin, Publication } from "./ingest-store";
 import { parsePage, terms } from "./markdown";
@@ -122,10 +123,13 @@ export class DocumentIngestor implements IngestStore {
     const complete = () => {
       check();
       const mode = this.store.db.prepare("SELECT version FROM graph_compiler_namespaces WHERE ns=?").get(job.ns);
-      const version = Array.isArray(publication) ? "v1" : "v2";
+      const version = Array.isArray(publication) ? "v1" : publication.compilerVersion;
       if (mode && mode.version !== version) throw new Error("Namespace compiler version conflict");
       this.store.db.prepare("INSERT OR IGNORE INTO graph_compiler_namespaces VALUES (?,?)").run(job.ns,version);
-      if (!Array.isArray(publication)) writeGraphSqlite(this.store.db,job.ns,publication,this.source(job));
+      if (!Array.isArray(publication)) {
+        if (publication.compilerVersion === "v5") writeV5GraphSqlite(this.store.db,job.ns,publication,this.source(job));
+        else writeGraphSqlite(this.store.db,job.ns,publication,this.source(job));
+      }
       for (const input of inputs) for (const source of parsePage(input.markdown).sources) {
         if (!this.store.sourceValid(namespaceKey(ns), source)) throw new Error("Revoked provenance");
       }
@@ -282,17 +286,44 @@ export class DocumentIngestor implements IngestStore {
       this.store.db.prepare(`DELETE FROM graph_edge_embeddings WHERE ns=? AND edge_id IN
         (SELECT edge_id FROM graph_edge_evidence WHERE ns=? AND source_id=?)`).run(key,key,sourceId);
       this.store.db.prepare(`DELETE FROM graph_event_embeddings WHERE ns=? AND event_id IN
-        (SELECT event_id FROM graph_event_edge_evidence WHERE ns=? AND source_id=?)`).run(key,key,sourceId);
-      const affected = this.store.db.prepare(`SELECT DISTINCT s.wiki_page_id FROM graph_subject_attribute_evidence a
-        JOIN graph_subjects s ON s.ns=a.ns AND s.subject_id=a.subject_id WHERE a.ns=? AND a.source_id=?`).all(key,sourceId);
-      for (const row of affected) {
-        this.withdraw(key,String(row.wiki_page_id));
+        (SELECT event_id FROM graph_event_edge_evidence WHERE ns=? AND source_id=?
+         UNION SELECT event_id FROM graph_event_memberships WHERE ns=? AND source_id=?)`).run(key,key,sourceId,key,sourceId);
+      const affectedSubjects = this.store.db.prepare(`SELECT DISTINCT s.wiki_page_id, s.subject_id FROM graph_subjects s
+        WHERE s.ns=? AND (
+          EXISTS (SELECT 1 FROM graph_subject_attribute_evidence a WHERE a.ns=s.ns AND a.subject_id=s.subject_id AND a.source_id=?)
+          OR EXISTS (SELECT 1 FROM graph_subject_state_evidence st WHERE st.ns=s.ns AND st.subject_id=s.subject_id AND st.source_id=?)
+          OR EXISTS (SELECT 1 FROM graph_subject_aliases al WHERE al.ns=s.ns AND al.subject_id=s.subject_id AND al.source_id=?)
+        )`).all(key,sourceId,sourceId,sourceId) as Array<{ wiki_page_id: string; subject_id: string }>;
+      const now = new Date().toISOString();
+      const pageIds = new Set<string>(affectedSubjects.map(r => String(r.wiki_page_id)));
+      for (const row of affectedSubjects) {
+        const sid = String(row.subject_id);
+        this.store.db.prepare(`DELETE FROM graph_wiki_identity_embeddings WHERE ns=? AND subject_id=?`).run(key, sid);
+        const redirs = this.store.db.prepare(
+          `SELECT canonical_subject_id, merge_decision_id FROM graph_subject_redirects WHERE ns=? AND (subject_id=? OR canonical_subject_id=?)`,
+        ).all(key, sid, sid) as Array<{ canonical_subject_id: string; merge_decision_id: string }>;
+        for (const r of redirs) {
+          this.store.db.prepare(`DELETE FROM graph_wiki_identity_embeddings WHERE ns=? AND subject_id=?`).run(key, r.canonical_subject_id);
+          const rootRow = this.store.db.prepare(`SELECT wiki_page_id FROM graph_subjects WHERE ns=? AND subject_id=?`).get(key, r.canonical_subject_id) as { wiki_page_id: string } | undefined;
+          if (rootRow) pageIds.add(String(rootRow.wiki_page_id));
+          const remaining = this.store.db.prepare(
+            `SELECT 1 FROM graph_subject_aliases a JOIN document_sources d ON d.ns=a.ns AND d.id=a.source_id AND d.version=a.source_version
+             WHERE a.ns=? AND a.subject_id=? AND NOT d.deleted LIMIT 1`,
+          ).get(key, sid);
+          if (!remaining) {
+            this.store.db.prepare(`UPDATE graph_subject_redirects SET active=0, updated_at=? WHERE ns=? AND merge_decision_id=?`).run(now, key, r.merge_decision_id);
+            this.store.db.prepare(`UPDATE graph_merge_decisions SET status='reverted', updated_at=? WHERE ns=? AND decision_id=? AND status='committed'`).run(now, key, r.merge_decision_id);
+          }
+        }
+      }
+      for (const pageId of pageIds) {
+        this.withdraw(key,pageId);
         this.store.db.prepare(`UPDATE ingest_jobs SET state='pending',attempt=0,token=NULL,available=0,error=NULL
           WHERE ns=? AND source<>? AND EXISTS (SELECT 1 FROM graph_subject_attribute_evidence a
             JOIN graph_subjects s ON s.ns=a.ns AND s.subject_id=a.subject_id
             JOIN document_sources d ON d.ns=a.ns AND d.id=a.source_id AND d.version=a.source_version
             WHERE a.ns=ingest_jobs.ns AND a.source_id=ingest_jobs.source AND a.source_version=ingest_jobs.version
-              AND s.wiki_page_id=? AND NOT d.deleted)`).run(key,sourceId,row.wiki_page_id);
+              AND s.wiki_page_id=? AND NOT d.deleted)`).run(key,sourceId,pageId);
       }
       for (const row of this.store.db.prepare("SELECT page FROM pages WHERE ns=?").all(key)) {
         const page = this.store.read(this.store.active(key, String(row.page))!);

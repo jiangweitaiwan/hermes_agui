@@ -6,12 +6,17 @@ import { QueryPlanSchema } from "./query";
 import { StorySchema } from "./story";
 import { PlannerOutputSchema } from "./planner";
 import { V4StorySchema } from "./v4-story";
+import { V5ParserLLMOutputSchema } from "./v5-parser";
+import { V5RelationOutputSchema } from "./v5-relations";
+import { V5VerifierOutputSchema, V5RewriterOutputSchema } from "./v5-dreaming";
 import { Analysis, Generation, Merge } from "./legacy";
 export const schemas: Record<string,z.ZodTypeAny> = {
   analysis: Analysis, generation: Generation, merge: Merge,
   "v2-parser": ParserLLMOutputSchema, "v2-subject-disambiguation": MatcherDecisionSchema,
   "v2-relations": RelationOutputSchema, "v3-query": QueryPlanSchema, "v3-story": StorySchema,
   "v4-planner": PlannerOutputSchema, "v4-story": V4StorySchema,
+  "v5-parser": V5ParserLLMOutputSchema, "v5-relations": V5RelationOutputSchema,
+  "v5-verifier": V5VerifierOutputSchema, "v5-rewriter": V5RewriterOutputSchema,
 };
 /** Explicit subset; unsupported types fail at startup. Refinements remain server-side. */
 export function outputSchema(schema:z.ZodTypeAny): Record<string,unknown> {

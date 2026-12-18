@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from "react";
 import { llmApi } from "./LLMManagement";
-const tasks=["v2-parser","v2-subject-disambiguation","v2-relations","v3-query","v3-story","v4-planner","v4-story","agent_primary","analysis","generation","merge"];
+const tasks=["v2-parser","v2-subject-disambiguation","v2-relations","v3-query","v3-story","v4-planner","v4-story","v5-parser","v5-relations","v5-verifier","v5-rewriter","agent_primary","analysis","generation","merge"];
 interface PromptData {task:string;revision:number;editable:boolean;protectedText:string;active:{prompt?:string;promptVersion?:string}|null;draft:{editableText?:string;prompt:string;promptVersion:string}}
 interface Props {tab:string;onSaved:()=>Promise<void>}
 export function LLMPrompts({tab,onSaved}:Props){

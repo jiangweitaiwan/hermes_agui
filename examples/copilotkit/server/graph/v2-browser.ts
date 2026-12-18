@@ -53,18 +53,21 @@ export class V2Browser {
     if (this.query.edgeId) return [this.query.edgeId];
     if (this.query.eventId) return this.store.related(ns,{factKind:"event",eventId:this.query.eventId},true);
     const nsAfter=after.startsWith(`${ns.visibility}:`) ? after.slice(ns.visibility.length+1):"";
+    const resolvedSubjectId = this.query.subjectId ? await this.store.resolveCanonical(ns, this.query.subjectId) : undefined;
     return this.store.candidates(ns,this.query.q ? terms(this.query.q):[],
-      this.query.subjectId ? [this.query.subjectId]:matched.map(s=>s.subjectId),nsAfter,301,
-      !this.query.q && !this.query.subjectId && !this.query.pageId);
+      resolvedSubjectId ? [resolvedSubjectId]:matched.map(s=>s.subjectId),nsAfter,301,
+      !this.query.q && !resolvedSubjectId && !this.query.pageId);
   }
   private async expand(ns:Namespace,ids:string[]) {
     const reads=new Map<string,ReadEdge>(),visited=new Set<string>();
+    const compilerVersion = await this.store.compilerVersion(ns);
     const add=async(id:string)=>{
       if (visited.has(id)) return;
       if (visited.size>=512) throw new BotError(503,"Fact browser scan budget exceeded");
       visited.add(id);
       const row=await this.store.read(ns,id,this.query.eventId);
       if (!row || row.sources.some(s=>!this.retained(ns,s.botId))) return;
+      if (compilerVersion === "v5" && row.from.subjectId === row.to.subjectId) return;
       reads.set(id,row);this.reads.push({ns,id,snapshot:JSON.stringify(row)});
     };
     for (const id of ids.slice(0,300)) {

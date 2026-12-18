@@ -75,7 +75,94 @@ export function assembleV4Context(
     });
   }
 
-  // Order Wiki sections: seed subjects first, then cited wikiRefs, then remaining.
+  // V5 structured three-section context when wikiAttributes or wikiStates are present:
+  // 1. [Graph Memory — Event Story]
+  // 2. [Graph Memory — Subject Attributes]
+  // 3. [Graph Memory — Subject States]
+  const hasStructuredV5 = (net.wikiAttributes?.length ?? 0) > 0 || (net.wikiStates?.length ?? 0) > 0;
+  if (hasStructuredV5) {
+    const orderedAttrs = [...(net.wikiAttributes ?? [])].sort((a, b) =>
+      (Number(b.isSeed) - Number(a.isSeed)) || a.subjectName.localeCompare(b.subjectName) || a.ref.localeCompare(b.ref),
+    );
+    const viewPriority = (v: "latest" | "history" | "uncertain") =>
+      net.temporal.kind === "history" ? 0 : (v === "latest" ? 0 : v === "uncertain" ? 1 : 2);
+    const orderedStates = [...(net.wikiStates ?? [])].sort((a, b) =>
+      (Number(b.isSeed) - Number(a.isSeed)) ||
+      (viewPriority(a.view) - viewPriority(b.view)) ||
+      a.subjectName.localeCompare(b.subjectName) ||
+      a.property.localeCompare(b.property) ||
+      (a.scope ?? "").localeCompare(b.scope ?? "") ||
+      (a.time.occurredFrom ?? "9999").localeCompare(b.time.occurredFrom ?? "9999"),
+    );
+
+    const buildAttrHits = (attrs: typeof orderedAttrs): GraphHit[] => {
+      if (!attrs.length) return [];
+      const items = attrs.map(a => ({
+        visibility: a.namespace.visibility,
+        sources: uniqueSources(a.evidenceRefs, net),
+        ref: a.ref,
+        body: `${a.subjectName}: ${a.text.trim()}`,
+      }));
+      return groupByVisibilityAndBot(items).map((group, idx) => ({
+        recordId: `v5:attr:${idx}`,
+        content: `[Graph Memory — Subject Attributes]\n${group.bodies.join("\n")}\nSources: ${group.refs.join(", ")}`,
+        source: group.sources[0],
+        sources: group.sources,
+        visibility: group.visibility,
+        principal: scope.principal,
+        projectId: scope.projectId,
+      }));
+    };
+
+    const buildStateHits = (states: typeof orderedStates): GraphHit[] => {
+      if (!states.length) return [];
+      const items = states.map(s => {
+        const scopeLabel = s.scope ? ` [${s.scope}]` : "";
+        const timeLabel = s.time.occurredFrom
+          ? s.time.occurredFrom.slice(0, 10)
+          : s.time.originalTimeText ?? "unknown time";
+        const viewLabel = s.view === "latest" ? "latest known" : s.view;
+        return {
+          visibility: s.namespace.visibility,
+          sources: uniqueSources(s.evidenceRefs, net),
+          ref: s.ref,
+          body: `${s.subjectName} / ${s.property}${scopeLabel}:\n  ${timeLabel} ${s.value} (${viewLabel})`,
+        };
+      });
+      return groupByVisibilityAndBot(items).map((group, idx) => ({
+        recordId: `v5:state:${idx}`,
+        content: `[Graph Memory — Subject States]\n${group.bodies.join("\n")}\nSources: ${group.refs.join(", ")}`,
+        source: group.sources[0],
+        sources: group.sources,
+        visibility: group.visibility,
+        principal: scope.principal,
+        projectId: scope.projectId,
+      }));
+    };
+
+    // Fit states first (latest priority), then attributes, alongside story within ContextAssembler budget.
+    const selectedStates: typeof orderedStates = [];
+    for (const st of orderedStates) {
+      const cand = [...selectedStates, st];
+      const hits = [...storyHits, ...buildStateHits(cand)];
+      if (assembler.assemble(hits).records.length === hits.length) selectedStates.push(st);
+    }
+    const selectedAttrs: typeof orderedAttrs = [];
+    for (const attr of orderedAttrs) {
+      const cand = [...selectedAttrs, attr];
+      const hits = [...storyHits, ...buildAttrHits(cand), ...buildStateHits(selectedStates)];
+      if (assembler.assemble(hits).records.length === hits.length) selectedAttrs.push(attr);
+    }
+
+    const finalV5Hits = [...storyHits, ...buildAttrHits(selectedAttrs), ...buildStateHits(selectedStates)];
+    if (!finalV5Hits.length) return { version: 2, records: [] };
+    const assembledV5 = assembler.assemble(finalV5Hits);
+    if (assembledV5.records.length > 0) return assembledV5;
+    const fallbackV5 = [...buildStateHits(selectedStates), ...buildAttrHits(selectedAttrs)];
+    return fallbackV5.length ? assembler.assemble(fallbackV5) : { version: 2, records: [] };
+  }
+
+  // Legacy V4 dual-section path: Order Wiki sections: seed subjects first, then cited wikiRefs, then remaining.
   const citedWikiSet = new Set(storyResult.wikiRefs);
   const orderedWiki = [...net.wikiSections].sort((a, b) =>
     (Number(b.isSeed) - Number(a.isSeed)) ||

@@ -49,6 +49,34 @@ export interface V4WikiSection {
   isSeed: boolean;
 }
 
+export interface V4WikiAttribute {
+  ref: string;
+  attributeId: string;
+  subjectId: string;
+  subjectName: string;
+  kind: string;
+  text: string;
+  namespace: Namespace;
+  evidenceRefs: string[];
+  isSeed: boolean;
+}
+
+export interface V4WikiState {
+  ref: string;
+  stateId: string;
+  subjectId: string;
+  subjectName: string;
+  property: string;
+  value: string;
+  scope?: string;
+  time: MemoryEvent["time"];
+  certainty: "reported" | "inferred" | "disputed";
+  view: "latest" | "history" | "uncertain";
+  namespace: Namespace;
+  evidenceRefs: string[];
+  isSeed: boolean;
+}
+
 export interface V4RetrievalStats {
   querySubjectCount: number;
   matchedSeedCount: number;
@@ -65,6 +93,8 @@ export interface V4MemoryNet {
   events: ActivatedEvent[];
   edges: V4NetEdge[];
   wikiSections: V4WikiSection[];
+  wikiAttributes?: V4WikiAttribute[];
+  wikiStates?: V4WikiState[];
   provenance: NetProvenance[];
   activationPaths: ActivationPath[];
   truncated: boolean;

@@ -18,9 +18,11 @@ export function cosine(a: number[], b: number[]) {
   return na&&nb ? dot/Math.sqrt(na*nb) : 0;
 }
 export interface EventReadiness { eligible:number; ready:number; missing:number; stale:number; legacyNarrative:number; failed:number }
-// An Event is retrievable only while at least one membership evidence source is live.
-const LIVE = `EXISTS (SELECT 1 FROM graph_event_edge_evidence m JOIN document_sources d ON d.ns=m.ns AND d.id=m.source_id AND d.version=m.source_version
-  WHERE m.ns=ev.ns AND m.event_id=ev.event_id AND NOT d.deleted)`;
+// An Event is retrievable while at least one edge-evidence OR V5 membership source is live.
+const LIVE = `(EXISTS (SELECT 1 FROM graph_event_edge_evidence m JOIN document_sources d ON d.ns=m.ns AND d.id=m.source_id AND d.version=m.source_version
+  WHERE m.ns=ev.ns AND m.event_id=ev.event_id AND NOT d.deleted)
+  OR EXISTS (SELECT 1 FROM graph_event_memberships gm JOIN document_sources d ON d.ns=gm.ns AND d.id=gm.source_id AND d.version=gm.source_version
+  WHERE gm.ns=ev.ns AND gm.event_id=ev.event_id AND NOT d.deleted))`;
 
 /** Replaceable Event narrative vectors; reuses the Graph embedding client, fingerprint and budgets. */
 export class EventVectorIndex {
@@ -33,9 +35,12 @@ export class EventVectorIndex {
   async pending(ns: Namespace, signal: AbortSignal, source?: {id:string;version:number}) {
     const rows = await this.store.connection(db => db.rows(`SELECT ev.event_id,ev.data,v.content_hash,v.dimension FROM graph_events ev
       LEFT JOIN graph_event_embeddings v ON v.ns=ev.ns AND v.event_id=ev.event_id AND v.model=$2
-      WHERE ev.ns=$1 AND ${LIVE} AND (CAST($3 AS TEXT) IS NULL OR EXISTS (SELECT 1 FROM graph_event_edge_evidence s
-        WHERE s.ns=ev.ns AND s.event_id=ev.event_id AND CAST(s.source_id AS TEXT)=CAST($3 AS TEXT) AND s.source_version=$4))
-      ORDER BY ev.event_id LIMIT 4097`, [namespaceKey(ns),this.key,source?.id ?? null,source?.version ?? null]));
+      WHERE ev.ns=$1 AND ${LIVE} AND (CAST($3 AS TEXT) IS NULL
+        OR EXISTS (SELECT 1 FROM graph_event_edge_evidence s
+          WHERE s.ns=ev.ns AND s.event_id=ev.event_id AND CAST(s.source_id AS TEXT)=CAST($3 AS TEXT) AND s.source_version=$4)
+        OR EXISTS (SELECT 1 FROM graph_event_memberships gm
+          WHERE gm.ns=ev.ns AND gm.event_id=ev.event_id AND CAST(gm.source_id AS TEXT)=CAST($5 AS TEXT) AND gm.source_version=$6))
+      ORDER BY ev.event_id LIMIT 4097`, [namespaceKey(ns),this.key,source?.id ?? null,source?.version ?? null,source?.id ?? null,source?.version ?? null]));
     if (rows.length > 4096) throw new Error("Event indexing scan budget exceeded");
     const pending: {event:MemoryEvent;text:string}[] = [];
     for (const row of rows) {
@@ -60,8 +65,10 @@ export class EventVectorIndex {
         await this.store.connection(db => db.rows(`INSERT INTO graph_event_embeddings (ns,event_id,model,dimension,vector,content_hash,indexed_at)
           SELECT $1,$2,$3,$4,$5,$6,$7 WHERE EXISTS (SELECT 1 FROM graph_event_edge_evidence m JOIN document_sources d
           ON d.ns=m.ns AND d.id=m.source_id AND d.version=m.source_version WHERE m.ns=$8 AND m.event_id=$9 AND NOT d.deleted)
+          OR EXISTS (SELECT 1 FROM graph_event_memberships gm JOIN document_sources d
+          ON d.ns=gm.ns AND d.id=gm.source_id AND d.version=gm.source_version WHERE gm.ns=$10 AND gm.event_id=$11 AND NOT d.deleted)
           ON CONFLICT (ns,event_id,model) DO UPDATE SET vector=excluded.vector,dimension=excluded.dimension,content_hash=excluded.content_hash,indexed_at=excluded.indexed_at`,
-          [key,pending[i].event.eventId,this.key,this.encoder.dimension,JSON.stringify(vectors[i]),digest(pending[i].text),new Date().toISOString(),key,pending[i].event.eventId]));
+          [key,pending[i].event.eventId,this.key,this.encoder.dimension,JSON.stringify(vectors[i]),digest(pending[i].text),new Date().toISOString(),key,pending[i].event.eventId,key,pending[i].event.eventId]));
         this.metrics.indexed++;
       }
       return pending.length;

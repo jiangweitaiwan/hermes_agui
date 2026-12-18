@@ -130,7 +130,7 @@ export class V4Orchestrator {
       missingVectorEvents: n.stats.missingVectorEvents,
     });
 
-    if (!net.events.length && !net.wikiSections.length) {
+    if (!net.events.length && !net.wikiSections.length && !(net.wikiAttributes?.length) && !(net.wikiStates?.length)) {
       return finish({
         ...netSummary(net),
         status: "empty",
