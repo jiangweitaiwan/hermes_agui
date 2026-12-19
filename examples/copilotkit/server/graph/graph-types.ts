@@ -126,7 +126,8 @@ export const MergeDecisionRecordSchema = z.object({
   leftEvidenceRefs: z.array(z.string().min(1).max(200)).max(32),
   rightEvidenceRefs: z.array(z.string().min(1).max(200)).max(32),
   rewriterArtifact: z.unknown().optional(),
-  mergedMembers: z.array(id).max(128).optional(),
+  mergedMembers: z.array(id).max(4096).optional(),
+  previousRedirects: z.array(z.object({subject_id:id,canonical_subject_id:id,merge_decision_id:id,active:z.union([z.number(),z.boolean()]),updated_at:z.string()})).max(4096).optional(),
   error: z.string().max(1000).optional(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
@@ -167,6 +168,7 @@ export type DreamingJob = z.infer<typeof DreamingJobSchema>;
 
 export interface GraphPublication extends GraphData {
   pages: import("./ingest-store").Publication[];
+  knowledge?: import("./canonical-wiki-knowledge").CanonicalWikiKnowledge[];
   compilerVersion: "v5";
   states?: WikiStateClaim[];
   memberships?: EventMembership[];

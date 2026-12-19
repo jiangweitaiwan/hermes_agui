@@ -1,3 +1,5 @@
+import { invalidateSourceKnowledge, repairCanonicalKnowledgeSqlite } from "./canonical-wiki-repair";
+import { runKnowledgeStepsSqlite } from "./canonical-wiki-knowledge";
 import { publicationArtifact } from "./publication-artifact";
 import { SqliteStageArtifactStore } from "./sqlite-stage-artifact-store";
 import { eventMembershipBackfill, v2SqliteSchema } from "./graph-sqlite-schema";
@@ -62,7 +64,8 @@ export class DocumentIngestor implements IngestStore {
     if (Buffer.byteLength(input.content) > 1048576 || input.content.includes("\0")) throw new Error("Invalid document size/text");
     const hash = digest(input.content);
     const fingerprint = digest(JSON.stringify([input.sourceId ?? null, hash, input.title, input.mime, origin ? {...origin,referenceTime:undefined} : null]));
-    return this.store.transaction(() => {
+    let affectedKnowledge: string[] = [];
+    const result = this.store.transaction(() => {
       this.store.db.prepare("INSERT OR IGNORE INTO namespaces VALUES (?,?)").run(ns,JSON.stringify(namespace));
       const prior = this.store.db.prepare("SELECT * FROM ingest_keys WHERE ns=? AND key=?").get(ns, requestKey);
       if (prior) {
@@ -89,6 +92,7 @@ export class DocumentIngestor implements IngestStore {
           .run(id, ns, version, hash, input.title, input.content);
         this.store.db.prepare("INSERT OR IGNORE INTO source_owners VALUES (?,?,?)").run(ns, id, namespace.botId);
         this.store.db.prepare("INSERT INTO source_versions VALUES (?,?,?,?)").run(ns, id, version, namespace.botId);
+        if (version > 1) affectedKnowledge = runKnowledgeStepsSqlite(this.store.db,invalidateSourceKnowledge(ns,id,true));
         this.recordOrigin(ns,id,version,origin);
         this.store.db.prepare("INSERT INTO ingest_jobs(id,ns,source,version,state) VALUES (?,?,?,?, 'pending')").run(job, ns, id, version);
       }
@@ -97,6 +101,8 @@ export class DocumentIngestor implements IngestStore {
       this.store.db.prepare("INSERT INTO ingest_keys VALUES (?,?,?,?)").run(ns, requestKey, fingerprint, job);
       return job;
     });
+    if (affectedKnowledge.length) repairCanonicalKnowledgeSqlite(this.store,this,namespace,affectedKnowledge);
+    return result;
   }
   private recordOrigin(ns: string, id: string, version: number, origin?: IngestOrigin) {
     if (origin?.referenceTime) this.store.db.prepare("INSERT INTO graph_source_times VALUES (?,?,?,?,?)").run(ns,id,version,origin.referenceTime.instant,origin.referenceTime.timezone);
@@ -230,6 +236,7 @@ export class DocumentIngestor implements IngestStore {
     });
   }
   withdraw(ns: string, page: string) {
+    this.store.db.prepare("DELETE FROM graph_canonical_wiki_knowledge WHERE ns=? AND canonical_subject_id IN (SELECT subject_id FROM graph_subjects WHERE ns=? AND wiki_page_id=?)").run(ns,ns,page);
     for (const table of ["pages", "sections", "page_owners"]) this.store.db.prepare(`DELETE FROM ${table} WHERE ns=? AND page=?`).run(ns, page);
     this.store.db.prepare("DELETE FROM edges WHERE ns=? AND (source=? OR target=?)").run(ns, page, page);
   }
@@ -271,10 +278,12 @@ export class DocumentIngestor implements IngestStore {
   }
   revoke(ns: Namespace, sourceId: string, documentOnly = false) {
     const key = namespaceKey(ns);
+    let affectedKnowledge: string[] = [];
     this.store.transaction(() => {
       if (documentOnly) this.assertDocumentOwner(ns, sourceId);
       if (!this.store.db.prepare("SELECT 1 FROM document_sources WHERE ns=? AND id=?").get(key, sourceId)) throw new Error("Unknown source in namespace");
       this.store.db.prepare("UPDATE document_sources SET deleted=1 WHERE ns=? AND id=?").run(key, sourceId);
+      affectedKnowledge = runKnowledgeStepsSqlite(this.store.db,invalidateSourceKnowledge(key,sourceId,true));
       this.store.db.prepare("UPDATE ingest_jobs SET state='cancelled',token=NULL WHERE ns=? AND source=?").run(key, sourceId);
       this.store.db.prepare(`DELETE FROM graph_event_embeddings WHERE ns=? AND event_id IN
         (SELECT event_id FROM graph_event_edge_evidence WHERE ns=? AND source_id=?
@@ -309,12 +318,7 @@ export class DocumentIngestor implements IngestStore {
       }
       for (const pageId of pageIds) {
         this.withdraw(key,pageId);
-        this.store.db.prepare(`UPDATE ingest_jobs SET state='pending',attempt=0,token=NULL,available=0,error=NULL
-          WHERE ns=? AND source<>? AND EXISTS (SELECT 1 FROM graph_subject_attribute_evidence a
-            JOIN graph_subjects s ON s.ns=a.ns AND s.subject_id=a.subject_id
-            JOIN document_sources d ON d.ns=a.ns AND d.id=a.source_id AND d.version=a.source_version
-            WHERE a.ns=ingest_jobs.ns AND a.source_id=ingest_jobs.source AND a.source_version=ingest_jobs.version
-              AND s.wiki_page_id=? AND NOT d.deleted)`).run(key,sourceId,pageId);
+
       }
       for (const row of this.store.db.prepare("SELECT page FROM pages WHERE ns=?").all(key)) {
         const page = this.store.read(this.store.active(key, String(row.page))!);
@@ -323,5 +327,6 @@ export class DocumentIngestor implements IngestStore {
         this.withdraw(key, page.id);
       }
     });
+    repairCanonicalKnowledgeSqlite(this.store,this,ns,affectedKnowledge);
   }
 }

@@ -13,7 +13,7 @@ const finding = "Research finding: PostgreSQL write ahead logging provides durab
 const root = mkdtempSync(join(realpathSync(tmpdir()), "wiki-native-session-"));
 const store = new WikiStore(root), provider = new WikiGraphProvider(store);
 const queryParser = new QueryParser({ json: async () => ({ subjects: [{ ref: "pg", name: "database" }], narratives: [], temporal: { kind: "unspecified" } }) });
-provider.v4 = new EventExpander(provider.facts, provider.retriever, queryParser);
+provider.v4 = new EventExpander(provider.facts, queryParser);
 provider.planner = new MemoryPlanner({ json: async () => ({ retrieve: true, query: "PostgreSQL database durability" }) });
 provider.v4Storyteller = new V4Storyteller();
 const app = createApplication({ hermes: { agentUrl: process.argv[2], token: "runtime-test-token",
@@ -42,7 +42,7 @@ try {
   if (!store.diagnostics().pages) throw new Error("Native source not compiled");
   const net = await provider.v4!.query({ principal: "local-owner", projectId: "alpha", botId: "hermes", threadId: "next", runId: "next" },
     "database durability", new AbortController().signal);
-  if (net.status !== "ok" || !(net.net.wikiAttributes?.length)) throw new Error("Native memory not retrievable");
+  if (net.status !== "ok" || !(net.net.subjectKnowledge.flatMap(k => k.attributes).length)) throw new Error("Native memory not retrievable");
   await run("next", "database durability");
-  console.log(JSON.stringify({ recordIds: net.net.wikiAttributes.map(a => a.ref) }));
+  console.log(JSON.stringify({ recordIds: net.net.subjectKnowledge.flatMap(k => k.attributes).map(a => a.ref) }));
 } finally { await app.close(); store.close(); rmSync(root, { recursive: true, force: true }); }

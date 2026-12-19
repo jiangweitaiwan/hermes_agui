@@ -36,7 +36,7 @@ test("document wiki attributes reach signed ordinary/delegated AG-UI runs withou
   const store = new WikiStore(root);
   const provider = new WikiGraphProvider(store);
   const queryParser = new QueryParser({ json: async () => ({ subjects: [{ ref: "db", name: "Database" }], narratives: [], temporal: { kind: "unspecified" } }) });
-  provider.v4 = new EventExpander(provider.facts, provider.retriever, queryParser);
+  provider.v4 = new EventExpander(provider.facts, queryParser);
   provider.planner = new MemoryPlanner({ json: async () => ({ retrieve: true, query: "Database" }) });
   provider.v4Storyteller = new V4Storyteller();
   server.listen(0, "127.0.0.1"); await once(server, "listening");

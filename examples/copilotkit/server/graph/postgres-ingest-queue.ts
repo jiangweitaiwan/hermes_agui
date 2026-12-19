@@ -62,7 +62,8 @@ export class PostgresDocumentIngestor implements IngestStore {
     const object = await this.store.objects.create(`sources/${key}/${randomUUID()}.md`, Buffer.from(input.content));
     const originalNs = origin && ns.visibility === "project_shared"
       ? { ...ns, visibility: "bot_private" as const, botId: origin.provenance.botId } : undefined;
-    return this.store.transaction(ns, async client => {
+    let affectedKnowledge: string[] = [];
+    const result = await this.store.transaction(ns, async client => {
       if (originalNs) {
         const valid = await client.query(`SELECT 1 FROM ${schema}.graph_session_origins o JOIN ${schema}.graph_sources s
           ON s.ns=o.ns AND s.id=o.source WHERE o.ns=$1 AND o.provenance=$2::jsonb AND NOT s.deleted`,
@@ -82,6 +83,7 @@ export class PostgresDocumentIngestor implements IngestStore {
         return prior[0].job;
       }
       const source = await this.sources.publish(client, ns, input, object, origin, documentOnly);
+      if ("affectedKnowledge" in source) affectedKnowledge = source.affectedKnowledge ?? [];
       const { rows } = this.releases
         ? await client.query<{id:string}>(`INSERT INTO ${schema}.graph_jobs (id,ns,source,version,state,llm_scope,llm_release_id)
             SELECT $1,$2,$3,$4,'pending',scope,release_id FROM ${schema}.llm_active_release WHERE scope=$5
@@ -96,6 +98,8 @@ export class PostgresDocumentIngestor implements IngestStore {
       await client.query(`INSERT INTO ${schema}.graph_ingest_keys VALUES ($1,$2,$3,$4)`, [key, requestKey, fingerprint, job]);
       return job;
     }, originalNs ? [originalNs] : []);
+    await this.sources.repairKnowledge(ns,affectedKnowledge);
+    return result;
   }
   async namespaceForJob(id: string) {
     const { rows } = await this.store.pool.query<{ metadata: Namespace }>(`SELECT n.metadata FROM ${schema}.graph_jobs j
@@ -273,6 +277,7 @@ export class PostgresDocumentIngestor implements IngestStore {
   }
   async withdraw(ns: Namespace, page: string) {
     await this.store.transaction(ns, async client => {
+      await client.query(`DELETE FROM hermes_agui_runtime.graph_canonical_wiki_knowledge WHERE ns=$1 AND canonical_subject_id IN (SELECT subject_id FROM hermes_agui_runtime.graph_subjects WHERE ns=$1 AND wiki_page_id=$2)`,[namespaceKey(ns),page]);
       await client.query(`DELETE FROM ${schema}.graph_pages WHERE ns=$1 AND page=$2`, [namespaceKey(ns), page]);
       await client.query(`DELETE FROM ${schema}.graph_edges WHERE ns=$1 AND target=$2`, [namespaceKey(ns), page]);
     });

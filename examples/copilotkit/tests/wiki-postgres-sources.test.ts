@@ -63,7 +63,7 @@ test.skipIf(!url)("PG source/wiki/browser/retrieval use external objects; revoke
     expect((await browser.detail("bot_private", pageId)).provenance[0]).toMatchObject({ kind: "document", version: 1 });
     await browser.revalidate();
     const provider = new WikiGraphProvider(f.other);
-    const expander = new EventExpander(provider.facts, provider.retriever, new QueryParser({ json: async () => ({ subjects: [{ ref: "db", name: "資料庫" }], narratives: [], temporal: { kind: "unspecified" } }) }));
+    const expander = new EventExpander(provider.facts, new QueryParser({ json: async () => ({ subjects: [{ ref: "db", name: "資料庫" }], narratives: [], temporal: { kind: "unspecified" } }) }));
     expect((await expander.query({ ...ns, threadId: "t", runId: "r" }, "資料庫", new AbortController().signal)).status).toBe("ok");
     const job = await queue.status(ns, id), source = await queue.source(job);
     await expect(queue.sources.get({ ...ns, principal: "other" }, source.id)).rejects.toThrow();
@@ -165,7 +165,7 @@ test.skipIf(!url)("PG Runtime evolution, browser and context injection survive a
   host.listen(0, "127.0.0.1"); await once(host, "listening");
   const address = host.address() as { port: number };
   const provider = new WikiGraphProvider(f.store);
-  provider.v4 = new EventExpander(provider.facts, provider.retriever, new QueryParser({ json: async () => ({ subjects: [{ ref: "db", name: "資料庫" }], narratives: [], temporal: { kind: "unspecified" } }) }));
+  provider.v4 = new EventExpander(provider.facts, new QueryParser({ json: async () => ({ subjects: [{ ref: "db", name: "資料庫" }], narratives: [], temporal: { kind: "unspecified" } }) }));
   provider.planner = new MemoryPlanner({ json: async () => ({ retrieve: true, query: "資料庫" }) });
   provider.v4Storyteller = new V4Storyteller();
   const options = {

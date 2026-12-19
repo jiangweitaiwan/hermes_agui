@@ -31,20 +31,20 @@ for(const postgres of [false,true]) test.skipIf(postgres&&!database)(`${postgres
   const store=postgres?new PostgresWikiStore(database!,new FilesystemGraphObjects(root)):new WikiStore(root);
   const queue=store instanceof WikiStore?new DocumentIngestor(store):new PostgresDocumentIngestor(store),provider=new WikiGraphProvider(store,10000);
   const queryParser=new QueryParser({json:async()=>({subjects:[{ref:"h",name:"FeatureHub"}],narratives:[],temporal:{kind:"history"}})});
-  const expander=new EventExpander(provider.facts,provider.retriever,queryParser);
+  const expander=new EventExpander(provider.facts,queryParser);
   const ns={principal:randomUUID(),projectId:"project",botId:"a",visibility:"bot_private" as const};
   const worker=new WikiCompiler(queue,model,120000);
   const upload=(content:string,sourceId?:string)=>({title:"State.md",content,mime:"text/markdown",idempotencyKey:randomUUID(),...(sourceId?{sourceId}:{})});
   const read=async(botId="a",text="FeatureHub history",other={})=>{
     const result=await expander.query({...ns,botId,threadId:"other-thread",runId:"r",...other},text,new AbortController().signal);
-    return result.status==="ok"?(result.net.wikiStates??[]):[];
+    return result.status==="ok"?(result.net.subjectKnowledge.flatMap(k => k.states)):[];
   };
   try {
     const first=await queue.enqueue(ns,upload("2026-11-05 FeatureHub 目前部署 v1。"));await worker.processJob(ns,first);expect((await queue.status(ns,first)).state).toBe("completed");
     const source=(await queue.status(ns,first)).source;
     const second=await queue.enqueue(ns,upload("2026-11-12 FeatureHub 目前部署 v2。",source));await worker.processJob(ns,second);expect((await queue.status(ns,second)).state).toBe("completed");
     const states=await read();
-    expect(states.map(s=>s.value)).toEqual(expect.arrayContaining(["v1","v2"]));
+    expect(states.map(s=>s.value)).toEqual(["v2"]); // A newer source version invalidates its former projection; original evidence stays immutable.
     expect(await read("b")).toEqual([]);expect(await read("a",undefined,{projectId:"other"})).toEqual([]);expect(await read("a",undefined,{principal:"other"})).toEqual([]);
     const shared={...ns,visibility:"project_shared" as const},job=await queue.enqueue(shared,upload("2026-11-12 FeatureHub 目前部署 v2。"));await worker.processJob(shared,job);
     expect((await read("b")).some(s=>s.namespace.visibility==="project_shared")).toBe(true);

@@ -1,14 +1,15 @@
+import { knowledgeSnapshot, runKnowledgeSteps, snapshotFingerprint, readCanonicalKnowledge } from "./canonical-wiki-knowledge";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { CompilerLLM } from "./compiler";
 import type { Namespace } from "./types";
 import { digest, namespaceKey } from "./wiki-store";
-import { decode, type V2RetrievalStore } from "./graph-retrieval-store";
+import type { V2RetrievalStore } from "./graph-retrieval-store";
 import { WikiIdentityVectorIndex } from "./wiki-identity-embedding";
 import { verifyWikiPair, type VerifierWikiSnapshot } from "./dreaming-verifier";
 import { rewriteMergedWiki, type ValidatedRewrite } from "./dreaming-rewriter";
-import { SubjectSchema, AttributeSchema, type Subject, type Attribute } from "./graph-types";
-import { WikiStateClaimSchema, type WikiStateClaim, type MergeDecisionRecord } from "./graph-types";
+import type { Subject, Attribute } from "./graph-types";
+import type { MergeDecisionRecord } from "./graph-types";
 import { taskFingerprint } from "../llm/config";
 
 export const DreamingConfigSchema = z.object({
@@ -61,60 +62,12 @@ export class DreamingWorker {
     this.config = DreamingConfigSchema.parse(config);
   }
 
-  private activeSql(): string {
-    return this.store.local ? "active = 1" : "active = true";
-  }
-
-  private async loadSnapshot(ns: Namespace, subjectId: string, revision: string): Promise<VerifierWikiSnapshot | undefined> {
-    const nsKey = namespaceKey(ns);
-    const active = this.activeSql();
-    return this.store.connection(async db => {
-      const subRows = await db.rows(`SELECT data FROM graph_subjects WHERE ns=$1 AND subject_id=$2`, [nsKey, subjectId]);
-      if (!subRows.length) return undefined;
-      const subject = SubjectSchema.parse(decode(subRows[0].data));
-
-      const memberRows = await db.rows(
-        `SELECT subject_id FROM graph_subject_redirects WHERE ns=$1 AND canonical_subject_id=$2 AND ${active}`,
-        [nsKey, subjectId],
-      );
-      const memberIds = [subjectId, ...memberRows.map(r => String(r.subject_id))];
-      const ph = memberIds.map((_, i) => `$${i + 2}`).join(",");
-
-      const aliasRows = await db.rows(
-        `SELECT DISTINCT a.alias_normalized FROM graph_subject_aliases a
-         JOIN document_sources d ON d.ns=a.ns AND d.id=a.source_id AND d.version=a.source_version
-         WHERE a.ns=$1 AND a.subject_id IN (${ph}) AND NOT d.deleted ORDER BY a.alias_normalized LIMIT 64`,
-        [nsKey, ...memberIds],
-      );
-      if (!aliasRows.length) return undefined;
-
-      const attrRows = await db.rows(
-        `SELECT a.data FROM graph_subject_attribute_evidence a
-         JOIN document_sources d ON d.ns=a.ns AND d.id=a.source_id AND d.version=a.source_version
-         WHERE a.ns=$1 AND a.subject_id IN (${ph}) AND NOT d.deleted ORDER BY a.attribute_id LIMIT 128`,
-        [nsKey, ...memberIds],
-      );
-      const stateRows = await db.rows(
-        `SELECT s.data FROM graph_subject_state_evidence s
-         JOIN document_sources d ON d.ns=s.ns AND d.id=s.source_id AND d.version=s.source_version
-         WHERE s.ns=$1 AND s.subject_id IN (${ph}) AND NOT d.deleted ORDER BY s.state_id LIMIT 128`,
-        [nsKey, ...memberIds],
-      );
-      let parentName: string | undefined;
-      if (subject.parentSubjectId) {
-        const pRows = await db.rows(`SELECT canonical_name FROM graph_subjects WHERE ns=$1 AND subject_id=$2`, [nsKey, subject.parentSubjectId]);
-        if (pRows.length) parentName = String(pRows[0].canonical_name);
-      }
-
-      return {
-        subject,
-        aliases: aliasRows.map(r => String(r.alias_normalized)),
-        attributes: attrRows.map(r => AttributeSchema.parse(decode(r.data))),
-        states: stateRows.map(r => WikiStateClaimSchema.parse(decode(r.data))),
-        revision,
-        parentName,
-      };
-    });
+  private async loadSnapshot(ns: Namespace, subjectId: string): Promise<VerifierWikiSnapshot | undefined> {
+    const loaded = await readCanonicalKnowledge(this.store,ns,subjectId);
+    if (!loaded || loaded.knowledge.subjectId !== subjectId) return;
+    const {snapshot:s,knowledge:k} = loaded;
+    const parentName = s.root.parentSubjectId ? (await this.store.subject(ns,s.root.parentSubjectId))?.canonicalName : undefined;
+    return { subject:{...s.root,canonicalName:k.canonicalName,identity:k.identity,aliases:k.aliases}, aliases:[k.canonicalName,...k.aliases],attributes:s.attributes,states:s.states,parentName,revision:snapshotFingerprint(s) };
   }
 
   /** Deterministic winner selection: earlier created_at wins, tie-broken by subject_id. LLM never selects DB IDs. */
@@ -203,8 +156,8 @@ export class DreamingWorker {
         if (verifierCalls >= this.config.maxVerifiersPerJob) break;
 
         // Re-check target is still canonical (may have merged on an earlier candidate)
-        const targetSnap = await this.loadSnapshot(ns, job.subjectId, indexed.revision);
-        const candSnap = await this.loadSnapshot(ns, candidate.subject.subjectId, candidate.revision);
+        const targetSnap = await this.loadSnapshot(ns, job.subjectId);
+        const candSnap = await this.loadSnapshot(ns, candidate.subject.subjectId);
         if (!targetSnap || !candSnap) continue;
 
         const [leftSnap, rightSnap] =
@@ -221,6 +174,12 @@ export class DreamingWorker {
           ),
         );
         if (cached.length && cached[0].status !== "failed") continue;
+
+        const { winner, loser } = await this.pickWinner(ns, leftSnap.subject, rightSnap.subject);
+        const unionSnapshot = await this.store.connection(db => runKnowledgeSteps(db,knowledgeSnapshot(nsKey,winner.subjectId,!!this.store.local,[loser.subjectId])));
+        const currentLeft = await this.loadSnapshot(ns,leftSnap.subject.subjectId);
+        const currentRight = await this.loadSnapshot(ns,rightSnap.subject.subjectId);
+        if (!unionSnapshot || currentLeft?.revision !== leftSnap.revision || currentRight?.revision !== rightSnap.revision) throw new Error("Merge snapshot changed before verification");
 
         // 4. Invoke Verifier
         verifierCalls++;
@@ -252,13 +211,12 @@ export class DreamingWorker {
         }
 
         // 5. Verified "same": deterministic winner + Rewriter
-        const { winner, loser } = await this.pickWinner(ns, leftSnap.subject, rightSnap.subject);
         const mergedAttrs: Attribute[] = [...leftSnap.attributes, ...rightSnap.attributes];
         const mergedAliases = [...new Set([...leftSnap.aliases, ...rightSnap.aliases])];
 
         let rewrite: ValidatedRewrite;
         try {
-          rewrite = await rewriteMergedWiki(this.llm, { winner, loser, attributes: mergedAttrs, aliases: mergedAliases }, signal);
+          rewrite = await rewriteMergedWiki(this.llm, { winner, loser, attributes: mergedAttrs, aliases: mergedAliases, evidenceFingerprint: snapshotFingerprint(unionSnapshot) }, signal);
         } catch (err) {
           const record: MergeDecisionRecord = {
             decisionId,

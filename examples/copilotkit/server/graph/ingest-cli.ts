@@ -1,3 +1,4 @@
+import { repairCanonicalKnowledge } from "./canonical-wiki-repair";
 import { CompilerTimeout, EmbeddingBudgets } from "./budgets";
 import { withGraphRelease } from "../llm/execution-release";
 import { ChatConfig, EncoderConfig, chatClient, embeddingClient } from "../llm/client";
@@ -75,6 +76,12 @@ export async function main(args: string[]) {
       if (queue instanceof DocumentIngestor) return wikiHealth(queue, ns);
       const browser = new GraphBrowser(queue.store, ns, parseQuery(new URL("http://localhost/?scope=" + ns.visibility), "health"), () => true);
       const result = await browser.health(); await browser.revalidate(); return result;
+    },
+    "knowledge-repair": async () => {
+      const options = value ? z.object({apply:z.boolean().default(false),after:z.string().default(""),limit:z.number().int().min(1).max(512).default(128)}).strict().parse(jsonFile(value,16384)) : {apply:false};
+      const report = await repairCanonicalKnowledge(new V2RetrievalStore(store),ns,options);
+      if (report.failed) process.exitCode = 1;
+      return report;
     },
     reindex: async () => {
       await store.reindex(ns);

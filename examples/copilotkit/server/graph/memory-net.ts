@@ -40,28 +40,20 @@ export interface V4NetEdge extends Omit<FactEdge, "evidence"> {
   view: "event" | "history" | "latest" | "uncertain";
 }
 
-export interface V4WikiSection {
+export interface NetSubjectKnowledge {
   ref: string;
-  pageId: string;
-  sectionKey: string;
-  revision: string;
-  subjectIds: string[];
-  text: string;
-  namespace: Namespace;
-  evidenceRefs: string[];
-  isSeed: boolean;
-}
-
-export interface V4WikiAttribute {
-  ref: string;
-  attributeId: string;
   subjectId: string;
   subjectName: string;
-  kind: string;
-  text: string;
   namespace: Namespace;
-  evidenceRefs: string[];
+  revision: string;
+  evidenceFingerprint: string;
   isSeed: boolean;
+  identity?: string;
+  aliases: string[];
+  summary?: string;
+  attributes: Array<{ref:string; kind:string; text:string; claimRefs:string[]; evidenceRefs:string[]}>;
+  states: V4WikiState[];
+  evidenceRefs: string[];
 }
 
 export interface V4WikiState {
@@ -86,6 +78,7 @@ export interface V4RetrievalStats {
   matchKinds: Record<MatchKind, number>;
   depthCandidates: number[];
   missingVectorEvents: number;
+  missingProjections?: number;
 }
 
 export interface V4MemoryNet {
@@ -95,9 +88,7 @@ export interface V4MemoryNet {
   subjects: NetSubject[];
   events: ActivatedEvent[];
   edges: V4NetEdge[];
-  wikiSections: V4WikiSection[];
-  wikiAttributes?: V4WikiAttribute[];
-  wikiStates?: V4WikiState[];
+  subjectKnowledge: NetSubjectKnowledge[];
   provenance: NetProvenance[];
   activationPaths: ActivationPath[];
   truncated: boolean;

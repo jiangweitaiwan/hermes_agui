@@ -246,7 +246,7 @@ describe("Part 4 & §8.1 E2E: V5 Ingest -> Dreaming -> Canonical Merge -> V4 Ret
       },
     });
 
-    const expander = new EventExpander(retrieval, new WikiRetriever(store), queryParser, eventVectors, { eventActivationThreshold: 0.7 });
+    const expander = new EventExpander(retrieval, queryParser, eventVectors, { eventActivationThreshold: 0.7 });
     const assembler = new ContextAssembler(4096, 16);
     const storyteller = new V4Storyteller();
 
@@ -257,7 +257,7 @@ describe("Part 4 & §8.1 E2E: V5 Ingest -> Dreaming -> Canonical Merge -> V4 Ret
       expect(resCurrent.net.seeds).toHaveLength(1);
       expect(resCurrent.net.subjects[0].canonicalName).toBe("FeatureHub");
       expect(resCurrent.net.events).toHaveLength(0);
-      const states = resCurrent.net.wikiStates ?? [];
+      const states = resCurrent.net.subjectKnowledge.flatMap(k => k.states);
       // Unknown scope: v2.0 (12/17) is latest, v2.1 (12/15) is history; staging scope: v3.0 is latest; NO v2.2!
       expect(states.find(s => !s.scope && s.value === "v2.0")?.view).toBe("latest");
       expect(states.find(s => !s.scope && s.value === "v2.1")?.view).toBe("history");
@@ -279,7 +279,7 @@ describe("Part 4 & §8.1 E2E: V5 Ingest -> Dreaming -> Canonical Merge -> V4 Ret
     const resAsOf = await expander.query(scope, "截至 2026-12-16 FeatureHub 版本", new AbortController().signal);
     expect(resAsOf.status).toBe("ok");
     if (resAsOf.status === "ok") {
-      const states = resAsOf.net.wikiStates ?? [];
+      const states = resAsOf.net.subjectKnowledge.flatMap(k => k.states);
       expect(states.find(s => !s.scope && s.value === "v2.1")?.view).toBe("latest");
       expect(states.some(s => s.value === "v2.0")).toBe(false);
     }
@@ -308,7 +308,7 @@ describe("Part 4 & §8.1 E2E: V5 Ingest -> Dreaming -> Canonical Merge -> V4 Ret
     const resAfterRevoke = await expander.query(scope, "截至 2026-12-16 FeatureHub 版本", new AbortController().signal);
     expect(resAfterRevoke.status).toBe("ok");
     if (resAfterRevoke.status === "ok") {
-      const states = resAfterRevoke.net.wikiStates ?? [];
+      const states = resAfterRevoke.net.subjectKnowledge.flatMap(k => k.states);
       expect(states.some(s => s.value === "v2.0")).toBe(false);
       expect(states.find(s => !s.scope && s.value === "v2.1")?.view).toBe("latest");
     }

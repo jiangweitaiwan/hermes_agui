@@ -29,7 +29,7 @@ export async function playgroundSnapshot(snapshot:Snapshot,input:z.infer<typeof 
     const client=new RegistryLLM(config,"graph_parser",{...deps,observe:r=>records.push(r)});
     const llm={json:async(stage:string,data:unknown,s:AbortSignal)=>{const output=await client.json(stage,data,s);if(Buffer.byteLength(JSON.stringify(output))>65536){throw new ControlError(422,"Playground output budget");}raw.push({stage,output});return output;}};
     const source={id:"synthetic",ns:"playground",version:1,hash:"synthetic",title:"Synthetic input",content:input.input,deleted:0};
-    const emptyNet:V4MemoryNet={query:{subjects:[],narratives:[],temporal:{kind:"unknown"}},temporal:{kind:"unknown"},seeds:[],subjects:[],events:[],edges:[],wikiSections:[],wikiAttributes:[],wikiStates:[],provenance:[],activationPaths:[],truncated:false,truncationReasons:[],stats:{querySubjectCount:0,matchedSeedCount:0,matchKinds:{exact:0,normalized_exact:0,partial:0},depthCandidates:[],missingVectorEvents:0}};
+    const emptyNet:V4MemoryNet={query:{subjects:[],narratives:[],temporal:{kind:"unknown"}},temporal:{kind:"unknown"},seeds:[],subjects:[],events:[],edges:[],subjectKnowledge:[],provenance:[],activationPaths:[],truncated:false,truncationReasons:[],stats:{querySubjectCount:0,matchedSeedCount:0,matchKinds:{exact:0,normalized_exact:0,partial:0},depthCandidates:[],missingVectorEvents:0}};
     try{
       let output:unknown;
       if(input.mode==="retrieve-planner"){

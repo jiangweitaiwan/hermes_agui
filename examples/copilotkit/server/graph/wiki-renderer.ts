@@ -1,3 +1,4 @@
+import type { CanonicalWikiKnowledge } from "./canonical-wiki-knowledge";
 import { stringify } from "yaml";
 import type { Attribute, Subject } from "./graph-types";
 import type { WikiStateClaim } from "./graph-types";
@@ -11,6 +12,7 @@ export function sourceProvenance(source: RawSource, ns: Namespace): Page["source
 }
 
 export interface V5WikiRenderOptions {
+  knowledgeRevision?: string;
   summary?: string;
   rewrittenAttributes?: Array<{ kind: Attribute["kind"]; text: string }>;
   canonicalName?: string;
@@ -82,7 +84,7 @@ export function renderV5Wiki(
     );
   }
 
-  const body = `# ${title}\n\n${blocks.join("\n")}`;
+  const body = `# ${title}\n\n${options.knowledgeRevision ? `<!-- canonical-knowledge: ${options.knowledgeRevision} -->\n\n` : ""}${blocks.join("\n")}`;
   if (current?.page.body === body) return undefined;
 
   const now = new Date().toISOString();
@@ -103,4 +105,13 @@ export function renderV5Wiki(
   const markdown = `---\n${stringify(metadata)}---\n${body}\n`;
   parsePage(markdown);
   return { markdown, expectedRevision: current?.revision ?? null };
+}
+
+/** Human view of the authoritative projection; State evidence remains immutable. */
+export function renderCanonicalWiki(knowledge: CanonicalWikiKnowledge, subject: Subject, states: WikiStateClaim[], sources: Page["sources"], current?: {page: Page; revision: string}) {
+  if (sources.length > 20) throw new Error("Canonical Wiki provenance budget exceeded");
+  return renderV5Wiki({...subject, identity: knowledge.identity}, [], states.filter(s => knowledge.stateRefs.includes(s.stateId)), sources, current, {
+    knowledgeRevision: knowledge.revision, canonicalName: knowledge.canonicalName, aliases: knowledge.aliases, summary: knowledge.summary,
+    rewrittenAttributes: knowledge.attributes.map(a => ({kind:a.kind,text:a.text})),
+  });
 }

@@ -34,7 +34,7 @@ test("shared semantic edge retains both event memberships and specific evidence"
     memberships: basePub.memberships?.map(m => ({ ...m, evidence: { ...m.evidence, sourceId: source.id, sourceVersion: source.version } })),
   } : (basePub = await compileV5(f.queue,fixtureModel(),ns,source,new AbortController().signal));
   const eventId=`event_${run}`;
-  writeV5GraphSqlite(f.store.db,namespaceKey(ns),{...pub,events:pub.events.map(e=>({...e,eventId})),edges:pub.edges.map(e=>({...e,eventId})),memberships:pub.memberships?.map(m=>({...m,eventId}))},source);
+  writeV5GraphSqlite(f.store.db,namespaceKey(ns),{...pub,knowledge:undefined,events:pub.events.map(e=>({...e,eventId})),edges:pub.edges.map(e=>({...e,eventId})),memberships:pub.memberships?.map(m=>({...m,eventId}))},source);
  }
  const retrieval=new V2RetrievalStore(f.store);
  const relatedA=await retrieval.related(ns,{factKind:"event",eventId:"event_a"});
@@ -66,7 +66,7 @@ test("bounded source/event queries: membership, subject events, attributes, revo
     memberships: basePub.memberships?.map(m => ({ ...m, evidence: { ...m.evidence, sourceId: source.id, sourceVersion: source.version } })),
   } : (basePub = await compileV5(f.queue,fixtureModel(),ns,source,new AbortController().signal));
   const eventId=`event_${run}`;
-  writeV5GraphSqlite(f.store.db,namespaceKey(ns),{...pub,events:pub.events.map(e=>({...e,eventId})),edges:pub.edges.map(e=>({...e,eventId})),memberships:pub.memberships?.map(m=>({...m,eventId}))},source);
+  writeV5GraphSqlite(f.store.db,namespaceKey(ns),{...pub,knowledge:undefined,events:pub.events.map(e=>({...e,eventId})),edges:pub.edges.map(e=>({...e,eventId})),memberships:pub.memberships?.map(m=>({...m,eventId}))},source);
  }
  const ids=await retrieval.related(ns,{factKind:"event",eventId:"event_a"});
  const otherIds=await retrieval.related(ns,{factKind:"event",eventId:"event_b"});
@@ -105,7 +105,7 @@ test("revoked subject membership cannot borrow another live edge's event sources
   const pub=await compileV5(f.queue,fixtureModel(),ns,source,new AbortController().signal);
   const edge=run==="a" ? pub.edges[0]:pub.edges.find(e=>e.fromSubjectId!==subject && e.toSubjectId!==subject)!;
   if(run==="a"){subject=edge.fromSubjectId;revoked=source.id;}
-  writeV5GraphSqlite(f.store.db,namespaceKey(ns),{...pub,events:[{...pub.events[0],eventId:"shared_event"}],edges:[{...edge,eventId:"shared_event"}],memberships:[],attributes:[]},source);
+  writeV5GraphSqlite(f.store.db,namespaceKey(ns),{...pub,knowledge:undefined,events:[{...pub.events[0],eventId:"shared_event"}],edges:[{...edge,eventId:"shared_event"}],memberships:[],attributes:[]},source);
  }
  const read=()=>new ProvenanceBrowser(new V2RetrievalStore(f.store),[ns],parseQuery(new URL(`http://local/?subjectId=${subject}`),"sources"),()=>true,async()=>[]).sources("subject");
  expect((await read()).sources).toHaveLength(2);

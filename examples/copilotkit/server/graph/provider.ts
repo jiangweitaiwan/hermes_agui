@@ -56,7 +56,6 @@ function configureRetrieval<T extends WikiStore | PostgresWikiStore>(
     : new V4Storyteller();
   provider.v4 = new EventExpander(
     provider.facts,
-    provider.retriever,
     new QueryParser(chatClient(config.queryParser), "registry" in config.queryParser ? null : config.queryParser.timeoutMs),
     provider.eventVectors,
     config.retrieval,
