@@ -1,4 +1,9 @@
-export const v2SqliteSchema = `CREATE TABLE IF NOT EXISTS graph_subjects (
+export const v2SqliteSchema = `CREATE TABLE IF NOT EXISTS graph_canonical_wiki_knowledge (
+ ns text NOT NULL REFERENCES namespaces(id), canonical_subject_id text NOT NULL,
+ revision text NOT NULL CHECK(length(revision)=64), evidence_fingerprint text NOT NULL CHECK(length(evidence_fingerprint)=64),
+ data text NOT NULL CHECK(json_valid(data)), updated_at text NOT NULL, PRIMARY KEY(ns,canonical_subject_id),
+ FOREIGN KEY(ns,canonical_subject_id) REFERENCES graph_subjects(ns,subject_id));
+CREATE TABLE IF NOT EXISTS graph_subjects (
  ns text NOT NULL REFERENCES namespaces(id), subject_id text NOT NULL CHECK(length(subject_id) BETWEEN 1 AND 200),
  identity_key text NOT NULL CHECK(length(identity_key) BETWEEN 1 AND 512), wiki_page_id text NOT NULL,
  parent_subject_id text, section_key text NOT NULL, data text NOT NULL,

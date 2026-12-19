@@ -11,7 +11,8 @@ function uniqueSources(refs: string[], net: V4MemoryNet): Provenance[] {
   const map = new Map<string, Provenance>();
   for (const ref of refs) {
     const s = byRef.get(ref);
-    if (s) map.set(JSON.stringify(s), s);
+    if (!s) return [];
+    map.set(JSON.stringify(s), s);
   }
   return [...map.values()];
 }
@@ -39,9 +40,9 @@ function groupByVisibilityAndBot(
 }
 
 /**
- * Dual-section V4 Context Assembler:
+ * Canonical knowledge Context Assembler:
  * 1. [Graph Memory — Event Story] (from Storyteller or deterministic facts fallback)
- * 2. [Graph Memory — Subject Knowledge] (verbatim authorized Wiki sections, never LLM-rewritten)
+ * 2/3. Canonical attributes and temporal State views from the same validated Net.
  *
  * Strictly adheres to existing ContextAssembler UTF-8 byte & record budgets and MemoryContext v2 schema.
  */
@@ -55,12 +56,13 @@ export function assembleV4Context(
   if (storyResult.status !== "skipped" && storyResult.story.trim() && storyResult.eventRefs.length > 0) {
     const citedSet = new Set(storyResult.eventRefs);
     const citedEvents = net.events.filter(e => citedSet.has(e.ref));
-    const eventItems = citedEvents.map(ev => ({
-      visibility: ev.namespace.visibility,
-      sources: uniqueSources(ev.evidenceRefs, net),
-      ref: ev.ref,
-    }));
-    const groups = groupByVisibilityAndBot(eventItems);
+    const citedKnowledge = net.subjectKnowledge.filter(k => storyResult.wikiRefs.includes(k.ref));
+    const dependencies = [...new Set([...citedEvents.flatMap(e => e.evidenceRefs),...citedKnowledge.flatMap(k => k.evidenceRefs)])];
+    const namespaces = [...citedEvents.map(e => e.namespace),...citedKnowledge.map(k => k.namespace)];
+    const sameNamespace = namespaces.length && namespaces.every(ns => namespaceKey(ns) === namespaceKey(namespaces[0]));
+    const groups = sameNamespace ? groupByVisibilityAndBot([{
+      visibility:namespaces[0].visibility,sources:uniqueSources(dependencies,net),ref:citedEvents.map(e => e.ref).join(", "),
+    }]) : [];
     groups.forEach((group, idx) => {
       const content = `[Graph Memory — Event Story]\n${storyResult.story.trim()}\nEvents: ${group.refs.join(", ")}`;
       storyHits.push({
@@ -79,12 +81,12 @@ export function assembleV4Context(
   // 1. [Graph Memory — Event Story]
   // 2. [Graph Memory — Subject Attributes]
   // 3. [Graph Memory — Subject States]
-  const orderedAttrs = [...(net.wikiAttributes ?? [])].sort((a, b) =>
+  const orderedAttrs = net.subjectKnowledge.flatMap(k => [...k.attributes.map(a => ({...a,namespace:k.namespace,isSeed:k.isSeed,subjectName:k.subjectName})), ...(k.identity || k.summary ? [{ref:k.ref,text:[k.identity,k.summary].filter(Boolean).join("; "),evidenceRefs:k.evidenceRefs,namespace:k.namespace,isSeed:k.isSeed,subjectName:k.subjectName}] : [])]).sort((a, b) =>
     (Number(b.isSeed) - Number(a.isSeed)) || a.subjectName.localeCompare(b.subjectName) || a.ref.localeCompare(b.ref),
   );
   const viewPriority = (v: "latest" | "history" | "uncertain") =>
     net.temporal.kind === "history" ? 0 : (v === "latest" ? 0 : v === "uncertain" ? 1 : 2);
-  const orderedStates = [...(net.wikiStates ?? [])].sort((a, b) =>
+  const orderedStates = net.subjectKnowledge.flatMap(k => k.states).sort((a, b) =>
     (Number(b.isSeed) - Number(a.isSeed)) ||
     (viewPriority(a.view) - viewPriority(b.view)) ||
     a.subjectName.localeCompare(b.subjectName) ||

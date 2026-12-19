@@ -24,9 +24,9 @@ export class FakeGraphProvider implements GraphMemoryPort {
         visibility: h.visibility,
         namespace: { principal: h.principal, projectId: h.projectId, botId: h.source.botId, visibility: h.visibility },
       }));
-      const wikiAttributes = allowed.map((h, i) => ({
+      const subjectKnowledge = allowed.map((h, i) => ({
         ref: h.recordId,
-        attributeId: h.recordId,
+        revision:"fixture", evidenceFingerprint:"fixture", aliases:[], attributes:[{ref:h.recordId,kind:"background",text:h.content,claimRefs:[],evidenceRefs:[`src:${i}`]}], states:[],
         subjectId: `sub:${i}`,
         subjectName: h.recordId,
         kind: "background",
@@ -42,17 +42,15 @@ export class FakeGraphProvider implements GraphMemoryPort {
         subjects: [],
         events: [],
         edges: [],
-        wikiSections: [],
-        wikiAttributes,
-        wikiStates: [],
+        subjectKnowledge,
         provenance,
         activationPaths: [],
         truncated: false,
         truncationReasons: [],
         stats: {
           querySubjectCount: 0,
-          matchedSeedCount: wikiAttributes.length,
-          matchKinds: { exact: wikiAttributes.length, normalized_exact: 0, partial: 0 },
+          matchedSeedCount: subjectKnowledge.length,
+          matchKinds: { exact: subjectKnowledge.length, normalized_exact: 0, partial: 0 },
           depthCandidates: [],
           missingVectorEvents: 0,
         },
@@ -63,7 +61,7 @@ export class FakeGraphProvider implements GraphMemoryPort {
       const allowed = new Set(this.allowed(scope).map(h => h.recordId));
       return {
         status: "ok",
-        net: { ...net, wikiAttributes: (net.wikiAttributes ?? []).filter(a => allowed.has(a.ref)) },
+        net: { ...net, subjectKnowledge: net.subjectKnowledge.filter(a => allowed.has(a.ref)) },
       };
     },
   };

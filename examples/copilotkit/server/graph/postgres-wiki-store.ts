@@ -31,6 +31,10 @@ export class PostgresWikiStore implements RetrievalStore {
     this.pool.on("error", () => console.error("Graph storage pool lost an idle connection"));
   }
 
+  async canonicalPage(ns: Namespace, pageId: string, page?: Page) {
+    const { canonicalPage } = await import("./canonical-wiki-browser");
+    return canonicalPage(this,ns,pageId,page);
+  }
   async ready() {
     const epoch = await deploymentEpoch(this.pool);
     if(this.objects instanceof GcsGraphObjects) this.objects.prefix=epoch?`epochs/${epoch}/graph`:"graph";
@@ -49,6 +53,7 @@ export class PostgresWikiStore implements RetrievalStore {
       graph_edges: "ns,source",
       graph_revision_provenance: "ns,page,revision",
       graph_sources: "ns",
+      graph_canonical_wiki_knowledge: "ns,canonical_subject_id,revision,evidence_fingerprint",
     };
     for (const [table, columns] of Object.entries(probes)) {
       await this.pool.query(`SELECT ${columns} FROM ${schema}.${table} LIMIT 0`);

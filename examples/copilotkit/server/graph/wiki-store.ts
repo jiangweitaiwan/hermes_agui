@@ -61,6 +61,10 @@ export class WikiStore {
       throw new Error("Unsupported wiki schema");
     }
   }
+  async canonicalPage(ns: Namespace, pageId: string, page?: Page) {
+    const { canonicalPage } = await import("./canonical-wiki-browser");
+    return canonicalPage(this,ns,pageId,page);
+  }
   backfillOwners() {
     for (const row of this.db.prepare(`SELECT r.* FROM pages p JOIN revisions r ON p.revision=r.revision
       WHERE NOT EXISTS (SELECT 1 FROM page_owners o WHERE o.ns=p.ns AND o.page=p.page)`).all()) {

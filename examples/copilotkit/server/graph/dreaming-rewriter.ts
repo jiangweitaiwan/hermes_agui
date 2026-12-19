@@ -9,12 +9,14 @@ export interface RewriteMergeInput {
   loser: Subject;
   attributes: Attribute[];
   aliases: string[];
+  evidenceFingerprint?: string;
 }
 
 export interface ValidatedRewrite {
   output: V5RewriterOutput;
   canonicalName: string;
   aliases: string[];
+  evidenceFingerprint?: string;
 }
 
 /**
@@ -62,6 +64,7 @@ export async function rewriteMergedWiki(
     })),
   };
 
+  if (Buffer.byteLength(JSON.stringify(payload)) > 65536) throw new Error("Canonical rewrite input budget exceeded");
   const raw = await llm.json("dreaming-rewriter", payload, signal);
   const parsed = V5RewriterOutputSchema.parse(raw);
 
@@ -88,12 +91,17 @@ export async function rewriteMergedWiki(
     }
   }
 
+  if (parsed.aliases.some(a => !allowedNames.has(a.normalize("NFKC").trim().toLowerCase()))) throw new Error("Rewriter invented unsupported alias");
+  // Expand representatives to every original ID in each exact-dedup group.
+  parsed.attributeSections = parsed.attributeSections.map(section => ({...section,claimRefs:[...new Set([...deduped.values()].filter(g => g.claimIds.some(id => section.claimRefs.includes(id))).flatMap(g => g.claimIds))].sort()}));
+
   // Preserve all supplied aliases unioned with any verified aliases
   const finalAliases = [...new Set([...allAliases, ...parsed.aliases.filter(a => allowedNames.has(a.normalize("NFKC").trim().toLowerCase()))])].filter(
     a => a.normalize("NFKC").trim().toLowerCase() !== parsed.canonicalName.normalize("NFKC").trim().toLowerCase(),
   );
 
   return {
+    evidenceFingerprint: input.evidenceFingerprint,
     output: parsed,
     canonicalName: parsed.canonicalName,
     aliases: finalAliases,

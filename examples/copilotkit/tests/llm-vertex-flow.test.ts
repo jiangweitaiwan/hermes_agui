@@ -53,7 +53,7 @@ test("Vertex mock HTTP → session ingest → real worker/evidence persistence �
   await provider.eventVectors!.update(ns,AbortSignal.timeout(5000));
   expect((await provider.eventVectors!.readiness(ns)).ready).toBeGreaterThan(0);
   const parser=new QueryParser(new RegistryLLM(config(),"graph_query",deps));const plan=await parser.parse("Bob",AbortSignal.timeout(5000));expect(plan.status).toBe("ok");
-  const expander=new EventExpander(provider.facts,provider.retriever,parser,provider.eventVectors);
+  const expander=new EventExpander(provider.facts,parser,provider.eventVectors);
   const scope={...ns,threadId:"other",runId:"query"};
   const result=await expander.query(scope,"Bob",AbortSignal.timeout(5000));expect(result.status).toBe("ok");if(result.status!=="ok")throw Error("Missing net");
   expect(result.net.edges.length).toBeGreaterThan(0);expect(result.net.provenance.every(p=>!!p.ref)).toBe(true);

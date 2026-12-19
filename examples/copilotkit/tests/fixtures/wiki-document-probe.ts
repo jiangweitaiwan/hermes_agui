@@ -25,7 +25,7 @@ await new WikiCompiler(queue, { async json(stage) {
 } }).runNext(ns);
 const provider = new WikiGraphProvider(store);
 const queryParser = new QueryParser({ json: async () => ({ subjects: [{ ref: "a", name: "Project Alpha" }], narratives: [], temporal: { kind: "unspecified" } }) });
-provider.v4 = new EventExpander(provider.facts, provider.retriever, queryParser);
+provider.v4 = new EventExpander(provider.facts, queryParser);
 provider.planner = new MemoryPlanner({ json: async () => ({ retrieve: true, query: "Project Alpha" }) });
 provider.v4Storyteller = new V4Storyteller();
 const application = createApplication({ hermes: {

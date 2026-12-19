@@ -1,3 +1,4 @@
+import { knowledgeSnapshot, buildCanonicalKnowledge, saveKnowledge, knowledgeDigest } from "./canonical-wiki-knowledge";
 import type { PoolClient } from "pg";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import {
@@ -78,6 +79,7 @@ function* v5GraphStatements(
   ns: string,
   input: GraphPublication,
   source: RawSource,
+  sqlite: boolean,
 ): Generator<{ sql: string; args: unknown[] }, void, Record<string, any>[]> {
   const data = GraphDataSchema.parse({
     subjects: input.subjects,
@@ -191,6 +193,17 @@ function* v5GraphStatements(
     };
   }
 
+  // The same publication transaction initializes the authoritative projection.
+  for (const s of data.subjects) {
+    const snapshot = yield* knowledgeSnapshot(ns, s.subjectId, sqlite);
+    if (snapshot) {
+      const built = buildCanonicalKnowledge(snapshot);
+      const supplied = input.knowledge?.find(k => k.subjectId === s.subjectId);
+      if (supplied && knowledgeDigest(supplied) !== knowledgeDigest(built)) throw new Error("Publication canonical knowledge conflict");
+      yield* saveKnowledge(ns, built);
+    }
+  }
+
   // 7. Outbox: enqueue Dreaming jobs for newly published Subjects (idempotent by job_key)
   for (const s of data.subjects) {
     const revTag = `${source.id}:${source.version}`;
@@ -204,13 +217,13 @@ function* v5GraphStatements(
 }
 
 export async function writeV5Graph(db: GraphConnection, ns: string, input: GraphPublication, source: RawSource) {
-  const steps = v5GraphStatements(ns, input, source);
+  const steps = v5GraphStatements(ns, input, source, false);
   let step = steps.next();
   while (!step.done) step = steps.next(await db.rows(step.value.sql, step.value.args));
 }
 
 export function writeV5GraphSqlite(db: DatabaseSync, ns: string, input: GraphPublication, source: RawSource) {
-  const steps = v5GraphStatements(ns, input, source);
+  const steps = v5GraphStatements(ns, input, source, true);
   let step = steps.next();
   while (!step.done) {
     const { sql, args } = step.value;

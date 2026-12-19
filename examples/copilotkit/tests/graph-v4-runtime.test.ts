@@ -92,7 +92,7 @@ describe("Part 4: Planner, Storyteller, Dual-section Context, Revalidation & Con
           return { subjects: [{ ref: "fh", name: "FeatureHub" }], narratives: [{ ref: "n1", text: "快取異常", subjectRefs: ["fh"], intent: "find_event", time: { kind: "unspecified" } }], temporal: { kind: "unspecified" } };
         },
       });
-      f.provider.v4 = new EventExpander(f.provider.facts, f.provider.retriever, parser, f.provider.eventVectors);
+      f.provider.v4 = new EventExpander(f.provider.facts, parser, f.provider.eventVectors);
 
       // 1. Greeting -> retrieve: false
       const traces: V4Trace[] = [];
@@ -167,7 +167,7 @@ describe("Part 4: Planner, Storyteller, Dual-section Context, Revalidation & Con
           wikiRefs: [data.wikiBackground[0].ref],
         }),
       });
-      f.provider.v4 = new EventExpander(f.provider.facts, f.provider.retriever, parser, f.provider.eventVectors);
+      f.provider.v4 = new EventExpander(f.provider.facts, parser, f.provider.eventVectors);
 
       const memory = createGraphMemory({ provider: f.provider, authorize: () => true });
       const scope = memory.scope({ ...ns, threadId: "t1", runId: "r1" });

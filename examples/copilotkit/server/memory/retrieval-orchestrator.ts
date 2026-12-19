@@ -16,7 +16,8 @@ export interface V4Trace {
   depthCandidates: number[];
   activatedEvents: Array<{ eventId: string; score: number; depth: number }>;
   truncationReasons: string[];
-  wikiSectionCount: number;
+  subjectKnowledgeCount: number;
+  missingProjectionCount: number;
   netEdgeCount: number;
   missingVectorEvents: number;
   durationMs: number;
@@ -64,7 +65,8 @@ export class V4Orchestrator {
       depthCandidates: [],
       activatedEvents: [],
       truncationReasons: [],
-      wikiSectionCount: 0,
+      subjectKnowledgeCount: 0,
+      missingProjectionCount: 0,
       netEdgeCount: 0,
       missingVectorEvents: 0,
       durationMs: 0,
@@ -125,12 +127,13 @@ export class V4Orchestrator {
       depthCandidates: n.stats.depthCandidates,
       activatedEvents: n.events.map(e => ({ eventId: e.eventId, score: e.activationScore, depth: e.depth })),
       truncationReasons: n.truncationReasons,
-      wikiSectionCount: n.wikiSections.length,
+      subjectKnowledgeCount: n.subjectKnowledge.length,
+      missingProjectionCount: n.stats.missingProjections ?? 0,
       netEdgeCount: n.edges.length,
       missingVectorEvents: n.stats.missingVectorEvents,
     });
 
-    if (!net.events.length && !net.wikiSections.length && !(net.wikiAttributes?.length) && !(net.wikiStates?.length)) {
+    if (!net.events.length && !net.subjectKnowledge.length) {
       return finish({
         ...netSummary(net),
         status: "empty",

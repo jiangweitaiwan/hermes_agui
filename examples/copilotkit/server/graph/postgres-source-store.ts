@@ -1,3 +1,6 @@
+import { V2RetrievalStore } from "./graph-retrieval-store";
+import { invalidateSourceKnowledge, repairCanonicalKnowledge } from "./canonical-wiki-repair";
+import { runKnowledgeSteps } from "./canonical-wiki-knowledge";
 import { revokeGraph } from "./revoke";
 import { postgresGraphConnection } from "./graph-store";
 import { randomUUID } from "node:crypto";
@@ -39,6 +42,7 @@ export class PostgresSourceStore implements SourceStore {
     }
     const object = await this.wiki.objects.create(`sources/${namespaceKey(ns)}/${randomUUID()}.md`, Buffer.from(input.content));
     const identity = await this.wiki.transaction(ns, client => this.publish(client, ns, input, object, origin));
+    if ("affectedKnowledge" in identity) await this.repairKnowledge(ns,identity.affectedKnowledge ?? []);
     return this.get(ns, identity.id, identity.version);
   }
 
@@ -70,7 +74,8 @@ export class PostgresSourceStore implements SourceStore {
     if (origin?.referenceTime) await client.query(`INSERT INTO ${schema}.graph_source_times VALUES ($1,$2,$3,$4,$5)`,[ns,id,version,origin.referenceTime.instant,origin.referenceTime.timezone]);
     if (origin) await client.query(`INSERT INTO ${schema}.graph_session_origins VALUES ($1,$2,$3,$4,$5)`,
       [ns, id, JSON.stringify(origin.provenance), origin.classification, origin.evidence ? JSON.stringify(origin.evidence) : null]);
-    return { id, version };
+    const affectedKnowledge = version > 1 ? await runKnowledgeSteps(postgresGraphConnection(client),invalidateSourceKnowledge(ns,id,false)) : [];
+    return { id, version, affectedKnowledge };
   }
 
   async get(namespace: Namespace, id: string, version?: number): Promise<RawSource> {
@@ -106,10 +111,12 @@ export class PostgresSourceStore implements SourceStore {
 
   async revoke(namespace: Namespace, id: string, documentOnly = false) {
     z.string().uuid().parse(id);
+    let affectedKnowledge: string[] = [];
     await this.wiki.transaction(namespace, async client => {
       if (documentOnly) await this.assertDocumentOwner(client, namespace, id);
-      await this.withdraw(client, namespace, id);
+      affectedKnowledge = await this.withdraw(client, namespace, id);
     });
+    await this.repairKnowledge(namespace,affectedKnowledge);
   }
 
   async revokeCopies(namespace: Namespace, id: string) {
@@ -118,17 +125,26 @@ export class PostgresSourceStore implements SourceStore {
     if (!origin.rows[0]) return this.revoke(namespace, id);
     const privateNs = { ...namespace, botId: SessionSourceSchema.parse(origin.rows[0].provenance).botId, visibility: "bot_private" as const };
     const sharedNs = { ...namespace, visibility: "project_shared" as const };
+    const repairs: Array<{ns:Namespace;ids:string[]}> = [];
     await this.wiki.transaction(privateNs, async client => {
       const { rows } = await client.query<{ ns: string; source: string; metadata: Namespace }>(`SELECT o.ns,o.source,n.metadata
         FROM ${schema}.graph_session_origins o JOIN ${schema}.graph_namespaces n ON n.id=o.ns
         WHERE n.metadata->>'principal'=$1 AND n.metadata->>'projectId'=$2
         AND o.provenance=(SELECT provenance FROM ${schema}.graph_session_origins WHERE ns=$3 AND source=$4)`,
       [namespace.principal, namespace.projectId, namespaceKey(namespace), id]);
-      await this.withdraw(client, namespace, id);
+      repairs.push({ns:namespace,ids:await this.withdraw(client, namespace, id)});
       for (const row of rows) if (row.ns !== namespaceKey(namespace) || row.source !== id) {
-        await this.withdraw(client, NamespaceSchema.parse(row.metadata), row.source);
+        const ns = NamespaceSchema.parse(row.metadata);
+        repairs.push({ns,ids:await this.withdraw(client, ns, row.source)});
       }
     }, [sharedNs]);
+    for (const repair of repairs) await this.repairKnowledge(repair.ns,repair.ids);
+  }
+
+  async repairKnowledge(ns: Namespace, ids: string[]) {
+    if (!ids.length) return;
+    const report = await repairCanonicalKnowledge(new V2RetrievalStore(this.wiki),ns,{apply:true,subjectIds:ids});
+    if (report.failed) console.error(JSON.stringify({event:"canonical_knowledge_repair",failed:report.failed,reason:"retry_maintenance_command"}));
   }
 
   private async withdraw(client: PoolClient, namespace: Namespace, id: string) {
@@ -137,14 +153,10 @@ export class PostgresSourceStore implements SourceStore {
       if (!rows.length) throw new Error("Unknown source in namespace");
       if (namespace.visibility === "bot_private" && rows.some(row => row.bot !== namespace.botId)) throw new Error("Source outside owning scope");
       await client.query(`UPDATE ${schema}.graph_sources SET deleted=true WHERE ns=$1 AND id=$2`, [ns, id]);
+      const affectedKnowledge = await runKnowledgeSteps(postgresGraphConnection(client),invalidateSourceKnowledge(ns,id,false));
       const pages = await revokeGraph(postgresGraphConnection(client),ns,id);
       await client.query(`DELETE FROM ${schema}.graph_pages WHERE ns=$1 AND page=ANY($2::text[])`,[ns,pages]);
       await client.query(`DELETE FROM ${schema}.graph_edges WHERE ns=$1 AND target=ANY($2::text[])`,[ns,pages]);
-      await client.query(`UPDATE ${schema}.graph_jobs j SET state='pending',attempt=0,token=NULL,lease=NULL,available=clock_timestamp(),error=NULL
-        WHERE j.ns=$1 AND j.source<>$2 AND EXISTS (SELECT 1 FROM ${schema}.graph_subject_attribute_evidence a
-          JOIN ${schema}.graph_subjects s ON s.ns=a.ns AND s.subject_id=a.subject_id
-          JOIN ${schema}.graph_sources d ON d.ns=a.ns AND d.id=a.source_id AND d.version=a.source_version
-          WHERE a.ns=j.ns AND a.source_id=j.source AND a.source_version=j.version AND s.wiki_page_id=ANY($3::text[]) AND NOT d.deleted)`,[ns,id,pages]);
       // Provenance is indexed at publication, so withdrawal never downloads objects under SQL locks.
       const withdrawn = await client.query<{ page: string }>(`DELETE FROM ${schema}.graph_pages p WHERE p.ns=$1 AND EXISTS (
         SELECT 1 FROM ${schema}.graph_revision_provenance r WHERE r.ns=p.ns AND r.page=p.page AND r.revision=p.revision
@@ -154,5 +166,6 @@ export class PostgresSourceStore implements SourceStore {
         WHERE ns=$1 AND source=$2 AND state IN ('pending','running','failed','completed','needs_review')`, [ns, id]);
       await client.query(`DELETE FROM ${schema}.graph_edges WHERE ns=$1 AND target=ANY($2::text[])`,
         [ns, withdrawn.rows.map(row => row.page)]);
+      return affectedKnowledge;
   }
 }

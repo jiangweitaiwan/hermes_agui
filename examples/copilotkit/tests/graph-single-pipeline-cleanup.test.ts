@@ -112,7 +112,7 @@ describe("Graph Memory Single Pipeline Cleanup MVP", () => {
     };
 
     const provider = new WikiGraphProvider(store);
-    provider.v4 = new EventExpander(provider.facts, provider.retriever, new QueryParser(queryLLM, 5000));
+    provider.v4 = new EventExpander(provider.facts, new QueryParser(queryLLM, 5000));
     provider.v4Storyteller = new V4Storyteller(queryLLM, 5000);
     const graph = createGraphMemory({ provider, authorize: () => true });
     const manager = new RuntimeMemoryManager(new V4Orchestrator(graph, undefined, provider.v4Storyteller), new ContextAssembler());

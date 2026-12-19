@@ -293,7 +293,7 @@ describe("Part 3: §14.1 Spreading Fixture & EventExpander invariants", () => {
   test("§14.1 fixture: depth=3 activates E1,E2,E4,E5; excludes E3,E6,E7; frontier strictly direct-edge; depth=4 activates E6", async () => {
     const ctx = await buildSection14Fixture();
     try {
-      const expander3 = new EventExpander(ctx.provider.facts, ctx.provider.retriever, ctx.parser, ctx.provider.eventVectors, {
+      const expander3 = new EventExpander(ctx.provider.facts, ctx.parser, ctx.provider.eventVectors, {
         eventActivationThreshold: 0.70,
         eventTopKPerSubject: 3,
         maxExpansionDepth: 3,
@@ -326,11 +326,11 @@ describe("Part 3: §14.1 Spreading Fixture & EventExpander invariants", () => {
       expect(res3.net.edges.map(e => e.edgeId)).toContain("e4_2");
       // Query narrative embedded ONCE across all hops
       expect(ctx.getQueryEmbedCalls()).toBe(1);
-      // Seed Wiki section attached
-      expect(res3.net.wikiSections.length).toBe(1);
+      // Every expanded valid subject receives one projection, including the seed.
+      expect(res3.net.subjectKnowledge.map(k => k.subjectId).sort()).toEqual(res3.net.subjects.map(s => s.subjectId).sort());
 
       // Now maxDepth = 4 -> E6 IS activated!
-      const expander4 = new EventExpander(ctx.provider.facts, ctx.provider.retriever, ctx.parser, ctx.provider.eventVectors, {
+      const expander4 = new EventExpander(ctx.provider.facts, ctx.parser, ctx.provider.eventVectors, {
         eventActivationThreshold: 0.70,
         eventTopKPerSubject: 3,
         maxExpansionDepth: 4,
@@ -346,7 +346,7 @@ describe("Part 3: §14.1 Spreading Fixture & EventExpander invariants", () => {
   test("threshold inclusive, multi-narrative max, wiki-only (no narratives), atomic budget, cycle safety, state slot validity", async () => {
     const f = setupFixtureStore();
     try {
-      const content = "Alpha v1 deployed on 2026-11-01. Alpha v2 deployed on 2026-11-12. Alpha self loop and cycle with Beta.";
+      const content = "Alpha 是核心排程服務。Alpha v1 deployed on 2026-11-01. Alpha v2 deployed on 2026-11-12. Alpha self loop and cycle with Beta.";
       const src = mkSource(f.store, ns, content);
       const sAlpha = mkSubject("s_alpha", "Alpha", "system");
       const sBeta = mkSubject("s_beta", "Beta", "system");
@@ -381,7 +381,7 @@ describe("Part 3: §14.1 Spreading Fixture & EventExpander invariants", () => {
         subjects: [sAlpha, sBeta, sV1, sV2],
         events: [evOldState, evNewState, evCycle],
         edges,
-        attributes: [],
+        attributes: [{attributeId:"alpha_background",subjectId:sAlpha.subjectId,kind:"background",text:"Alpha 是核心排程服務",evidence:{sourceId:src.id,sourceVersion:1,quote:"Alpha 是核心排程服務",position:0,quoteHash:digest("Alpha 是核心排程服務"),attribution:"user_stated"}}],
       }, src);
       f.store.import(ns, [{
         expectedRevision: null,
@@ -413,7 +413,7 @@ describe("Part 3: §14.1 Spreading Fixture & EventExpander invariants", () => {
           temporal: { kind: "unspecified" },
         }),
       });
-      const expander = new EventExpander(provider.facts, provider.retriever, parserMulti, provider.eventVectors, {
+      const expander = new EventExpander(provider.facts, parserMulti, provider.eventVectors, {
         eventActivationThreshold: 0.70, eventTopKPerSubject: 3, maxExpansionDepth: 3,
       });
       const memory = createGraphMemory({ provider: Object.assign(provider, { v4: expander }), authorize: () => true });
@@ -430,16 +430,16 @@ describe("Part 3: §14.1 Spreading Fixture & EventExpander invariants", () => {
       const parserWikiOnly = new QueryParser({
         json: async () => ({ subjects: [{ ref: "a", name: "Alpha" }], narratives: [], temporal: { kind: "unspecified" } }),
       });
-      provider.v4 = new EventExpander(provider.facts, provider.retriever, parserWikiOnly, provider.eventVectors);
+      provider.v4 = new EventExpander(provider.facts, parserWikiOnly, provider.eventVectors);
       const wikiRes = await memory.v4Query(scope, "Alpha");
       expect(wikiRes.status).toBe("ok");
       if (wikiRes.status !== "ok") throw new Error("expected ok");
       expect(wikiRes.net.events).toEqual([]);
-      expect(wikiRes.net.wikiSections.length).toBe(1);
-      expect(wikiRes.net.wikiSections[0].text).toContain("Alpha 是核心排程服務");
+      expect(wikiRes.net.subjectKnowledge.length).toBe(1);
+      expect(wikiRes.net.subjectKnowledge[0].attributes.map(a => a.text).join(" ")).toContain("Alpha 是核心排程服務");
 
       // Atomic budget: maxFactEdges=1 allows ev_v1 (1 edge) but skips ev_cycle (2 edges) atomically without slicing!
-      provider.v4 = new EventExpander(provider.facts, provider.retriever, parserMulti, provider.eventVectors, {
+      provider.v4 = new EventExpander(provider.facts, parserMulti, provider.eventVectors, {
         eventActivationThreshold: 0.70, eventTopKPerSubject: 3, maxExpansionDepth: 3, maxFactEdges: 1,
       });
       const budgetRes = await memory.v4Query(scope, "Alpha version query and cycle query");

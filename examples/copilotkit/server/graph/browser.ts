@@ -37,7 +37,7 @@ export class GraphBrowser<R extends BrowserRevision> {
     }
     for (const row of this.cache.values()) {
       if (!row) continue;
-      if (!await this.store.validateRead(row.ns, row.revision)) throw new BotError(503, "Memory revision or authorization changed");
+      if ((this.store.canonicalPage && !await this.store.canonicalPage(row.ns,row.page.id,row.page)) || !await this.store.validateRead(row.ns, row.revision)) throw new BotError(503, "Memory revision or authorization changed");
     }
   }
   private async sourceAllowed(ns: Namespace, source: Page["sources"][number]) {
@@ -47,7 +47,9 @@ export class GraphBrowser<R extends BrowserRevision> {
   private async read(ns: Namespace, id: string): Promise<VisiblePage | undefined> {
     const cacheKey = `${ns.visibility}:${id}`;
     if (this.cache.has(cacheKey)) return this.cache.get(cacheKey);
-    const key = namespaceKey(ns), revision = await this.store.active(key, id);
+    const resolved = this.store.canonicalPage ? await this.store.canonicalPage(ns,id) : id;
+    if (!resolved) return;
+    const key = namespaceKey(ns), revision = await this.store.active(key, resolved);
     if (!revision) return;
     // Test the immutable artifact size before parsing, including deployments with larger page limits.
     if (!/^[a-f0-9-]{36}$/.test(revision.revision)) throw new BotError(503, "Invalid active revision");
@@ -55,6 +57,7 @@ export class GraphBrowser<R extends BrowserRevision> {
     if (this.parsed >= MAX_SCAN * 2 + 50 || this.bytes + size > MAX_BYTES) throw new BotError(503, "Browser work budget exceeded");
     const page = await this.store.read(revision);
     this.bytes += Buffer.byteLength(JSON.stringify(page)); this.parsed++;
+    if (this.store.canonicalPage && !await this.store.canonicalPage(ns,resolved,page)) return;
     if (this.bytes > MAX_BYTES) throw new BotError(503, "Browser work budget exceeded");
     if (!(await Promise.all(page.sources.map(source => this.sourceAllowed(ns, source)))).every(Boolean)) { this.cache.set(cacheKey, undefined); return; }
     const result: VisiblePage = { ns, key, revision: revision.revision, page, summary: {

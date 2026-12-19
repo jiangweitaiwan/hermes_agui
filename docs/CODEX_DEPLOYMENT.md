@@ -436,58 +436,70 @@ embedding 維度、token budgets、retry、Cloud Tasks 或基礎設施。
 無歷史 Graph 批次重跑或 migration。詳細測試與限制見
 `docs/GRAPH_MEMORY_INGEST_SIMPLIFICATION_MVP_REPORT.md`。
 
-### Graph Memory single-pipeline architecture & migration 023
+### Graph Memory canonical Wiki knowledge cutover
 
-Graph Memory runs a single Wiki-first Ingest pipeline, a single Event-based Spreading Activation
-Retrieve pipeline, and an asynchronous Dreaming pipeline (see `docs/GRAPH_MEMORY_ARCHITECTURE.md`).
-All V1/V2/V3 runtime switches (`graph.evolution.graphCompilerVersion`, `graph.retrievalMode`,
-`graph.v4`), retired vector tables (`graph_embeddings`, `graph_edge_embeddings`), and legacy
-`compatibleTaskFingerprints` are removed.
+Graph Memory uses the single pipeline in `docs/GRAPH_MEMORY_ARCHITECTURE.md`.
+Runtime/Worker require additive migration `024_canonical_wiki_knowledge.sql`; no new
+LLM task, vector space, provider configuration or Host envelope contract is introduced.
+Event and identity vector contracts remain 2048-dimensional. Keep Dreaming's current
+`enabled` / `apply` values (default false). Do not edit old migrations, grant scripts,
+published releases or existing source data.
 
-- **Schema (`SCHEMA_CHANGE`)**: Additive runtime migration `023_graph_memory_cleanup.sql`
-  enforces fail-fast preconditions (retired tables, state edges, and self-edges must be empty),
-  drops `graph_embeddings`, `graph_edge_embeddings`, and `graph_compiler_namespaces`, enforces
-  `fact_kind = 'event' AND state_slot_key IS NULL AND from_subject_id <> to_subject_id` on
-  `graph_fact_edges`, and updates `embedding_switch_status()` to check only
-  `graph_event_embeddings` and `graph_wiki_identity_embeddings`. Historical migrations `001`–`022`
-  and `deploy/gcp/*grants.sql` remain immutable.
-- **Task contract & images (`BACKEND_FULL`)**: `taskRegistry` and
-  `hermes_agui/core/llm_task_contract.json` expose exactly 7 Graph LLM generation tasks
-  (`ingest-parser`, `ingest-abstractor`, `retrieve-planner`, `retrieve-parser`,
-  `retrieve-storyteller`, `dreaming-verifier`, `dreaming-rewriter`) with
-  `compatibleTaskFingerprints: []`. Rebuild and deploy `hermes-runtime`, `hermes-host`,
-  `hermes-worker`, and migration/scheduler Jobs from the same committed HEAD.
-- **Config**: Remove `graph.evolution.graphCompilerVersion`, `graph.retrievalMode`, and `graph.v4`
-  from versioned `hermes-runtime-config`; place retrieval tuning under `graph.retrieval`. Keep
-  `graph.evolution.dreaming` (`enabled`, `apply`) explicitly configured (default `false`).
-- **One-time Graph-only reset & cutover sequence** (only when upgrading a database that still
-  holds legacy V1/V2/V3 derived rows; never run as a routine deploy step):
-  1. **Plan**: Inventory live Cloud Run services/jobs, Cloud SQL, Cloud Tasks/Scheduler, active
-     config, migration ledger, Active Release, and GCS bucket prefixes; confirm target DB/scope.
-  2. **Prepare**: Build and verify new images (matching TS and Python `llm_task_contract.json`),
-     and dry-run reset, migration `023`, and prompt-override upgrade on an isolated database.
-  3. **Fence**: Close maintenance/admission fences (`jobs_closed = true`), pause Cloud Tasks /
-     Scheduler delivery, drain active writers, and verify zero running leases.
-  4. **Graph-only Reset** (when legacy derived rows exist): Run dry-run first, inspect summary,
-     then apply scoped clear via `examples/copilotkit/server/storage/graph-reset-cli.ts`
-     (`--confirm-db <db> --confirm-phrase RESET_GRAPH_DERIVED_MEMORY --apply`). This clears only
-     Graph derived tables and preserves `graph_sources` (including `deleted` flags),
-     `bot_registry`, `thread_mappings`, `llm_*` control/release/audit tables, and migration ledgers.
-  5. **Migrate + Release Upgrade**: Apply `023_graph_memory_cleanup.sql` via
-     `hermes-runtime-migrate`, clear stale Cloud Tasks deliveries, and upgrade Active Release /
-     Draft prompt overrides via `migratePromptOverrides` (`server/llm/control-upgrade.ts`) so
-     kept prompt overrides map to the 7 functional task IDs and retired keys are dropped without
-     mutating immutable historical releases.
-  6. **Deploy**: Deploy updated `hermes-runtime`, `hermes-host`, `hermes-worker`, Jobs, and
-     frontend with version switches removed from config.
-  7. **Smoke & Open**: Verify health/DB/contract readiness, empty Explorer state, isolated source
-     ingest → event embedding → keyword/event retrieval → 3-section Context, Dreaming dry-run,
-     and source revocation; then reopen fences and resume delivery.
-  8. **Stateful update**: Record actual commit, migration head, deployed revisions, active
-     contract, and smoke evidence in this document / deployment report.
-- **Failure handling**: Before reset, deployment can be aborted safely. After reset or migration
-  `023`, keep maintenance fences closed and fix forward; do not point legacy images at the new
-  schema/contract or re-enable old workers.
+This is a **SCHEMA_CHANGE / RUNTIME_ONLY** compatibility change: rebuild Runtime/Worker
+and the migration Job image from the reviewed commit; rebuild frontend only when its
+inputs differ. Host/task-contract redeployment is unnecessary when source comparison
+proves it unchanged. Do not mix old writers with the new projection-only reader.
+
+1. Inventory the actual migration ledger and aggregate Subject/Redirect/active Wiki counts.
+   Confirm the target DB/namespace, preserve source/session/LLM/audit data, and retain the
+   normal backups. This change does **not** authorize a Graph reset or GCP deployment.
+2. Use existing maintenance controls to stop Graph ingress and retrieval, pause relevant
+   deliveries, drain running writers/leases and stop old Runtime/Worker Graph work.
+   Closing admission alone does not stop in-flight readers or workers.
+3. Apply pending migrations with the existing schema-owner Runtime migration CLI. Migration
+   024 adds only the canonical projection table, FK and digest/JSON constraints. Apply
+   `deploy/gcp/canonical-wiki-grants.sql` as owner for the Runtime role. Historical grant
+   scripts are immutable; do not rerun their retired-table grants against current schema.
+4. Before reopening traffic, use the same target Runtime image and existing server-owned
+   Ingest CLI config for each namespace. The config must point to the target database and
+   object prefix (including any active deployment epoch). Example maintenance command:
+
+   ```sh
+   node --import tsx server/graph/ingest-cli.ts DATA_ROOT SERVER_CONFIG knowledge-repair OPTIONS_JSON
+   ```
+
+   The config's `namespace` selects scope. `OPTIONS_JSON` is a file containing
+   `{"apply":false,"after":"","limit":128}`; omit it for dry-run defaults. Inspect counts
+   first, then use `apply:true`, follow `next` cursors until null and repeat dry-run from
+   the start. Roots commit independently with CAS, so the command is safely rerunnable.
+   It performs no LLM calls, copies no old Markdown, and retains historical merge artifacts.
+   Roots without fully proven live consolidated projections use deterministic evidence
+   rebuilds; `deterministic` reports their count and summary may be absent until a later
+   ordinary merge. Existing valid consolidated projections are preserved.
+5. **Promotion gate:** across every batch/namespace, `failed=0`, `redirectedProjections=0`, `redirectedPages=0`,
+   `deterministic=0` and `valid=eligible` on the final dry-run; all cursors must be exhausted.
+   The checker verifies live evidence/ACLs and that the active page includes the current
+   projection revision. Zero eligible data requires migration/readiness verification only.
+   Missing/stale projections remain unreadable; never enable a legacy fallback to pass.
+6. Switch Runtime/Worker together, verify readiness/grants, then run isolated ingest with
+   Dreaming off, optional merge dry-run/apply, alias/no-event/as-of retrieval, source revoke,
+   Undo and Explorer checks. Record the actual commit/image, schema head, writer downtime,
+   aggregate backfill/repair counts and smoke evidence. Open admission only after success.
+
+Source update/revoke invalidates affected projections and page pointers atomically, then
+runs deterministic repair after the short mutation transaction. Object staging and raw
+source/ACL validation run outside SQL locks, matching existing storage constraints. If
+repair fails, the mutation remains committed and knowledge stays closed; a count-only
+`canonical_knowledge_repair` diagnostic directs operators to the same `knowledge-repair`
+command. No extra background system or surviving-source LLM reingest is introduced.
+Undo restores independent roots; undo a later dependent flattened merge first when an
+older decision no longer owns its redirects. No synthetic text with revoked or split
+sources is reused.
+
+On migration/backfill/verification failure keep maintenance in place, diagnose the failed
+root/cursor and rerun the same repair. Prefer a forward fix; any rollback requires the
+normal backup/compatibility review and a consistent writer/reader pair. Never delete raw
+Graph data or reopen old writers against incomplete new projections to unblock promotion.
 
 ### Additional configuration and legacy upgrade contracts
 

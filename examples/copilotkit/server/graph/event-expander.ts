@@ -1,3 +1,5 @@
+import { readCanonicalKnowledge } from "./canonical-wiki-knowledge";
+import { sourceProvenance } from "./wiki-renderer";
 import type { GraphScope } from "../graph-memory";
 import type { Namespace } from "./types";
 import type { MemoryEvent, Subject } from "./graph-types";
@@ -7,19 +9,15 @@ import { resolveQueryTime, queryTemporalView } from "./query-temporal-resolver";
 import { resolveWikiStateView } from "./state-temporal-view";
 import type { TemporalIntent } from "./temporal-view";
 import type { V2RetrievalStore, ReadEdge, ReadEvent } from "./graph-retrieval-store";
-import type { WikiRetriever } from "./retriever";
 import type { QueryParser } from "./query-parser";
 import { KeywordMatcher } from "./keyword-matcher";
 import { EventVectorIndex, cosine, eventEmbeddingText, eventNarrative, queryEmbeddingTextV3 } from "./event-embedding";
 import { V4RetrievalSettings, type V4RetrievalConfig } from "./query-config";
-import type { ActivatedEvent, V4MemoryNet, V4NetEdge, V4NetResult, V4WikiAttribute, V4WikiState } from "./memory-net";
-import { terms } from "./markdown";
+import type { ActivatedEvent, V4MemoryNet, V4NetEdge, V4NetResult, NetSubjectKnowledge, V4WikiState } from "./memory-net";
 import { digest, namespaceKey } from "./wiki-store";
 
 const NET_BYTE_LIMIT = 65536;
 const MAX_WIKI_PAGES = 16;
-const MAX_WIKI_SECTIONS_PER_PAGE = 4;
-const MAX_WIKI_SECTIONS_TOTAL = 16;
 
 function subjectKey(ns: Namespace, subjectId: string) {
   return `${namespaceKey(ns)}:${subjectId}`;
@@ -32,9 +30,6 @@ export function opaqueEventRef(ns: Namespace, eventId: string) {
 }
 export function opaqueWikiRef(ns: Namespace, pageId: string, sectionKey: string) {
   return `wiki:${digest(JSON.stringify([namespaceKey(ns), pageId, sectionKey])).slice(0, 12)}`;
-}
-function opaqueAttrRef(ns: Namespace, attributeId: string) {
-  return `attr:${digest(JSON.stringify([namespaceKey(ns), attributeId])).slice(0, 12)}`;
 }
 function opaqueStateRef(ns: Namespace, stateId: string) {
   return `state:${digest(JSON.stringify([namespaceKey(ns), stateId])).slice(0, 12)}`;
@@ -71,7 +66,6 @@ export class EventExpander {
 
   constructor(
     readonly store: V2RetrievalStore,
-    readonly wiki: WikiRetriever,
     readonly parser: QueryParser,
     readonly eventVectors?: EventVectorIndex,
     config?: Partial<V4RetrievalConfig>,
@@ -131,7 +125,7 @@ export class EventExpander {
       subjects: [],
       events: [],
       edges: [],
-      wikiSections: [],
+      subjectKnowledge: [],
       provenance: [],
       activationPaths: [],
       truncated: matched.truncated,
@@ -186,11 +180,7 @@ export class EventExpander {
       addTruncation(net, "event_vectors_unavailable");
     }
 
-    // Wiki Page lookup for all valid subjects in Net (including matched seeds with no events).
-    await this.attachWikiSections(net, signal);
-
-    // V5 structured Wiki Attributes & States (direct lookup, independent of event activation).
-    await this.attachV5WikiKnowledge(net, signal);
+    await this.attachCanonicalWikiKnowledge(net, signal);
 
     // Final revalidation before returning Net (§8).
     await this.revalidateInPlace(net, signal);
@@ -449,204 +439,49 @@ export class EventExpander {
     net.events.push(activated);
   }
 
-  private async attachWikiSections(net: V4MemoryNet, signal: AbortSignal) {
-    const seedKeys = new Set(net.seeds.map(s => subjectKey(s.namespace, s.subjectId)));
-    // Order pages: seed pages first, then remaining subjects, deduped by namespace + wikiPageId.
-    const pageEntries = new Map<string, { ns: Namespace; pageId: string; subjectIds: string[]; isSeed: boolean }>();
-    const orderedSubjects = [
-      ...net.subjects.filter(s => seedKeys.has(subjectKey(s.namespace, s.subjectId))),
-      ...net.subjects.filter(s => !seedKeys.has(subjectKey(s.namespace, s.subjectId))),
-    ];
-    for (const s of orderedSubjects) {
-      const pKey = `${namespaceKey(s.namespace)}:${s.wikiPageId}`;
-      const existing = pageEntries.get(pKey);
-      const isSeed = seedKeys.has(subjectKey(s.namespace, s.subjectId));
-      if (existing) {
-        if (!existing.subjectIds.includes(s.subjectId)) existing.subjectIds.push(s.subjectId);
-        if (isSeed) existing.isSeed = true;
-      } else {
-        pageEntries.set(pKey, { ns: s.namespace, pageId: s.wikiPageId, subjectIds: [s.subjectId], isSeed });
-      }
-    }
-
-    const pages = [...pageEntries.values()];
-    if (pages.length > MAX_WIKI_PAGES) addTruncation(net, "wiki_page_limit");
-
-    const seenSectionKeys = new Set<string>();
+  private async attachCanonicalWikiKnowledge(net: V4MemoryNet, signal: AbortSignal) {
+    const seedKeys = new Set(net.seeds.map(s => subjectKey(s.namespace,s.subjectId)));
+    const ordered = [...net.subjects].sort((a,b) => Number(seedKeys.has(subjectKey(b.namespace,b.subjectId))) - Number(seedKeys.has(subjectKey(a.namespace,a.subjectId))) || subjectKey(a.namespace,a.subjectId).localeCompare(subjectKey(b.namespace,b.subjectId)));
+    const seen = new Set<string>();
     const provSet = new Set(net.provenance.map(p => p.ref));
-
-    for (const entry of pages.slice(0, MAX_WIKI_PAGES)) {
-      if (signal.aborted) {
-        addTruncation(net, "deadline");
-        return;
-      }
-      if (net.wikiSections.length >= MAX_WIKI_SECTIONS_TOTAL) {
-        addTruncation(net, "wiki_limit");
-        return;
-      }
-      const nsKey = namespaceKey(entry.ns);
-      const active = await this.wiki.storage.activePage(nsKey, entry.pageId);
-      if (!active || !await this.store.wiki.validateRead(entry.ns, active.revision, true)) continue;
-
-      const nsNames = net.subjects
-        .filter(s => namespaceKey(s.namespace) === nsKey)
-        .map(s => s.canonicalName)
-        .sort((a, b) => b.length - a.length);
-      const stripNames = (text: string) => nsNames.reduce((v, name) => v.replaceAll(name, " "), text);
-      const queryTokens = terms([
-        ...net.query.narratives.map(n => n.text),
-        ...net.edges.filter(e => namespaceKey(e.namespace) === nsKey).map(e => stripNames(e.description)),
-      ].join(" "));
-
-      const validSections = active.page.sections.filter(text => !/^# [^\n]+$/.test(text.trim()) && text.includes("- "));
-      const matchedSections = validSections.filter(text => {
-        const content = text.split("\n").filter(line => line.startsWith("- ") && !nsNames.includes(line.slice(2))).join(" ");
-        if (!content) return false;
-        if (!net.query.narratives.length || !queryTokens.length) return true;
-        const lowered = content.normalize("NFKC").toLowerCase();
-        return queryTokens.some(t => lowered.includes(t));
-      });
-      // For seed subjects with no token overlap, still keep their top valid background section (§9).
-      const chosen = matchedSections.length ? matchedSections : (entry.isSeed ? validSections.slice(0, 1) : []);
-      if (chosen.length > MAX_WIKI_SECTIONS_PER_PAGE) addTruncation(net, "wiki_section_limit");
-
-      for (const text of chosen.slice(0, MAX_WIKI_SECTIONS_PER_PAGE)) {
-        if (net.wikiSections.length >= MAX_WIKI_SECTIONS_TOTAL) {
-          addTruncation(net, "wiki_limit");
-          return;
-        }
-        const sectionKey = digest(text);
-        const dedupeKey = `${nsKey}:${entry.pageId}:${active.revision}:${sectionKey}`;
-        if (seenSectionKeys.has(dedupeKey)) continue;
-
-        const evidenceRefs: string[] = [];
-        for (const source of active.page.sources) {
-          if (!this.store.retained(entry.ns, source.botId) || !this.store.retained(entry.ns, entry.ns.botId) ||
-            (entry.ns.visibility === "bot_private" && source.botId !== entry.ns.botId)) continue;
-          const ref = digest(JSON.stringify([nsKey, active.revision, source]));
-          evidenceRefs.push(ref);
-          if (!provSet.has(ref)) {
-            provSet.add(ref);
-            net.provenance.push({ ref, namespace: entry.ns, source });
-          }
-        }
-        if (!active.page.sources.length || evidenceRefs.length !== active.page.sources.length) continue;
-        seenSectionKeys.add(dedupeKey);
-        net.wikiSections.push({
-          ref: opaqueWikiRef(entry.ns, entry.pageId, sectionKey),
-          pageId: entry.pageId,
-          sectionKey,
-          revision: active.revision,
-          subjectIds: [...entry.subjectIds],
-          text,
-          namespace: entry.ns,
-          evidenceRefs,
-          isSeed: entry.isSeed,
-        });
-      }
-    }
-  }
-
-  /** Direct structured Wiki Attribute, Identity & State lookup (independent of event activation). */
-  private async attachV5WikiKnowledge(net: V4MemoryNet, signal: AbortSignal) {
-    const seedKeys = new Set(net.seeds.map(s => subjectKey(s.namespace, s.subjectId)));
-    const provSet = new Set(net.provenance.map(p => p.ref));
-    const wikiAttributes: V4WikiAttribute[] = [];
-    const wikiStates: V4WikiState[] = [];
-    const intent = toTemporalIntent(net.temporal);
-
-    for (const s of net.subjects) {
+    for (const s of ordered) {
       signal.throwIfAborted();
-      const nsKey = namespaceKey(s.namespace);
-      const isSeed = seedKeys.has(subjectKey(s.namespace, s.subjectId));
-      const attrs = await this.store.subjectAttributes(s.namespace, s.subjectId, 64);
-      const seenAttr = new Set<string>();
-      for (const item of attrs) {
-        if (seenAttr.has(item.attribute.attributeId)) continue;
-        seenAttr.add(item.attribute.attributeId);
-        const evRef = digest(JSON.stringify([nsKey, item.attribute.evidence]));
-        if (!provSet.has(evRef)) {
-          provSet.add(evRef);
-          net.provenance.push({ ref: evRef, namespace: s.namespace, source: item.source, evidence: item.attribute.evidence });
-        }
-        wikiAttributes.push({
-          ref: opaqueAttrRef(s.namespace, item.attribute.attributeId),
-          attributeId: item.attribute.attributeId,
-          subjectId: s.subjectId,
-          subjectName: s.canonicalName,
-          kind: item.attribute.kind,
-          text: item.attribute.text,
-          namespace: s.namespace,
-          evidenceRefs: [evRef],
-          isSeed,
-        });
+      const loaded = await readCanonicalKnowledge(this.store,s.namespace,s.subjectId);
+      if (!loaded) { net.stats.missingProjections = (net.stats.missingProjections ?? 0) + 1; addTruncation(net,"missing_or_stale_projection"); continue; }
+      const k = loaded.knowledge, nsKey = namespaceKey(s.namespace);
+      const key = subjectKey(s.namespace,k.subjectId);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (net.subjectKnowledge.length >= MAX_WIKI_PAGES) { addTruncation(net,"knowledge_limit"); break; }
+      const isSeed = seedKeys.has(key);
+      const provenance: V4MemoryNet["provenance"] = [];
+      const addSource = (sourceId:string,version:number,evidence?: import("./graph-types").Evidence) => {
+        const raw = loaded.sources.get(`${sourceId}:${version}`)!;
+        const source = sourceProvenance(raw,s.namespace);
+        const ref = digest(JSON.stringify([nsKey,evidence ?? source]));
+        if (!provenance.some(p => p.ref === ref)) provenance.push({ref,namespace:s.namespace,source,...(evidence ? {evidence} : {})});
+        return ref;
+      };
+      const identityRefs = loaded.snapshot.identities.map(i => addSource(i.sourceId,i.version));
+      const attrRefs = new Map<string,string[]>();
+      for (const a of loaded.snapshot.attributes) attrRefs.set(a.attributeId,[...(attrRefs.get(a.attributeId) ?? []),addSource(a.evidence.sourceId,a.evidence.sourceVersion,a.evidence)]);
+      const states: V4WikiState[] = resolveWikiStateView(loaded.snapshot.states.filter(st => k.stateRefs.includes(st.stateId)).map(claim => ({claim,canonicalSubjectId:k.subjectId})),toTemporalIntent(net.temporal)).map(row => ({
+        ref:opaqueStateRef(s.namespace,row.claim.stateId),stateId:row.claim.stateId,subjectId:k.subjectId,subjectName:k.canonicalName,
+        property:row.claim.property,value:row.claim.value,...(row.claim.scope ? {scope:row.claim.scope} : {}),time:row.claim.time,certainty:row.claim.certainty,view:row.view,namespace:s.namespace,isSeed,
+        evidenceRefs:[addSource(row.claim.evidence.sourceId,row.claim.evidence.sourceVersion,row.claim.evidence)],
+      }));
+      const evidenceRefs = [...new Set([...identityRefs,...[...attrRefs.values()].flat(),...states.flatMap(st => st.evidenceRefs)])];
+      const knowledge: NetSubjectKnowledge = {
+        ref:opaqueWikiRef(s.namespace,k.wikiPageId,k.revision),subjectId:k.subjectId,subjectName:k.canonicalName,namespace:s.namespace,revision:k.revision,evidenceFingerprint:k.evidenceFingerprint,isSeed,
+        ...(k.identity ? {identity:k.identity} : {}),aliases:k.aliases,...(k.summary ? {summary:k.summary} : {}),
+        attributes:k.attributes.map(a => ({ref:a.attributeRef,kind:a.kind,text:a.text,claimRefs:a.claimRefs,evidenceRefs:[...new Set(a.claimRefs.flatMap(ref => attrRefs.get(ref)!))]})),states,evidenceRefs,
+      };
+      if (knowledge.attributes.length + states.length > 256 || Buffer.byteLength(JSON.stringify(net)) + Buffer.byteLength(JSON.stringify(knowledge)) + Buffer.byteLength(JSON.stringify(provenance)) > NET_BYTE_LIMIT) {
+        addTruncation(net,"knowledge_byte_or_record_budget"); continue;
       }
-
-      const rawStates = await this.store.subjectStates(s.namespace, s.subjectId, 64);
-      // Identity-only Wiki subjects (no structured attributes or states) must still surface authorized identity knowledge.
-      if (!seenAttr.size && !rawStates.length && s.identity) {
-        const active = await this.wiki.storage.activePage(nsKey, s.wikiPageId);
-        if (active && await this.store.wiki.validateRead(s.namespace, active.revision, true)) {
-          const identityRefs: string[] = [];
-          for (const source of active.page.sources) {
-            if (!this.store.retained(s.namespace, source.botId) || !this.store.retained(s.namespace, s.namespace.botId) ||
-              (s.namespace.visibility === "bot_private" && source.botId !== s.namespace.botId)) continue;
-            const ref = digest(JSON.stringify([nsKey, active.revision, source]));
-            identityRefs.push(ref);
-            if (!provSet.has(ref)) {
-              provSet.add(ref);
-              net.provenance.push({ ref, namespace: s.namespace, source });
-            }
-          }
-          if (active.page.sources.length && identityRefs.length === active.page.sources.length) {
-            wikiAttributes.push({
-              ref: opaqueAttrRef(s.namespace, `identity:${s.subjectId}`),
-              attributeId: `identity:${s.subjectId}`,
-              subjectId: s.subjectId,
-              subjectName: s.canonicalName,
-              kind: "identity",
-              text: s.identity,
-              namespace: s.namespace,
-              evidenceRefs: identityRefs,
-              isSeed,
-            });
-          }
-        }
-      }
-      if (rawStates.length) {
-        const sourceByStateId = new Map(rawStates.map(r => [r.state.stateId, r.source]));
-        const resolved = resolveWikiStateView(
-          rawStates.map(r => ({ claim: r.state, canonicalSubjectId: s.subjectId })),
-          intent,
-        );
-        for (const row of resolved) {
-          const src = sourceByStateId.get(row.claim.stateId)!;
-          const evRef = digest(JSON.stringify([nsKey, row.claim.evidence]));
-          if (!provSet.has(evRef)) {
-            provSet.add(evRef);
-            net.provenance.push({ ref: evRef, namespace: s.namespace, source: src, evidence: row.claim.evidence });
-          }
-          wikiStates.push({
-            ref: opaqueStateRef(s.namespace, row.claim.stateId),
-            stateId: row.claim.stateId,
-            subjectId: s.subjectId,
-            subjectName: s.canonicalName,
-            property: row.claim.property,
-            value: row.claim.value,
-            ...(row.claim.scope ? { scope: row.claim.scope } : {}),
-            time: row.claim.time,
-            certainty: row.claim.certainty,
-            view: row.view,
-            namespace: s.namespace,
-            evidenceRefs: [evRef],
-            isSeed,
-          });
-        }
-      }
+      net.subjectKnowledge.push(knowledge);
+      for (const p of provenance) if (!provSet.has(p.ref)) { provSet.add(p.ref); net.provenance.push(p); }
     }
-
-    if (wikiAttributes.length) net.wikiAttributes = wikiAttributes;
-    if (wikiStates.length) net.wikiStates = wikiStates;
   }
 
   private async revalidateInPlace(net: V4MemoryNet, signal: AbortSignal) {
@@ -682,67 +517,13 @@ export class EventExpander {
     }
     net.events = liveEvents;
 
-    // Revalidate wiki sections.
-    const liveSections = [];
-    for (const section of net.wikiSections) {
+    const liveKnowledge: NetSubjectKnowledge[] = [];
+    for (const k of net.subjectKnowledge) {
       signal.throwIfAborted();
-      const ns = section.namespace;
-      const sources = net.provenance.filter(p => section.evidenceRefs.includes(p.ref));
-      if (
-        sources.length &&
-        sources.every(p => this.store.retained(ns, p.source.botId)) &&
-        this.store.retained(ns, ns.botId) &&
-        await this.store.wiki.validateRead(ns, section.revision, true)
-      ) {
-        liveSections.push(section);
-      }
+      const fresh = await readCanonicalKnowledge(this.store,k.namespace,k.subjectId);
+      if (fresh && fresh.knowledge.subjectId === k.subjectId && fresh.knowledge.revision === k.revision && fresh.knowledge.evidenceFingerprint === k.evidenceFingerprint) liveKnowledge.push(k);
     }
-    net.wikiSections = liveSections;
-
-    // Revalidate structured attributes (including identity-only Wiki subjects) & states against current live store
-    if (net.wikiAttributes?.length) {
-      const liveAttrs: V4WikiAttribute[] = [];
-      const attrCache = new Map<string, Set<string>>();
-      for (const a of net.wikiAttributes) {
-        signal.throwIfAborted();
-        if (a.kind === "identity") {
-          const freshSubj = await this.store.subject(a.namespace, a.subjectId);
-          if (!freshSubj || !freshSubj.identity) continue;
-          const active = await this.wiki.storage.activePage(namespaceKey(a.namespace), freshSubj.wikiPageId);
-          if (!active || !await this.store.wiki.validateRead(a.namespace, active.revision, true)) continue;
-          const sources = net.provenance.filter(p => a.evidenceRefs.includes(p.ref));
-          if (sources.length && sources.every(p => this.store.retained(a.namespace, p.source.botId)) && this.store.retained(a.namespace, a.namespace.botId)) {
-            liveAttrs.push(a);
-          }
-          continue;
-        }
-        const k = subjectKey(a.namespace, a.subjectId);
-        let liveIds = attrCache.get(k);
-        if (!liveIds) {
-          const fresh = await this.store.subjectAttributes(a.namespace, a.subjectId, 128);
-          liveIds = new Set(fresh.map(f => f.attribute.attributeId));
-          attrCache.set(k, liveIds);
-        }
-        if (liveIds.has(a.attributeId)) liveAttrs.push(a);
-      }
-      net.wikiAttributes = liveAttrs;
-    }
-    if (net.wikiStates?.length) {
-      const liveStates: V4WikiState[] = [];
-      const stateCache = new Map<string, Set<string>>();
-      for (const st of net.wikiStates) {
-        signal.throwIfAborted();
-        const k = subjectKey(st.namespace, st.subjectId);
-        let liveIds = stateCache.get(k);
-        if (!liveIds) {
-          const fresh = await this.store.subjectStates(st.namespace, st.subjectId, 128);
-          liveIds = new Set(fresh.map(f => f.state.stateId));
-          stateCache.set(k, liveIds);
-        }
-        if (liveIds.has(st.stateId)) liveStates.push(st);
-      }
-      net.wikiStates = liveStates;
-    }
+    net.subjectKnowledge = liveKnowledge;
 
     // Revalidate subjects.
     const liveSubjects = [];
@@ -757,9 +538,7 @@ export class EventExpander {
     const usedRefs = new Set([
       ...net.edges.flatMap(e => e.evidenceRefs),
       ...net.events.flatMap(e => e.evidenceRefs),
-      ...net.wikiSections.flatMap(w => w.evidenceRefs),
-      ...(net.wikiAttributes ?? []).flatMap(a => a.evidenceRefs),
-      ...(net.wikiStates ?? []).flatMap(s => s.evidenceRefs),
+      ...net.subjectKnowledge.flatMap(k => k.evidenceRefs),
     ]);
     net.provenance = net.provenance.filter(p => usedRefs.has(p.ref));
   }

@@ -185,7 +185,8 @@
   "compatibility": {
     "hostRuntimeContract": "source-defined",
     "embeddingDimension": 2048,
-    "preserveActiveRelease": true
+    "preserveActiveRelease": true,
+    "canonicalWikiKnowledge": "projection-only reader/writer; require source-ledger schema and completed namespace backfill before promotion; preserve raw evidence"
   },
   "frontend": {
     "provider": "vercel",

@@ -1,3 +1,4 @@
+import { buildCanonicalKnowledge, type KnowledgeSnapshot } from "./canonical-wiki-knowledge";
 import { publishWithArtifact } from "./publication-artifact";
 import { MAX_OUTPUT_TOKENS, decodeGeneration, reserveGeneration, knownToken } from "../llm/generation";
 import { withStageArtifacts } from "./stage-runtime";
@@ -171,7 +172,7 @@ import { ingestStage } from "./stage-runtime";
 import { validateIntegrity } from "../llm/validation/integrity";
 import { evidence, parseV5Source } from "./ingest-parser";
 import { assembleV5Events, abstractV5Relations } from "./relation-abstractor";
-import { renderV5Wiki, sourceProvenance } from "./wiki-renderer";
+import { renderCanonicalWiki, sourceProvenance } from "./wiki-renderer";
 import { resolveTime } from "./temporal-resolver";
 import { digest, namespaceKey } from "./wiki-store";
 import { SubjectSchema, AttributeSchema, type Attribute, type GraphPublication, type Subject } from "./graph-types";
@@ -310,6 +311,13 @@ export async function compileV5(
     ),
   );
 
+  const knowledge = subjects.map(subject => buildCanonicalKnowledge({
+    ns: nsKey, root: subject, memberIds: [subject.subjectId],
+    identities: [...new Set([subject.canonicalName, ...subject.aliases].map(a => a.normalize("NFKC").toLowerCase()))].sort().map(alias => ({subjectId:subject.subjectId,alias,sourceId:source.id,version:source.version,hash:source.hash,...(subject.identity ? {identity:subject.identity} : {})})),
+    attributes: attributes.filter(a => a.subjectId === subject.subjectId).sort((a,b) => a.attributeId.localeCompare(b.attributeId)),
+    states: states.filter(st => st.subjectId === subject.subjectId).sort((a,b) => a.stateId.localeCompare(b.stateId)),
+  } satisfies KnowledgeSnapshot));
+
   // Deterministic initial Wiki rendering (1 page per subject, no Rewriter LLM)
   const pages = await ingestStage("wiki_merge", source, { compilerVersion: "v5", subjectCount: subjects.length }, async () => {
     const rendered = [];
@@ -317,10 +325,9 @@ export async function compileV5(
     for (const subject of subjects) {
       signal.throwIfAborted();
       const current = await queue.current(ns, subject.wikiPageId);
-      const subjectAttrs = attributes.filter(a => a.subjectId === subject.subjectId);
       const subjectStates = states.filter(s => s.subjectId === subject.subjectId);
       const sources = [...(current?.page.sources ?? []), prov];
-      const page = renderV5Wiki(subject, subjectAttrs, subjectStates, sources, current);
+      const page = renderCanonicalWiki(knowledge.find(k => k.subjectId === subject.subjectId)!, subject, subjectStates, sources, current);
       if (page) rendered.push(page);
     }
     return rendered;
@@ -330,6 +337,7 @@ export async function compileV5(
   const publication: GraphPublication = {
     compilerVersion: "v5",
     pages,
+    knowledge,
     subjects,
     attributes,
     states,

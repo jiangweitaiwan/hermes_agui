@@ -32,6 +32,7 @@ export function deterministicEventFacts(net: V4MemoryNet): string {
 
 function buildStorytellerPayload(query: string, net: V4MemoryNet) {
   const subjectNames = new Map(net.subjects.map(s => [`${namespaceKey(s.namespace)}:${s.subjectId}`, s.canonicalName]));
+  for (const k of net.subjectKnowledge) subjectNames.set(`${namespaceKey(k.namespace)}:${k.subjectId}`,k.subjectName);
   const edgeByKey = new Map(net.edges.map(e => [`${namespaceKey(e.namespace)}:${e.edgeId}`, e]));
   return {
     rule: promptFor("retrieve-storyteller").rule,
@@ -59,21 +60,18 @@ function buildStorytellerPayload(query: string, net: V4MemoryNet) {
           })),
       };
     }),
-    wikiBackground: net.wikiSections.map(w => {
-      const nsKey = namespaceKey(w.namespace);
-      return {
-        ref: w.ref,
-        subjects: w.subjectIds.map(id => subjectNames.get(`${nsKey}:${id}`) ?? id),
-        text: w.text,
-      };
-    }),
+    wikiBackground: net.subjectKnowledge.map(k => ({
+      ref:k.ref, revision:k.revision, subjects:[k.subjectName],
+      identity:k.identity, aliases:k.aliases, summary:k.summary,
+      attributes:k.attributes.map(a => ({kind:a.kind,text:a.text})),
+    })),
   };
 }
 
 export function validateV4StoryOutput(raw: unknown, net: V4MemoryNet): { story: string; eventRefs: string[]; wikiRefs: string[] } {
   const parsed = V4StorySchema.parse(raw);
   const validEventRefs = new Set(net.events.map(e => e.ref));
-  const validWikiRefs = new Set(net.wikiSections.map(w => w.ref));
+  const validWikiRefs = new Set(net.subjectKnowledge.map(w => w.ref));
   const eventRefs = [...new Set(parsed.eventRefs)];
   const wikiRefs = [...new Set(parsed.wikiRefs)];
   if (eventRefs.some(ref => !validEventRefs.has(ref))) throw new Error("Invalid eventRef in V4 story");
