@@ -12,7 +12,6 @@ import { DocumentIngestor } from "../server/graph/ingest-queue";
 import { WikiCompiler } from "../server/graph/compiler";
 import { EventExpander } from "../server/graph/event-expander";
 import { QueryParser } from "../server/graph/query-parser";
-import { MemoryPlanner } from "../server/memory/planner";
 import { V4Storyteller } from "../server/memory/storyteller";
 
 // Source provenance comes from an actually completed local stub AG-UI run.
@@ -35,9 +34,8 @@ test("document wiki attributes reach signed ordinary/delegated AG-UI runs withou
   const root = mkdtempSync(join(realpathSync(tmpdir()), "wiki-runtime-"));
   const store = new WikiStore(root);
   const provider = new WikiGraphProvider(store);
-  const queryParser = new QueryParser({ json: async () => ({ subjects: [{ ref: "db", name: "Database" }], narratives: [], temporal: { kind: "unspecified" } }) });
+  const queryParser = new QueryParser({ json: async () => ({ subjects: [{ ref: "db", name: "database" }], narratives: [], temporal: { kind: "unspecified" } }) });
   provider.v4 = new EventExpander(provider.facts, queryParser);
-  provider.planner = new MemoryPlanner({ json: async () => ({ retrieve: true, query: "Database" }) });
   provider.v4Storyteller = new V4Storyteller();
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   const address = server.address(); if (!address || typeof address === "string") throw new Error("Missing port");
@@ -48,7 +46,7 @@ test("document wiki attributes reach signed ordinary/delegated AG-UI runs withou
   });
   const run = async (runId: string) => {
     const input = { threadId: "source-thread", runId, state: {}, tools: [], context: [], forwardedProps: {},
-      messages: [{ id: "message", role: "user", content: "database" }] };
+      messages: [{ id: "message", role: "user", content: "/recall database" }] };
     const original = structuredClone(input);
     const response = await app.runtime(new Request("http://localhost/api/copilotkit/agent/a/run", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
@@ -65,7 +63,7 @@ test("document wiki attributes reach signed ordinary/delegated AG-UI runs withou
     queue.enqueue(ns, { title: "Database policy", mime: "text/plain", content: "database reference confirmed", idempotencyKey: "doc" });
     await new WikiCompiler(queue, { async json(stage) {
       if (stage === "ingest-parser") return {
-        wikis: [{ ref: "db", name: "Database", type: "concept", identity: "Database", aliases: [], quote: "database reference confirmed", attributes: [{ kind: "background", text: "database reference confirmed", quote: "database reference confirmed" }], states: [] }],
+        wikis: [{ ref: "db", name: "database", type: "concept", identity: "Database", aliases: [], quote: "database reference confirmed", attributes: [{ kind: "background", text: "database reference confirmed", quote: "database reference confirmed" }], states: [] }],
         narratives: [],
       };
       return { edges: [] };
@@ -73,7 +71,7 @@ test("document wiki attributes reach signed ordinary/delegated AG-UI runs withou
     const ordinary = await run("retrieval-run");
     const response = await app.delegation!.handle(new Request("http://localhost/internal/delegations", {
       method: "POST", headers: { Authorization: "Bearer upstream" }, body: JSON.stringify({ sourceBotId: "b", targetBotId: "a",
-        threadId: "parent-thread", runId: "parent-run", toolCallId: "tool", task: "database" }),
+        threadId: "parent-thread", runId: "parent-run", toolCallId: "tool", task: "/recall database" }),
     }));
     expect(await response.json()).toMatchObject({ status: "completed" });
     for (const actual of [ordinary, received.at(-1)]) {

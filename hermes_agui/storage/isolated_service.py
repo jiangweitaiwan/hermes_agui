@@ -13,7 +13,7 @@ _STREAM_CALLBACKS = (
 )
 
 
-def _run_worker(output, config, thread_id, text, run_id, reference, callback_names, delegation, release_id=None,release_fingerprint=None):
+def _run_worker(output, config, thread_id, text, run_id, reference, callback_names, delegation, release_id=None,release_fingerprint=None, runtime_tools=None):
     from agent.runtime_reference import runtime_reference
     from hermes_agui.core import HermesAgentService
 
@@ -26,6 +26,9 @@ def _run_worker(output, config, thread_id, text, run_id, reference, callback_nam
     runtime_reference.set(reference)
     callbacks = {name: partial(emit, name) for name in callback_names}
     try:
+        if runtime_tools is not None:
+            from hermes_agui.runtime_tools import _execution as tools_execution
+            tools_execution.set((runtime_tools, None, None))
         if delegation is not None:
             from hermes_agui.delegation import _execution, register_tool
 
@@ -61,15 +64,18 @@ class IsolatedAgentService:
         callbacks = callbacks or {}
         execution = _execution.get()
         delegation = execution[0] if execution else None
+        from hermes_agui.runtime_tools import _execution as tools_execution
+        tools = tools_execution.get()
+        runtime_tools = tools[0] if tools else None
         config = replace(self.config, llm_registry=registry,managed_instruction=instruction) if registry and release_id else self.config
-        return self._executor.submit(self._run, thread_id, text, run_id, runtime_reference.get(), callbacks, delegation, config, release_id,release_fingerprint)
+        return self._executor.submit(self._run, thread_id, text, run_id, runtime_reference.get(), callbacks, delegation, config, release_id,release_fingerprint, runtime_tools)
 
-    def _run(self, thread_id, text, run_id, reference, callbacks, delegation, config, release_id,release_fingerprint):
+    def _run(self, thread_id, text, run_id, reference, callbacks, delegation, config, release_id,release_fingerprint, runtime_tools):
         context = get_context("spawn")
         reader, writer = context.Pipe(duplex=False)
         names = tuple(name for name in _STREAM_CALLBACKS if name in callbacks)
         process = context.Process(target=_run_worker, args=(
-            writer, config, thread_id, text, run_id, reference, names, delegation, release_id,release_fingerprint,
+            writer, config, thread_id, text, run_id, reference, names, delegation, release_id,release_fingerprint, runtime_tools,
         ))
         try:
             with self._lock:

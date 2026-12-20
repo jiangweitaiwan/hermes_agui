@@ -45,6 +45,7 @@ const threads = browser((await import("./thread-api")).threadApi(application, th
 const management = application.management ? browser(application.management.api) : undefined;
 const llmManagement=llmAdmin?browser(llmAdmin):undefined;
 const internalRoutes = new Map<string, import("./delegation-http").InternalRoute>();
+internalRoutes.set("/internal/runtime-tools/invoke", { maxBytes: 12000, handle: request => application.runtimeTools.handle(request) });
 if (application.delegation) {
   internalRoutes.set("/internal/delegations", { maxBytes: 20_000, handle: request => application.delegation!.handle(request) });
 }

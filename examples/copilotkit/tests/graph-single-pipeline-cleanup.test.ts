@@ -115,7 +115,7 @@ describe("Graph Memory Single Pipeline Cleanup MVP", () => {
     provider.v4 = new EventExpander(provider.facts, new QueryParser(queryLLM, 5000));
     provider.v4Storyteller = new V4Storyteller(queryLLM, 5000);
     const graph = createGraphMemory({ provider, authorize: () => true });
-    const manager = new RuntimeMemoryManager(new V4Orchestrator(graph, undefined, provider.v4Storyteller), new ContextAssembler());
+    const manager = new RuntimeMemoryManager(new V4Orchestrator(graph, provider.v4Storyteller), new ContextAssembler());
     const scope = graph.scope({ principal: ns.principal, projectId: ns.projectId, botId: ns.botId, threadId: "t1", runId: "r1" });
 
     const ctx = await manager.prepare(scope, "What is Orion?");
@@ -197,7 +197,7 @@ describe("Graph Memory Single Pipeline Cleanup MVP", () => {
     store.close();
   });
 
-  test("T09: 7-task LLM contract, Python JSON sync, prompt override migration & conflict fail-fast", () => {
+  test("T09: current LLM contract, Python JSON sync, prompt override migration & conflict fail-fast", () => {
     const taskIds = Object.keys(taskRegistry).sort();
     expect(taskIds).toEqual([
       "dreaming-rewriter",
@@ -205,7 +205,6 @@ describe("Graph Memory Single Pipeline Cleanup MVP", () => {
       "ingest-abstractor",
       "ingest-parser",
       "retrieve-parser",
-      "retrieve-planner",
       "retrieve-storyteller",
     ]);
     expect(taskRegistry["dreaming-verifier"].role).toBe("graph_matcher");
@@ -222,6 +221,8 @@ describe("Graph Memory Single Pipeline Cleanup MVP", () => {
       "v3-query": "Preserve exact keywords.",
       "v2-parser": "Obsolete v2 instruction",
       "analysis": "Obsolete v1 instruction",
+      "v4-planner": "Retired planner guidance",
+      "retrieve-planner": "Retired planner override",
       "agent_primary": "Always be helpful.",
     });
     expect(migrated.prompts).toEqual({
@@ -229,7 +230,7 @@ describe("Graph Memory Single Pipeline Cleanup MVP", () => {
       "retrieve-parser": "Preserve exact keywords.",
       "agent_primary": "Always be helpful.",
     });
-    expect(migrated.removedKeys).toEqual(["analysis", "v2-parser"]);
+    expect(migrated.removedKeys).toEqual(["analysis", "retrieve-planner", "v2-parser", "v4-planner"]);
 
     // Conflict fail-fast when both old and new keys exist with different values
     expect(() => migratePromptOverrides({

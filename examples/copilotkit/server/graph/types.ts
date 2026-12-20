@@ -23,7 +23,6 @@ export interface WikiOptions {
   runtimeDeadlineMs?: number;
   embeddingBudget?: import("zod").input<typeof import("./budgets").EmbeddingBudgets>;
   storyteller?: import("zod").input<typeof import("./query-config").RetrievalConfig>["storyteller"];
-  planner?: import("zod").input<typeof import("./query-config").RetrievalConfig>["planner"];
   queryParser?: import("zod").input<typeof import("./query-config").RetrievalConfig>["queryParser"];
   retrieval?: import("zod").input<typeof import("./query-config").V4RetrievalSettings>;
   enabled?: boolean; dataRoot?: string; timeoutMs?: number;

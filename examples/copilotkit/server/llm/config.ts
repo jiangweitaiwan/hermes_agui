@@ -30,7 +30,6 @@ export const taskRegistry: Readonly<Record<string, TaskContract>> = Object.freez
   Object.entries({
     "ingest-parser": "graph_parser",
     "ingest-abstractor": "graph_relations",
-    "retrieve-planner": "graph_query",
     "retrieve-parser": "graph_query",
     "retrieve-storyteller": "graph_story",
     "dreaming-verifier": "graph_matcher",

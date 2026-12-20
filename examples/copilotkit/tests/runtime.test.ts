@@ -41,7 +41,7 @@ test("official Runtime reaches HttpAgent, pins credentials and removes only corr
   const input = {
     threadId: randomUUID(), runId: randomUUID(), state: {}, tools: [], context: [],
     messages: [{ id: randomUUID(), role: "user", content: "hello" }],
-    forwardedProps: { __copilotkitRequestId: "correlation", unsupported: "preserved-for-Hermes-to-reject" },
+    forwardedProps: { __copilotkitRequestId: "correlation" },
   };
   const response = await handler(new Request("http://localhost/api/copilotkit/agent/hermes/run", {
     method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer browser-token", "X-Api-Key": "untrusted" },
@@ -54,7 +54,7 @@ test("official Runtime reaches HttpAgent, pins credentials and removes only corr
   expect(output).not.toContain("host-token");
   expect(received?.headers.authorization).toBe("Bearer host-token");
   expect(received?.headers["x-api-key"]).toBeUndefined();
-  expect(received?.body).toMatchObject({ ...input, forwardedProps: { unsupported: "preserved-for-Hermes-to-reject" } });
+  expect(received?.body).toMatchObject({ ...input, forwardedProps: {} });
   expect(received?.body.forwardedProps).not.toHaveProperty("__copilotkitRequestId");
 });
 

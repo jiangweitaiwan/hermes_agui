@@ -29,7 +29,6 @@ export interface GraphMemoryPort {
 }
 export interface GraphMemoryOptions {
   provider?: GraphMemoryPort & {
-    planner?: import("./memory/planner").MemoryPlanner;
     v4Storyteller?: import("./memory/storyteller").V4Storyteller;
     runtimeDeadlineMs?: number;
     v4?: {
@@ -39,7 +38,6 @@ export interface GraphMemoryOptions {
   };
   /** Deployment ACL is namespace-based; callers need no synthetic run/thread identity. */
   authorize: (scope: Pick<GraphScope, "principal" | "projectId" | "botId">, operation: "query" | "write") => boolean;
-  planner?: import("./memory/planner").MemoryPlanner;
   v4Storyteller?: import("./memory/storyteller").V4Storyteller;
   structuredTimeoutMs?: number;
   timeoutMs?: number;

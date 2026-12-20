@@ -14,7 +14,7 @@ const application = createApplication({ hermes: {
 const response = await application.runtime(new Request("http://localhost/api/copilotkit/agent/hermes/run", {
   method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
     threadId: "acceptance", runId: "acceptance-run", messages: [{ id: "question", role: "user",
-      content: "Project Alpha 使用什麼資料庫？" }], tools: [], context: [], state: {}, forwardedProps: {},
+      content: "/recall Project Alpha 使用什麼資料庫？" }], tools: [], context: [], state: {}, forwardedProps: {},
   }),
 }));
 const output = await response.text();

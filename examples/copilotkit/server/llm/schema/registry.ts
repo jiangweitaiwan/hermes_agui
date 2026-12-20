@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { QueryPlanSchema } from "./query";
-import { PlannerOutputSchema } from "./planner";
 import { V4StorySchema } from "./v4-story";
 import { V5ParserLLMOutputSchema } from "./v5-parser";
 import { V5RelationOutputSchema } from "./v5-relations";
@@ -8,7 +7,6 @@ import { V5VerifierOutputSchema, V5RewriterOutputSchema } from "./v5-dreaming";
 export const schemas: Record<string, z.ZodTypeAny> = {
   "ingest-parser": V5ParserLLMOutputSchema,
   "ingest-abstractor": V5RelationOutputSchema,
-  "retrieve-planner": PlannerOutputSchema,
   "retrieve-parser": QueryPlanSchema,
   "retrieve-storyteller": V4StorySchema,
   "dreaming-verifier": V5VerifierOutputSchema,

@@ -155,6 +155,8 @@ def create_host(bots, *, default_bot=None, max_active_runs=8,
                 from dataclasses import replace
                 from hermes_agui.runtime_memory import verify_memory
                 props = dict(value.forwarded_props or {})
+                from hermes_agui.runtime_tools import verify_catalog
+                catalog_envelope = props.pop("runtimeTools", None)
                 envelope = props.pop("llmRelease", None)
                 registry, release_id, release_fingerprint, instruction = None, None, None, ""
                 if bot.agent.llm_control is not None:
@@ -164,10 +166,11 @@ def create_host(bots, *, default_bot=None, max_active_runs=8,
                         raise HTTPException(503, "Managed release unavailable or denied") from None
                 elif envelope is not None:
                     raise ValueError("Managed metadata denied in static mode")
+                catalog = verify_catalog(value, _bot_id, bot, catalog_envelope, release_id, release_fingerprint)
                 clean = value.model_copy(update={"forwarded_props": props})
                 memory = verify_memory(clean, _bot_id, bot)
                 clean = clean.model_copy(update={"forwarded_props": {}}) if memory is not None else clean
-                turn = replace(adapt_input(clean), runtime_memory=memory, llm_registry=registry,
+                turn = replace(adapt_input(clean), runtime_memory=memory, runtime_tools=catalog, llm_registry=registry,
                                llm_release_id=release_id,llm_release_fingerprint=release_fingerprint,llm_instruction=instruction)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
@@ -198,6 +201,28 @@ def create_host(bots, *, default_bot=None, max_active_runs=8,
 
         return RunResponse(events(), run, media_type=encoder.get_content_type(),
                            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    @app.get("/runtime-tools/parent")
+    @app.get("/bots/{bot_id}/runtime-tools/parent")
+    async def runtime_tools_parent(thread_id: str, run_id: str, target=Depends(authenticate)):
+        import asyncio
+        _bot_id, bot, adapter = target
+        if not bot.server.runtime_tools_url:
+            raise HTTPException(404, "Runtime tools disabled")
+        if bot.authorize:
+            try:
+                bot.authorize(bot.agent.principal, thread_id)
+            except PermissionError:
+                raise HTTPException(403, "Thread access denied") from None
+        durable = adapter.durable_runs
+        if durable is not None:
+            active = await asyncio.to_thread(durable.runs.active, durable.scope, thread_id, run_id)
+        else:
+            run = adapter.active.get(thread_id)
+            active = run is not None and run.turn.run_id == run_id and not run.stop.is_set() and not run.task.done()
+        if not active:
+            raise HTTPException(409, "Parent run is not active")
+        return {"active": True}
 
     @app.get("/bots/{bot_id}/delegation/parent")
     async def delegation_parent(thread_id: str, run_id: str, target=Depends(authenticate)):

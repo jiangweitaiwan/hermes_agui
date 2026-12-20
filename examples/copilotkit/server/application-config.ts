@@ -3,6 +3,10 @@ import type { RuntimeSettings } from "./runtime";
 import { PostgresWikiStore } from "./graph/postgres-wiki-store";
 
 export function validateComposition(initialBots: Record<string, RuntimeSettings>, options: ApplicationOptions) {
+  const permissions = [...Object.values(initialBots).map(bot => bot.allowedRuntimeTools),
+    ...(options.management?.templates.map(template => template.allowedRuntimeTools) ?? [])];
+  if (permissions.some(value => value !== undefined && (!Array.isArray(value) || new Set(value).size !== value.length ||
+      value.some(name => name !== "graph_memory_search")))) throw new Error("Invalid allowedRuntimeTools");
   if (options.management?.postgres && options.evolution && !(options.evolution.provider.store instanceof PostgresWikiStore)) {
     throw new Error("PostgreSQL Bot registry requires durable Graph evolution");
   }

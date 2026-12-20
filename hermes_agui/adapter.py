@@ -118,6 +118,13 @@ class AgentAdapter:
 
             invocation = DelegationInvocation(self.delegation, self.bot_id, turn.thread_id,
                 turn.run_id, run.delegation_depth, self.config.bearer_token) if self.delegation else None
+            from hermes_agui.runtime_tools import RuntimeToolInvocation, _execution as tools_execution
+            from hermes_agui.delegation import DelegationConfig
+            tools_invocation = RuntimeToolInvocation(
+                DelegationConfig(self.config.runtime_tools_url, self.config.bearer_token, 20, self.config.runtime_tools_audience),
+                self.bot_id, turn.thread_id, turn.run_id, turn.runtime_tools, self.config.bearer_token,
+            ) if turn.runtime_tools else None
+            tools_token = tools_execution.set((tools_invocation, asyncio.get_running_loop(), run.stop) if tools_invocation else None)
             token = _execution.set((invocation, asyncio.get_running_loop(), run.stop) if invocation else None)
             try:
                 from agent.runtime_reference import runtime_reference
@@ -132,6 +139,7 @@ class AgentAdapter:
                     runtime_reference.reset(reference_token)
             finally:
                 _execution.reset(token)
+                tools_execution.reset(tools_token)
             wrapped = asyncio.wrap_future(future)
             while not wrapped.done():
                 if run.stop.is_set():

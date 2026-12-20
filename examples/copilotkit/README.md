@@ -164,13 +164,20 @@ Graph 接口由 `server/application.ts:createApplication` 的 `graph` option 注
 預設無 provider；授權通過的操作回 `disabled`。產品對話不自動 query/write。
 provider 範例與契約測試在 `tests/graph-memory.test.ts`，in-memory provider 僅存在測試。
 
-### Runtime shared memory (Part 1)
+### Agentic Runtime Graph memory
 
-Bots may opt into a signed, read-only Runtime Memory channel using backend `memory`
-settings. The graph provider is injected through `createApplication(..., { graph })`;
-no provider is enabled by default. See [configuration, trust boundary, tests and cache
-tradeoff](../../docs/runtime-memory-part-1.md). Browser-supplied ACL or memory envelopes
-are never accepted as trusted context. Native Hermes memory and SQLite remain authoritative.
+Runtime owns `graph_memory_search({query})`, its schema, per-Bot permissions, ACLs and
+pinned release. Set trusted static Bot / management template `allowedRuntimeTools` to
+`["graph_memory_search"]` and configure the matching Host `runtime_tools_url` (plus
+Cloud Run audience). Missing permission denies tool exposure and invocation. Ordinary
+turns do not prefetch or call a Planner; the native Agent chooses standalone queries.
+Only `/recall <query>` explicitly prefetches, using the same retrieval service and
+three-search Run budget. Normal tool results persist/replay through native Session
+history; explicit prefetch stays run-local. Native compression and completion ingestion
+remain unchanged. See [Runtime tool contracts](../../docs/RUNTIME_TOOLS.md), the
+[current Graph architecture](../../docs/GRAPH_MEMORY_ARCHITECTURE.md), and the
+[deployment runbook](../../docs/CODEX_DEPLOYMENT.md). Earlier numbered Graph sections
+below describe historical capabilities; current retrieval follows these contracts.
 
 ### Dynamic Bot Manager (Part 2)
 

@@ -9,7 +9,6 @@ import { WikiCompiler } from "../../server/graph/compiler";
 import { WikiGraphProvider } from "../../server/graph/provider";
 import { EventExpander } from "../../server/graph/event-expander";
 import { QueryParser } from "../../server/graph/query-parser";
-import { MemoryPlanner } from "../../server/memory/planner";
 import { V4Storyteller } from "../../server/memory/storyteller";
 const root = mkdtempSync(join(realpathSync(tmpdir()), "wiki-native-"));
 const store = new WikiStore(root);
@@ -26,7 +25,6 @@ await new WikiCompiler(queue, { async json(stage) {
 const provider = new WikiGraphProvider(store);
 const queryParser = new QueryParser({ json: async () => ({ subjects: [{ ref: "a", name: "Project Alpha" }], narratives: [], temporal: { kind: "unspecified" } }) });
 provider.v4 = new EventExpander(provider.facts, queryParser);
-provider.planner = new MemoryPlanner({ json: async () => ({ retrieve: true, query: "Project Alpha" }) });
 provider.v4Storyteller = new V4Storyteller();
 const application = createApplication({ hermes: {
   agentUrl: process.argv[2], token: "runtime-test-token",
@@ -36,7 +34,7 @@ try {
   const response = await application.runtime(new Request("http://localhost/api/copilotkit/agent/hermes/run", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
       threadId: "acceptance", runId: "acceptance-run", messages: [{ id: "question", role: "user",
-        content: "Project Alpha 使用什麼資料庫？" }], tools: [], context: [], state: {}, forwardedProps: {},
+        content: "/recall Project Alpha 使用什麼資料庫？" }], tools: [], context: [], state: {}, forwardedProps: {},
     }),
   }));
   const output = await response.text();

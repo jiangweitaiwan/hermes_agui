@@ -78,6 +78,8 @@ management:
   root: /tmp/managed # no-tmp: ok — Cloud Run ephemeral managed profile materialization
   templates:
     assistant:
+      runtime_tools_url: https://RUNTIME_SERVICE.run.app/internal/runtime-tools/invoke
+      runtime_tools_audience: https://RUNTIME_SERVICE.run.app
       model_role: agent_primary
       skills: {}
       toolsets:

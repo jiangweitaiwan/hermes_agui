@@ -82,6 +82,7 @@ export async function bootstrap(registry: any, execution: { evolutionTimer?: boo
       process.argv.includes("--require-existing-control")));
     threadMappings = await threadStorage(registry);
     application = createApplication(settings, {
+      releases,
       managedRun:managed?managedRunPreparation(releases!):undefined,
       evolutionTimer: cloud ? false : execution.evolutionTimer, threadMappings, graphCompletionToken: completionToken(registry),
       graph: registry?.graph?.enabled ? { provider: wiki, timeoutMs: registry.graph.timeoutMs, authorize: () => true } : undefined,

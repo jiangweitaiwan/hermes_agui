@@ -6,7 +6,6 @@ import { schemas, outputSchema } from "./schema/registry";
 const editableTasks = [
   "ingest-parser",
   "ingest-abstractor",
-  "retrieve-planner",
   "retrieve-parser",
   "retrieve-storyteller",
   "dreaming-verifier",

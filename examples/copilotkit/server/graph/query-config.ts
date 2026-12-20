@@ -20,7 +20,6 @@ export const RetrievalConfig = z.object({
   retrievalMode: z.never({ message: "Legacy retrievalMode is no longer supported" }).optional(),
   v4: z.never({ message: "Use retrieval instead of legacy v4 settings" }).optional(),
   runtimeDeadlineMs: z.number().int().min(100).max(15000).default(8000),
-  planner: QueryConfig.optional(),
   storyteller: StoryConfig.optional(),
   queryParser: QueryConfig.optional(),
   retrieval: V4RetrievalSettings.optional(),

@@ -15,6 +15,7 @@ export interface RuntimeSettings {
   agentUrl: string;
   token: string;
   memory?: MemoryBridgeSettings;
+  allowedRuntimeTools?: string[];
   ownerId?: string;
   threadScope?: Omit<ThreadScope, "botId">;
 }

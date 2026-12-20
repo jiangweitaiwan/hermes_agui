@@ -49,7 +49,10 @@
           "memory",
           "skills"
         ],
-        "skills": []
+        "skills": [],
+        "allowedRuntimeTools": [
+          "graph_memory_search"
+        ]
       }
     ]
   },

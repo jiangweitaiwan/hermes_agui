@@ -1,11 +1,9 @@
 import type { GraphMemoryPort, GraphHit, GraphScope, GraphQuery } from "../graph-memory";
 import type { V4MemoryNet } from "../graph/memory-net";
-import { MemoryPlanner } from "./planner";
 import { V4Storyteller } from "./storyteller";
 
 /** Read-only fixture provider; never learns or writes conversation data. */
 export class FakeGraphProvider implements GraphMemoryPort {
-  readonly planner = new MemoryPlanner({ json: async (_s, data: any) => ({ retrieve: true, query: String(data?.currentMessage ?? "query") }) });
   readonly v4Storyteller = new V4Storyteller();
   constructor(readonly hits: GraphHit[]) {}
   private allowed(scope: GraphScope) {

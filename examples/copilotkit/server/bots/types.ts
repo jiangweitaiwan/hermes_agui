@@ -25,6 +25,7 @@ export interface HostSpec {
 }
 export interface StoredBot { record: BotRecord; runtime: RuntimeSettings; spec?: HostSpec; principal?: string }
 export interface BotTemplate {
+  allowedRuntimeTools?: string[];
   modelRole?: string;
   llmManaged?: boolean;
   id: string; name: string; harness: "hermes" | "remote_ag_ui";

@@ -71,7 +71,9 @@ export class BotManager {
   private publish(bot: StoredBot, notify = true): void {
     const { id, status, deletedAt, delegationTargets } = bot.record;
     if (status === "active" && !deletedAt) {
-      const settings = { ...bot.runtime, ownerId: bot.record.ownerId };
+      const template = this.options.templates.find(t => t.id === bot.record.templateId);
+      const settings = { ...bot.runtime, ownerId: bot.record.ownerId,
+        allowedRuntimeTools: bot.record.harness === "hermes" ? template?.allowedRuntimeTools ?? [] : bot.runtime.allowedRuntimeTools };
       if (!isDeepStrictEqual(this.bots[id], settings)) this.bots[id] = structuredClone(settings);
       this.allow[id] = [...delegationTargets];
     } else { delete this.bots[id]; delete this.allow[id]; }
@@ -136,6 +138,7 @@ export class BotManager {
         model: template.model, provider: template.provider, status: "provisioning", createdAt: now, updatedAt: now };
       const runtime: RuntimeSettings = template.harness === "remote_ag_ui" ? structuredClone(template.remote!) : {
         agentUrl: this.options.agentUrl(id), token,
+        allowedRuntimeTools: template.allowedRuntimeTools ?? [],
         memory: { key: memoryKey, principal: identity.principal, projectId: identity.projectId },
       };
       if (!runtime?.agentUrl || !runtime.token) throw new BotError(422, "Template has no approved endpoint");

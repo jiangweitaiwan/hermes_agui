@@ -107,6 +107,9 @@ def _create_agent(config: AgentConfig, session_id: str, db):
     options.setdefault("fallback_model", cfg.get("fallback_model"))
     enabled = (list(config.enabled_toolsets) if config.enabled_toolsets is not None
                else sorted(_get_platform_tools(cfg, "api_server", include_default_mcp_servers=True)))
+    from hermes_agui.runtime_tools import _execution as runtime_tools_execution
+    if runtime_tools_execution.get():
+        enabled = [*enabled, "agui_runtime"]
     agent_class = AIAgent
     if config.llm_control is not None and runtime["provider"] == "custom":
         from hermes_agui.core.managed_llm import managed_agent_type

@@ -8,7 +8,7 @@ Historical V1–V5 design reports remain archival evidence only and are not oper
 Graph Memory operates as a single pipeline with three focused flows:
 
 1. **Ingest (Wiki-first)**: Source Admission → `ingest-parser` → `ingest-abstractor` → Canonical Knowledge Build → Wiki Render → Atomic Publication → Event Embedding (`EventVectorIndex`). No synchronous Subject Matcher is executed during ingest.
-2. **Retrieve (Event-based Spreading Activation)**: `retrieve-planner` → `retrieve-parser` → `KeywordMatcher` (names + canonical aliases, zero Subject embedding) → `EventExpander` (Event vector activation + bounded BFS) → Canonical Knowledge Lookup → `retrieve-storyteller` → Revalidation → 3-section `MemoryContext` v2.
+2. **Retrieve (Event-based Spreading Activation)**: Agent `graph_memory_search(query)` or explicit `/recall` → `retrieve-parser` → `KeywordMatcher` (names + canonical aliases, zero Subject embedding) → `EventExpander` (Event vector activation + bounded BFS) → Canonical Knowledge Lookup → `retrieve-storyteller` → Revalidation → 3-section `MemoryContext` v2.
 3. **Dreaming (Asynchronous Canonical Merge)**: `WikiIdentityVectorIndex` → candidate pair discovery → `dreaming-verifier` → `dreaming-rewriter` → atomic redirect merge (`apply: true`) or proposal logging (`apply: false`).
 
 ## 2. Core Modules (`examples/copilotkit/server/`)
@@ -17,7 +17,7 @@ Graph Memory operates as a single pipeline with three focused flows:
 |---|---|---|
 | Ingest | `graph/compiler.ts`, `graph/ingest-parser.ts`, `graph/relation-abstractor.ts`, `graph/wiki-renderer.ts`, `graph/stage-runtime.ts`, `graph/ingest-actions.ts` | Single Wiki-first compiler, V5 schema/evidence validation, cross-subject event edge abstraction, deterministic Canonical Knowledge and Wiki rendering, Ingest Inspector checkpoints and review actions |
 | Storage | `graph/graph-store.ts`, `graph/graph-sqlite-schema.ts`, `graph/wiki-store.ts`, `graph/postgres-wiki-store.ts`, `graph/ingest-queue.ts`, `graph/postgres-ingest-queue.ts`, `graph/revoke.ts`, `storage/graph-reset.ts` | Atomic SQLite/PostgreSQL publication, source version/lease fencing, revocation cascades, and controlled Graph-only reset |
-| Retrieval | `graph/event-expander.ts`, `graph/keyword-matcher.ts`, `graph/query-parser.ts`, `graph/memory-net.ts`, `graph/graph-retrieval-store.ts`, `memory/planner.ts`, `memory/storyteller.ts`, `memory/context-builder.ts`, `memory/retrieval-orchestrator.ts`, `memory/runtime-memory-manager.ts` | Planner gating, query parsing, alias-aware keyword seeding, event activation, bounded net expansion, storyteller synthesis with deterministic fallback, pre-emission revalidation, and 3-section Context assembly |
+| Retrieval | `graph/event-expander.ts`, `graph/keyword-matcher.ts`, `graph/query-parser.ts`, `graph/memory-net.ts`, `graph/graph-retrieval-store.ts`, `memory/storyteller.ts`, `memory/context-builder.ts`, `memory/retrieval-orchestrator.ts`, `memory/runtime-memory-manager.ts` | Direct standalone query parsing, alias-aware keyword seeding, event activation, bounded net expansion, storyteller synthesis with deterministic fallback, pre-emission revalidation, and 3-section Context assembly |
 | Embeddings | `graph/embedding.ts`, `graph/event-embedding.ts`, `graph/wiki-identity-embedding.ts` | Shared encoder/cosine/fingerprint helpers; `EventVectorIndex` (Event Activation) and `WikiIdentityVectorIndex` (Dreaming) |
 | Dreaming | `graph/dreaming-worker.ts`, `graph/dreaming-merger.ts`, `graph/evolution.ts` | Asynchronous canonical merge proposals, redirect flattening, and safe dry-run/apply execution |
 | Explorer & Provenance | `graph/graph-browser.ts`, `graph/provenance-browser.ts`, `graph/browser.ts`, `graph/api.ts` | Read-only Explorer, Subject/Wiki/Event/Edge inspection, and metadata-only provenance browsing |
@@ -34,7 +34,7 @@ Graph Memory operates as a single pipeline with three focused flows:
 
 ### 3.2 Retrieve (Event-based Spreading Activation)
 
-1. **Planner (`retrieve-planner`)**: Evaluates the current user message and recent turns. On skip (`retrieve: false`) or failure/timeout, fails open with an empty `MemoryContext` v2 (no legacy fallback).
+1. **Agentic gate**: Ordinary runs expose only trusted, authorized Runtime tools; no retrieval or Planner LLM runs before the Agent. The Agent supplies a standalone `graph_memory_search({query})`; only literal `/recall <query>` opts into deterministic prefetch. Both share one bounded retrieval service and Run budget.
 2. **Query Parser (`retrieve-parser`)**: Extracts grounded query `subjects`, `narratives`, and `temporal` intent.
 3. **Keyword Seeding (`KeywordMatcher`)**: Matches query subjects against active subject canonical names and merged aliases (`exact > normalized_exact > partial`, CJK/Latin aware, short-token guarded) without Subject embeddings.
 4. **Event Activation & Expansion (`EventExpander`)**: Scores candidate events connected to seed subjects via `EventVectorIndex`, activates events above threshold, expands up to configured depth/budget atomically, then performs one canonical projection lookup per subject (seed first, including no-event and identity-only subjects). Knowledge never changes event scores, propagation or IDs.
@@ -43,7 +43,7 @@ Graph Memory operates as a single pipeline with three focused flows:
    - `[Graph Memory — Event Story]`
    - `[Graph Memory — Subject Attributes]`
    - `[Graph Memory — Subject States]`
-   Delivered via HMAC-signed `RuntimeMemoryMiddleware` envelope without mutating native conversation history or system prompt caching.
+   Tool retrieval is returned through the trusted Host proxy as a bounded, untrusted-reference `role: tool` result, persisted and replayed by native Hermes Session storage. Explicit prefetch alone uses the signed run-local `RuntimeMemoryMiddleware` envelope. Neither adds dynamic Graph data to the system prompt. See [Runtime tools](RUNTIME_TOOLS.md) for authorization, receipts, release pins, snapshot revocation and compaction limits.
 
 ### 3.3 Dreaming
 
@@ -62,7 +62,6 @@ Graph Memory operates as a single pipeline with three focused flows:
 |---|---|---|
 | `ingest-parser` | `graph_parser` | Wiki-first extraction of subjects, attributes, states, and event narratives |
 | `ingest-abstractor` | `graph_relations` | Cross-subject `action` / `association` event edge extraction |
-| `retrieve-planner` | `graph_query` | Decide whether to retrieve and rewrite standalone query |
 | `retrieve-parser` | `graph_query` | Parse standalone query into subjects, narratives, and temporal intent |
 | `retrieve-storyteller` | `graph_story` | Synthesize grounded Event Story with strict ref verification |
 | `dreaming-verifier` | `graph_matcher` | Verify whether two candidate subjects represent the same entity |

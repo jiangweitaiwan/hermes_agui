@@ -7,7 +7,6 @@ import { withRelease } from "./execution-release";
 import { parseV5Source } from "../graph/ingest-parser";
 import { assembleV5Events, abstractV5Relations } from "../graph/relation-abstractor";
 import { QueryParser } from "../graph/query-parser";
-import { MemoryPlanner } from "../memory/planner";
 import { V4Storyteller } from "../memory/storyteller";
 import { verifyWikiPair } from "../graph/dreaming-verifier";
 import { rewriteMergedWiki } from "../graph/dreaming-rewriter";
@@ -16,7 +15,7 @@ import type { Subject } from "../graph/graph-types";
 import { failure, result, issue } from "./validation/pipeline";
 import type { ExecutionRecord } from "./observability";
 export const PlaygroundInput=z.object({draftRevision:z.number().int().positive(),
-  mode:z.enum(["ingest-parser","ingest-abstractor","retrieve-planner","retrieve-parser","retrieve-storyteller","dreaming-verifier","dreaming-rewriter","ingest","retrieval"]),
+  mode:z.enum(["ingest-parser","ingest-abstractor","retrieve-parser","retrieve-storyteller","dreaming-verifier","dreaming-rewriter","ingest","retrieval"]),
   input:z.string().min(1).max(4000),vendorEgressAcknowledged:z.literal(true)}).strict();
 function release(snapshot:Snapshot):Release{return {snapshot,release_id:`playground-${hash(snapshot)}`,release_fingerprint:hash(snapshot),model_fingerprint:snapshot.modelFingerprint,task_fingerprint:snapshot.taskFingerprint};}
 /** No store, queue, tools or publication capability is supplied to this runner. */
@@ -32,9 +31,7 @@ export async function playgroundSnapshot(snapshot:Snapshot,input:z.infer<typeof 
     const emptyNet:V4MemoryNet={query:{subjects:[],narratives:[],temporal:{kind:"unknown"}},temporal:{kind:"unknown"},seeds:[],subjects:[],events:[],edges:[],subjectKnowledge:[],provenance:[],activationPaths:[],truncated:false,truncationReasons:[],stats:{querySubjectCount:0,matchedSeedCount:0,matchKinds:{exact:0,normalized_exact:0,partial:0},depthCandidates:[],missingVectorEvents:0}};
     try{
       let output:unknown;
-      if(input.mode==="retrieve-planner"){
-        output=await new MemoryPlanner(llm,3000).plan(input.input,[],bounded);
-      }else if(input.mode==="retrieve-parser"||input.mode==="retrieval"){
+      if(input.mode==="retrieve-parser"||input.mode==="retrieval"){
         const query=await new QueryParser(llm,3000).parse(input.input,bounded);
         output=input.mode==="retrieval"?{query,story:await new V4Storyteller(llm,3000).tell(input.input,{...emptyNet,query:query.plan},bounded)}:query;
       }else if(input.mode==="retrieve-storyteller"){

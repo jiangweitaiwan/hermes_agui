@@ -186,7 +186,8 @@
     "hostRuntimeContract": "source-defined",
     "embeddingDimension": 2048,
     "preserveActiveRelease": true,
-    "canonicalWikiKnowledge": "projection-only reader/writer; require source-ledger schema and completed namespace backfill before promotion; preserve raw evidence"
+    "canonicalWikiKnowledge": "projection-only reader/writer; require source-ledger schema and completed namespace backfill before promotion; preserve raw evidence",
+    "runtimeTools": "signed per-run catalog; coordinated Host/Runtime restart; Runtime migration 025 and runtime-tools-grants.sql; explicit allowedRuntimeTools on trusted native templates; fenced release upgrade removes retired planner without rewriting history"
   },
   "frontend": {
     "provider": "vercel",

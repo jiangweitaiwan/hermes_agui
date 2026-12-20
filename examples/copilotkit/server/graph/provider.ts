@@ -1,5 +1,4 @@
 import { chatClient, embeddingClient } from "../llm/client";
-import { MemoryPlanner } from "../memory/planner";
 import { V4Storyteller } from "../memory/storyteller";
 import { RetrievalConfig } from "./query-config";
 import { QueryParser } from "./query-parser";
@@ -20,7 +19,6 @@ export class WikiGraphProvider<T extends WikiStore | PostgresWikiStore = WikiSto
   readonly facts: V2RetrievalStore;
   readonly eventVectors?: EventVectorIndex;
   v4?: EventExpander;
-  planner?: MemoryPlanner;
   v4Storyteller?: V4Storyteller;
   runtimeDeadlineMs?: number;
   beforeQuery?: () => void | Promise<void>;
@@ -49,8 +47,6 @@ function configureRetrieval<T extends WikiStore | PostgresWikiStore>(
 ) {
   provider.runtimeDeadlineMs = config.runtimeDeadlineMs;
   if (!config.queryParser) return;
-  const plannerCfg = config.planner ?? config.queryParser;
-  provider.planner = new MemoryPlanner(chatClient(plannerCfg), "registry" in plannerCfg ? null : plannerCfg.timeoutMs);
   provider.v4Storyteller = config.storyteller
     ? new V4Storyteller(chatClient(config.storyteller), "registry" in config.storyteller ? null : config.storyteller.timeoutMs)
     : new V4Storyteller();

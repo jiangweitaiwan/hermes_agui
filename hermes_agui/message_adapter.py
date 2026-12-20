@@ -12,6 +12,7 @@ class TurnInput:
     message_id: str
     text: str
     runtime_memory: dict | None = None
+    runtime_tools: tuple[dict, ...] = ()
     llm_registry: dict | None = None
     llm_release_id: str | None = None
     llm_release_fingerprint: str | None = None

@@ -1,14 +1,13 @@
 import type { createGraphMemory, GraphScope } from "../graph-memory";
 import type { ContextAssembler } from "./assembler";
 import type { MemoryContext } from "./types";
-import type { ConversationTurn, MemoryPlanner } from "./planner";
 import { V4Storyteller, deterministicEventFacts, type V4StoryResult } from "./storyteller";
 import { assembleV4Context } from "./context-builder";
 
 export interface V4Trace {
   mode: "v4";
   status: string;
-  plannerDecision: "retrieve" | "skip" | "failed" | "none";
+  trigger: "tool" | "explicit_prefetch";
   reasonCode: string;
   querySubjectCount: number;
   matchedSeedCount: number;
@@ -25,16 +24,18 @@ export interface V4Trace {
   outputBytes: number;
 }
 
+export class RetrievalRejected extends Error {
+  constructor(readonly status: "denied" | "invalid_request") { super("Graph retrieval rejected"); }
+}
 const EMPTY_CONTEXT: MemoryContext = { version: 2, records: [] };
 
 /**
- * V4 Orchestrator: Planner -> Parser -> Keyword Matcher -> Event Expander -> Wiki -> Storyteller -> Revalidate -> Context.
+ * V4 Orchestrator: Standalone query -> Parser -> Keyword Matcher -> Event Expander -> Wiki -> Storyteller -> Revalidate -> Context.
  * Never falls back to V2/V3 global edge search on skip, empty, or failure.
  */
 export class V4Orchestrator {
   constructor(
     readonly graph: ReturnType<typeof createGraphMemory>,
-    readonly planner?: MemoryPlanner,
     readonly storyteller = new V4Storyteller(),
     readonly deadlineMs = 8000,
     readonly observe?: (trace: V4Trace) => void,
@@ -44,11 +45,12 @@ export class V4Orchestrator {
     }
   }
 
-  async prepare(
+  async retrieve(
     scope: GraphScope,
     message: string,
-    history: ConversationTurn[],
     assembler: ContextAssembler,
+    parent?: AbortSignal,
+    trigger: "tool" | "explicit_prefetch" = "tool",
   ): Promise<MemoryContext | undefined> {
     if (!this.graph.v4Enabled) return undefined;
 
@@ -57,7 +59,7 @@ export class V4Orchestrator {
     const baseTrace = (): V4Trace => ({
       mode: "v4",
       status: "empty",
-      plannerDecision: "none",
+      trigger,
       reasonCode: "unknown",
       querySubjectCount: 0,
       matchedSeedCount: 0,
@@ -84,39 +86,30 @@ export class V4Orchestrator {
       return context;
     };
 
-    const signal = AbortSignal.timeout(this.deadlineMs);
-
-    // 1. Planner
-    let standaloneQuery = message;
-    if (this.planner) {
-      const planned = await this.planner.plan(message, history, signal);
-      if (planned.status === "failed") {
-        return finish({ status: "planner_failed", plannerDecision: "failed", reasonCode: `planner_${planned.reason}` }, EMPTY_CONTEXT);
-      }
-      if (!planned.result.retrieve) {
-        return finish({ status: "planner_skip", plannerDecision: "skip", reasonCode: "planner_skip" }, EMPTY_CONTEXT);
-      }
-      standaloneQuery = planned.result.query;
-    }
+    const deadline = AbortSignal.timeout(this.deadlineMs);
+    const signal = parent ? AbortSignal.any([parent, deadline]) : deadline;
+    const standaloneQuery = message;
 
     // 2. Parser -> Keyword Matcher -> Event Expander -> Wiki Lookup
     const expanded = await this.graph.v4Query(scope, standaloneQuery, undefined, signal);
-    if (expanded.status === "rejected") throw new Error(`Graph request rejected: ${expanded.reason}`);
+    if (expanded.status === "rejected") throw new RetrievalRejected(expanded.reason === "unauthorized" ? "denied" : "invalid_request");
     if (expanded.status === "disabled") return undefined;
     if (expanded.status === "empty") {
+      if (expanded.reason === "parser_failed") throw new Error("Parser unavailable");
       return finish({
         status: "empty",
-        plannerDecision: this.planner ? "retrieve" : "none",
+        trigger,
         reasonCode: expanded.reason,
         truncationReasons: expanded.warnings,
       }, EMPTY_CONTEXT);
     }
     if (expanded.status !== "ok") {
-      return finish({
+      finish({
         status: "unavailable",
-        plannerDecision: this.planner ? "retrieve" : "none",
+        trigger,
         reasonCode: "expander_unavailable",
       }, EMPTY_CONTEXT);
+      throw new Error("Retrieval unavailable");
     }
 
     const net = expanded.net;
@@ -137,7 +130,7 @@ export class V4Orchestrator {
       return finish({
         ...netSummary(net),
         status: "empty",
-        plannerDecision: this.planner ? "retrieve" : "none",
+        trigger,
         reasonCode: "empty_net",
       }, EMPTY_CONTEXT);
     }
@@ -147,14 +140,18 @@ export class V4Orchestrator {
 
     // 4. Final Revalidation before emitting context (§8)
     const refreshed = await this.graph.validateV4Net(scope, net, signal);
-    if (refreshed.status === "rejected") throw new Error(`Graph request rejected: ${refreshed.reason}`);
+    if (refreshed.status === "rejected") throw new RetrievalRejected(refreshed.reason === "unauthorized" ? "denied" : "invalid_request");
+    if (refreshed.status === "empty" && !signal.aborted) {
+      return finish({ status: "empty", reasonCode: "revalidated_empty" }, EMPTY_CONTEXT);
+    }
     if (refreshed.status !== "ok" || signal.aborted) {
-      return finish({
+      finish({
         ...netSummary(net),
         status: "revalidation_unavailable",
-        plannerDecision: this.planner ? "retrieve" : "none",
+        trigger,
         reasonCode: "revalidation_unavailable",
       }, EMPTY_CONTEXT);
+      throw new Error("Revalidation unavailable");
     }
 
     // If the live Net changed during story generation, never emit the stale LLM story.
@@ -172,7 +169,7 @@ export class V4Orchestrator {
     return finish({
       ...netSummary(finalNet),
       status: `v4_${finalStory.status}`,
-      plannerDecision: this.planner ? "retrieve" : "none",
+      trigger,
       reasonCode: netChanged ? "revalidated_changed" : finalStory.status,
     }, context);
   }

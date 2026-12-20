@@ -7,7 +7,6 @@ import type { ControlStore, Release } from "./control-store";
 const TASK_RENAME_MAP: Readonly<Record<string, string>> = Object.freeze({
   "v5-parser": "ingest-parser",
   "v5-relations": "ingest-abstractor",
-  "v4-planner": "retrieve-planner",
   "v3-query": "retrieve-parser",
   "v4-story": "retrieve-storyteller",
   "v5-verifier": "dreaming-verifier",
@@ -15,6 +14,8 @@ const TASK_RENAME_MAP: Readonly<Record<string, string>> = Object.freeze({
 });
 
 const RETIRED_TASKS = new Set([
+  "v4-planner",
+  "retrieve-planner",
   "analysis",
   "generation",
   "merge",

@@ -65,6 +65,18 @@ class PostgresRunStore:
         return RunRecord(RunLease(scope, run_id, attempt, fence), thread_id, status,
                          created, heartbeat, finished, reason)
 
+    def active(self, scope: BotScope, thread_id: str, run_id: str) -> bool:
+        """Read the durable owner, so reverse tools work through any Host instance."""
+        with self.pool.connection() as conn:
+            row = conn.execute("""SELECT 1 FROM hermes_agui_host.bot_state b
+                JOIN hermes_agui_host.runs r ON (r.project,r.principal,r.bot,r.run_id)=
+                    (b.project,b.principal,b.bot,b.active_run)
+                WHERE (r.project,r.principal,r.bot,r.thread_id,r.run_id)=(%s,%s,%s,%s,%s)
+                  AND r.status='running' AND NOT r.cancel_requested AND r.fence=b.fence
+                  AND b.expires_at > clock_timestamp()""",
+                (scope.project, scope.principal, scope.bot, thread_id, run_id)).fetchone()
+        return row is not None
+
     def profile(self, scope: BotScope) -> ProfileRevision | None:
         with self.pool.connection() as conn:
             row = conn.execute(

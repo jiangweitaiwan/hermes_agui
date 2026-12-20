@@ -48,7 +48,10 @@
           "skills"
         ],
         "skills": [],
-        "modelRole": "agent_primary"
+        "modelRole": "agent_primary",
+        "allowedRuntimeTools": [
+          "graph_memory_search"
+        ]
       }
     ]
   },

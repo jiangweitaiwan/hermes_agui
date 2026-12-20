@@ -65,7 +65,9 @@ class HermesAgentService:
         from hermes_agui.core.llm_registry import registry_scope
 
         config = config or self.config
-        with bind_profile_scope(config.home), bind_ephemeral_workspace(config.ephemeral_workspace), registry_scope(config.llm_registry, config.model_role):
+        from hermes_agui.runtime_tools import tool_scope
+
+        with bind_profile_scope(config.home), tool_scope(), bind_ephemeral_workspace(config.ephemeral_workspace), registry_scope(config.llm_registry, config.model_role):
             set_session_vars(platform="api_server", source="api_server", session_id=native_id,
                              session_key=native_id, user_id=self.config.principal,
                              cwd=str(self.config.cwd), async_delivery=False, cron_session="")
@@ -110,7 +112,8 @@ class HermesAgentService:
         cache_key = f"{release_id}:{release_fingerprint}:{fingerprint(parse_registry(registry))}" if registry else None
         from hermes_agui.core.managed_llm import primary_route_key
         from hermes_agui.core.managed_llm import canonical_hash
-        primary_key = canonical_hash([primary_route_key(registry, config.model_role), instruction]) if registry else None
+        from hermes_agui.runtime_tools import catalog_key
+        primary_key = canonical_hash([primary_route_key(registry, config.model_role) if registry else None, instruction, catalog_key()])
         if registry and config.llm_control is not None:
             from hermes_agui.core.llm_registry import agent_route, is_openrouter
             from hermes_agui.core.llm_credentials import read_openrouter

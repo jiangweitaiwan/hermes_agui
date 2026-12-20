@@ -13,6 +13,8 @@ management:
   max_bots: 128
   templates:
     assistant:
+      runtime_tools_url: https://RUNTIME_SERVICE.run.app/internal/runtime-tools/invoke
+      runtime_tools_audience: https://RUNTIME_SERVICE.run.app
       model: openai/gpt-4.1-mini
       provider: openrouter
       api_key_env: OPENROUTER_API_KEY

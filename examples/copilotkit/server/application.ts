@@ -1,3 +1,8 @@
+import { RuntimeTools } from "./tools/runtime-tools";
+import { LocalToolReceipts, PostgresToolReceipts, type ToolReceipts } from "./tools/receipts";
+import type { ControlStore } from "./llm/control-store";
+import { WikiGraphProvider } from "./graph/provider";
+import { namespaceKey } from "./graph/wiki-store";
 import { deploymentEpoch } from "./storage/epoch";
 import { PostgresWikiStore } from "./graph/postgres-wiki-store";
 import { V4Orchestrator } from "./memory/retrieval-orchestrator";
@@ -21,6 +26,7 @@ import { sameOrigin } from "./bots/api";
 
 export interface ApplicationOptions {
   managedRun?: PrepareManagedRun;
+  releases?: ControlStore;
   delegation?: DelegationSettings; graph?: GraphMemoryOptions; management?: BotManagementSettings; evolution?: EvolutionOptions;
   threadMappings?: ThreadMappings; graphCompletionToken?: string; evolutionTimer?: boolean;
 }
@@ -75,7 +81,6 @@ export function createApplication(initialBots: Record<string, RuntimeSettings>, 
     new RuntimeMemoryManager(
       new V4Orchestrator(
         graph,
-        options.graph?.planner ?? options.graph?.provider?.planner,
         options.graph?.v4Storyteller ?? options.graph?.provider?.v4Storyteller,
         options.graph?.provider?.runtimeDeadlineMs,
       ),
@@ -83,6 +88,25 @@ export function createApplication(initialBots: Record<string, RuntimeSettings>, 
     ),
     graph.scope,
   );
+  const provider = options.graph?.provider;
+  const receipts: ToolReceipts = provider instanceof WikiGraphProvider && provider.store instanceof PostgresWikiStore
+    ? new PostgresToolReceipts(provider.store.pool) : new LocalToolReceipts();
+  const runtimeTools = new RuntimeTools(bots, memory.manager, graph.scope, receipts,
+    options.releases && (id => options.releases!.resolve(id)), async (run, result) => {
+      if (!result.context?.records.length) return true;
+      if (!(provider instanceof WikiGraphProvider) || result.context.version !== 2) return false;
+      if (options.graph && !options.graph.authorize(run, "query")) return false;
+      for (const record of result.context.records) {
+        const ns = { principal: run.principal, projectId: run.projectId, botId: run.botId, visibility: record.visibility };
+        for (const source of record.sources) {
+          if ((record.visibility === "bot_private" && source.botId !== run.botId) || !retained(ns, source.botId) ||
+              (management && management.manager.options.registry.get(source.botId)?.record.status !== "active") ||
+              !await provider.store.sourceValid(namespaceKey(ns), source)) return false;
+        }
+      }
+      return true;
+    });
+  memory.tools = runtimeTools;
   const threads: RuntimeThreads | undefined = options.threadMappings && {
     store: options.threadMappings,
     scope: (botId, settings) => {
@@ -121,6 +145,7 @@ export function createApplication(initialBots: Record<string, RuntimeSettings>, 
       }
       return dispatchRuntime(request);
     },
+    runtimeTools: { handle: refresh(request => runtimeTools.handle(request)) },
     graph, management, evolution, graphCompletion: receiveCompletion && refresh(receiveCompletion),
     graphApi: createGraphApi({ management, session: async(ns,sources)=> {
       const sessions=sources.flatMap(source=>"kind" in source ? []:[source]);
@@ -128,7 +153,7 @@ export function createApplication(initialBots: Record<string, RuntimeSettings>, 
       let index=0;return sources.map(source=>"kind" in source ? undefined:mapped[index++]);
     }, provider: options.graph?.provider, evolution, retained: (ns, id) => retained(ns, id) &&
       (!options.graph || options.graph.authorize({ principal: ns.principal, projectId: ns.projectId, botId: id }, "query")) }),
-    ready: (management ? management.restore() : Promise.resolve()).then(async () => { await evolution?.ready(); if (options.evolutionTimer !== false) evolution?.start(); }),
+    ready: (management ? management.restore() : Promise.resolve()).then(async () => { await receipts.ready?.(); await evolution?.ready(); if (options.evolutionTimer !== false) evolution?.start(); }),
     close: () => {
       if (!evolution) return Promise.resolve(management?.close());
       return evolution.close().then(() => management?.close());

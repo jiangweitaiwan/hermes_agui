@@ -531,3 +531,47 @@ Update the current rule in place when topology/config/secrets/dependencies/build
 compatibility changes. Derive migration lists and build contexts from source, never duplicate
 version inventories. Ordinary application changes without deployment-contract impact need no
 runbook edit. Use Desired State for topology, this guide for decisions, reports for history.
+
+## Agentic Graph retrieval and Runtime tools
+
+Host and Runtime use a signed, run-bound Runtime tool catalog. Ordinary turns do not
+run a retrieve Planner or prefetch. `/recall <standalone query>` is the only deterministic
+prefetch entry; `graph_memory_search` uses the same Canonical Retrieval pipeline. Tool
+results are native Session snapshots, subject to native compaction; later revocation
+blocks new retrieval/retry responses but does not erase historical messages or summaries.
+
+This change requires coordinated Host/Runtime images/configuration and an additive schema
+migration. It does not authorize a deployment or a Graph reset. During the existing fenced
+maintenance window, drain active runs/jobs, apply pending Runtime migrations (including
+`025_runtime_tools.sql`), and apply `deploy/gcp/runtime-tools-grants.sql` as schema owner.
+Only Runtime needs invocation receipt writes; Host does not receive Graph/database write
+permissions. Cloud must use PostgreSQL receipts; the in-process receipt store is solely for
+single-process local development. Receipts expire after 24 hours and are pruned in bounded
+batches during admission; a crashed in-flight invocation returns timeout/unavailable rather than
+executing twice. Per-run admission serializes across instances; prefetch consumes the same
+three-search budget. Never change immutable historical migrations or published releases.
+
+Configure `allowedRuntimeTools: ["graph_memory_search"]` explicitly on each approved static
+Bot or native Runtime management template. Omission denies tool exposure/execution. Existing
+managed Bots inherit the current trusted template on registry refresh; removal revokes new
+invocations even if a Host still holds an old catalog. Graph namespace ACLs remain in force.
+Configure the matching Host `server.runtime_tools_url` / `runtime_tools_audience`, or those
+fields on its management `ProvisionTemplate`, using the Runtime internal invoke URL and
+service audience shown in the current examples. The Host uses its Bot bearer plus existing
+Cloud Run OIDC identity headers. Preserve the existing Host→Runtime invoker IAM grant and
+Runtime service-account allowlist. Never expose this route to browser-origin requests or
+pass tool endpoints/credentials through model arguments. The catalog is delivered only via
+signed Runtime→Host run metadata; there is no public catalog endpoint.
+
+Run the existing fenced `llm/control-upgrade` maintenance command against the target source
+before starting the new managed images: it creates a validated new release and migrates
+active/draft prompt overrides, dropping both `v4-planner` and `retrieve-planner`. Historical
+release rows and fingerprints remain unchanged. Old releases remain inspectable through
+the historical upgrade reader; incompatible historical execution fails closed. Drain old
+pinned executions before activation; no running call is switched to latest. Rebuild Host
+with the source-generated `hermes_agui/core/llm_task_contract.json`. Start the matching
+Host/Runtime versions before reopening traffic; an old Host rejects the new metadata and
+must not be used as an automatic fallback. Verify a normal turn produces zero retrieval
+stages, an autonomous call produces a native tool result, and a subsequent turn/restarted
+native service replays that result without another search. No production provider cache
+or latency claim follows from the hermetic tests.

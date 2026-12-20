@@ -37,6 +37,8 @@ class ProvisionTemplate:
     agent_options: dict = field(default_factory=dict)
     llm_registry: dict | None = field(default=None, repr=False)
     model_role: str = "agent_primary"
+    runtime_tools_url: str = ""
+    runtime_tools_audience: str | None = None
     llm_credentials: dict[str, str] = field(default_factory=dict, repr=False)
     llm_control: dict | None = field(default=None, repr=False)
 
@@ -96,7 +98,8 @@ class HermesBotProvisioner:
             llm_control=template.llm_control,
             base_url=template.base_url, enabled_toolsets=tuple(spec.toolsets),
             agent_options=template.agent_options), ServerConfig(spec.token,
-                runtime_memory_key=spec.memoryKey, runtime_memory_project=spec.projectId))
+                runtime_memory_key=spec.memoryKey, runtime_memory_project=spec.projectId,
+                runtime_tools_url=template.runtime_tools_url, runtime_tools_audience=template.runtime_tools_audience))
 
     def _initialize(self, home, spec, template, previous):
         from agent.runtime_scope import bind_profile_scope

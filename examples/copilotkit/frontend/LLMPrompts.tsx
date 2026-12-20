@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from "react";
 import { llmApi } from "./LLMManagement";
-const graphTasks=["ingest-parser","ingest-abstractor","retrieve-planner","retrieve-parser","retrieve-storyteller","dreaming-verifier","dreaming-rewriter"];
+const graphTasks=["ingest-parser","ingest-abstractor","retrieve-parser","retrieve-storyteller","dreaming-verifier","dreaming-rewriter"];
 const tasks=[...graphTasks,"agent_primary"];
 interface PromptData {task:string;revision:number;editable:boolean;protectedText:string;active:{prompt?:string;promptVersion?:string}|null;draft:{editableText?:string;prompt:string;promptVersion:string}}
 interface Props {tab:string;onSaved:()=>Promise<void>}

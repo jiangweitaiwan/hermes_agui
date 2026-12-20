@@ -12,7 +12,6 @@ import { QueryParser } from "../server/graph/query-parser";
 import { RetrievalConfig } from "../server/graph/query-config";
 import type { Encoder } from "../server/graph/embedding";
 import { createGraphMemory } from "../server/graph-memory";
-import { MemoryPlanner, extractRecentTurns } from "../server/memory/planner";
 import { V4Storyteller } from "../server/memory/storyteller";
 import { V4Orchestrator, type V4Trace } from "../server/memory/retrieval-orchestrator";
 import { RuntimeMemoryManager } from "../server/memory/runtime-memory-manager";
@@ -77,82 +76,36 @@ function buildRuntimeFixture() {
   return { root, store, provider, srcId, close: () => { store.close(); rmSync(root, { recursive: true, force: true }); } };
 }
 
-describe("Part 4: Planner, Storyteller, Dual-section Context, Revalidation & Config", () => {
-  test("Planner skip/timeout/invalid fail-open without calling Parser/Expander; resume guard works", async () => {
+describe("Direct retrieval: Storyteller, Dual-section Context, Revalidation & Config", () => {
+  test("ordinary runs never retrieve; explicit prefetch preserves the original user message", async () => {
     const f = buildRuntimeFixture();
     try {
-      await f.provider.eventVectors!.update(ns, AbortSignal.timeout(5000));
-      let parserCalls = 0, queryCalls = 0;
-      const origQuery = f.provider.query.bind(f.provider);
-      f.provider.query = async (...args) => { queryCalls++; return origQuery(...args); };
-
-      const parser = new QueryParser({
-        json: async () => {
-          parserCalls++;
-          return { subjects: [{ ref: "fh", name: "FeatureHub" }], narratives: [{ ref: "n1", text: "快取異常", subjectRefs: ["fh"], intent: "find_event", time: { kind: "unspecified" } }], temporal: { kind: "unspecified" } };
-        },
-      });
-      f.provider.v4 = new EventExpander(f.provider.facts, parser, f.provider.eventVectors);
-
-      // 1. Greeting -> retrieve: false
-      const traces: V4Trace[] = [];
-      const plannerSkip = new MemoryPlanner({ json: async () => ({ retrieve: false }) });
-      const memory = createGraphMemory({ provider: f.provider, authorize: () => true });
-      const scope = memory.scope({ ...ns, threadId: "t1", runId: "r1" });
-      const manager = new RuntimeMemoryManager(
-        new V4Orchestrator(memory, plannerSkip, new V4Storyteller(), 5000, t => traces.push(t)),
-      );
-
-      const ctxSkip = await manager.prepare(scope, "你好！");
-      expect(ctxSkip).toEqual({ version: 2, records: [] });
+      let parserCalls = 0;
+      f.provider.v4 = new EventExpander(f.provider.facts, new QueryParser({ json: async () => {
+        parserCalls++;
+        return { subjects: [], narratives: [], temporal: { kind: "unspecified" } };
+      } }));
+      const graph = createGraphMemory({ provider: f.provider, authorize: () => true });
+      const middleware = new RuntimeMemoryMiddleware(new RuntimeMemoryManager(new V4Orchestrator(graph)), graph.scope);
+      const settings = { memory: { key: "secret", principal: "alice", projectId: "proj-1" } } as any;
+      const input = (content: string) => ({ threadId: "t1", runId: "r1", messages: [{ id: "m", role: "user", content }] }) as any;
+      for (const text of ["你好", "翻譯 hello", "上次那個問題呢？", "之前", "記得", "繼續"]) {
+        expect((await prepareRunInput("bot-a", settings, input(text), middleware)).forwardedProps).toEqual({});
+      }
       expect(parserCalls).toBe(0);
-      expect(queryCalls).toBe(0);
-      expect(traces[0].plannerDecision).toBe("skip");
-
-      // 2. Planner invalid output -> fail-open
-      const plannerBad = new MemoryPlanner({ json: async () => ({ retrieve: true }) }); // missing query
-      const managerBad = new RuntimeMemoryManager(
-        new V4Orchestrator(memory, plannerBad, new V4Storyteller(), 5000, t => traces.push(t)),
-      );
-      const ctxBad = await managerBad.prepare(scope, "上次那個問題呢？");
-      expect(ctxBad).toEqual({ version: 2, records: [] });
-      expect(parserCalls).toBe(0);
-      expect(queryCalls).toBe(0);
-      expect(traces.at(-1)?.plannerDecision).toBe("failed");
-
-      // 3. prepareRunInput bypasses memory on resume and extracts recent turns for normal user runs
-      const middleware = new RuntimeMemoryMiddleware(manager, memory.scope);
-      const resumed = await prepareRunInput("bot-a", {
-        memory: { key: "secret", principal: "alice", projectId: "proj-1" },
-      } as any, {
-        threadId: "t1", runId: "r1", resume: [{ toolCallId: "tc1", result: "ok" }],
-        messages: [{ id: "m1", role: "user", content: "hi" }],
-      } as any, middleware);
-      expect(resumed.forwardedProps).toEqual({});
-
-      const turns = extractRecentTurns([
-        { role: "user", content: "我們在看 FeatureHub" },
-        { role: "assistant", content: "好的，了解 FeatureHub。" },
-        { role: "user", content: "它上次為什麼出問題？" },
-      ]);
-      expect(turns).toEqual([
-        { role: "user", content: "我們在看 FeatureHub" },
-        { role: "assistant", content: "好的，了解 FeatureHub。" },
-      ]);
+      const original = input("/recall FeatureHub 快取異常");
+      const prepared = await prepareRunInput("bot-a", settings, original, middleware);
+      expect(parserCalls).toBe(1);
+      expect(prepared.messages).toEqual(original.messages);
+      expect(prepared.forwardedProps?.runtimeMemory).toBeDefined();
+      await expect(prepareRunInput("bot-a", settings, input("/recall"), middleware)).rejects.toThrow("complete query");
     } finally { f.close(); }
   });
 
-  test("End-to-end V4: Planner rewrite -> Parser -> Matcher -> Expander -> Storyteller -> Dual-section Context, invalid ref fallback, revalidation on revoke", async () => {
+  test("End-to-end V4: Direct query -> Parser -> Matcher -> Expander -> Storyteller -> Dual-section Context, invalid ref fallback, revalidation on revoke", async () => {
     const f = buildRuntimeFixture();
     try {
       await f.provider.eventVectors!.update(ns, AbortSignal.timeout(5000));
-      let plannerSawHistory: unknown;
-      const planner = new MemoryPlanner({
-        json: async (_stage, data: any) => {
-          plannerSawHistory = data.recentConversation;
-          return { retrieve: true, query: "FeatureHub 快取異常" };
-        },
-      });
       const parser = new QueryParser({
         json: async () => ({
           subjects: [{ ref: "fh", name: "FeatureHub" }],
@@ -173,11 +126,10 @@ describe("Part 4: Planner, Storyteller, Dual-section Context, Revalidation & Con
       const scope = memory.scope({ ...ns, threadId: "t1", runId: "r1" });
       const traces: V4Trace[] = [];
       const manager = new RuntimeMemoryManager(
-        new V4Orchestrator(memory, planner, storyteller, 5000, t => traces.push(t)),
+        new V4Orchestrator(memory, storyteller, 5000, t => traces.push(t)),
       );
 
-      const ctx = await manager.prepare(scope, "它之前有什麼問題？", [{ role: "user", content: "看看 FeatureHub" }]);
-      expect(plannerSawHistory).toEqual([{ role: "user", content: "看看 FeatureHub" }]);
+      const ctx = await manager.prepare(scope, "FeatureHub 快取異常");
       expect(ctx.version).toBe(2);
       expect(ctx.records.length).toBe(2);
       // Section 1: Event Story
@@ -195,7 +147,7 @@ describe("Part 4: Planner, Storyteller, Dual-section Context, Revalidation & Con
         json: async () => ({ story: "杜撰故事", eventRefs: ["ev:nonexistent"], wikiRefs: [] }),
       });
       const managerFallback = new RuntimeMemoryManager(
-        new V4Orchestrator(memory, planner, badStory, 5000),
+        new V4Orchestrator(memory, badStory, 5000),
       );
       const fbCtx = await managerFallback.prepare(scope, "FeatureHub 快取異常");
       expect(fbCtx.records[0].content).toContain("[Deterministic Event Facts — not LLM story]");
@@ -209,7 +161,7 @@ describe("Part 4: Planner, Storyteller, Dual-section Context, Revalidation & Con
         },
       });
       const managerRevoke = new RuntimeMemoryManager(
-        new V4Orchestrator(memory, planner, revokingStory, 5000),
+        new V4Orchestrator(memory, revokingStory, 5000),
       );
       const revokedCtx = await managerRevoke.prepare(scope, "FeatureHub 快取異常");
       expect(revokedCtx).toEqual({ version: 2, records: [] });
@@ -235,7 +187,7 @@ describe("Part 4: Planner, Storyteller, Dual-section Context, Revalidation & Con
         queryParser: { baseUrl: "https://example.com/v1", model: "m", keyEnv: "V4_TEST_LLM_KEY" },
       }) as WikiGraphProvider;
       expect(p.v4).toBeDefined();
-      expect(p.planner).toBeDefined();
+      expect("planner" in p).toBe(false);
       expect(p.v4Storyteller).toBeDefined();
       p.close();
     } finally {
@@ -244,7 +196,7 @@ describe("Part 4: Planner, Storyteller, Dual-section Context, Revalidation & Con
       rmSync(root, { recursive: true, force: true });
     }
 
-    // LLM Management: retrieve-planner and retrieve-storyteller editable prompts publish cleanly with strict contract
+    // LLM Management publishes current tasks without the retired Planner.
     const contract = deployedTaskContract();
     expect(contract.compatibleTaskFingerprints).toEqual([]);
     const llm = {
@@ -261,8 +213,8 @@ describe("Part 4: Planner, Storyteller, Dual-section Context, Revalidation & Con
       ],
     };
     const policy: ControlPolicy = { mode: "managed", scope: "deployment", admins: ["admin"], approved: llm };
-    const snap = candidate(llm, policy, { "retrieve-planner": "Prefer retrieving for project history.", "retrieve-storyteller": "Keep concise." });
-    expect(verifySnapshot(snap, hash(snap), policy).tasks["retrieve-planner"]).toBeDefined();
+    const snap = candidate(llm, policy, { "retrieve-storyteller": "Keep concise." });
+    expect(verifySnapshot(snap, hash(snap), policy).tasks["retrieve-planner"]).toBeUndefined();
     expect(verifySnapshot(snap, hash(snap), policy).tasks["retrieve-storyteller"]).toBeDefined();
   });
 });

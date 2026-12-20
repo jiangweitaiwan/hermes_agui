@@ -21,7 +21,7 @@ function configureGraph(copy:any,registry:ModelRegistry){
       for(const role of ["graph_parser","graph_matcher","graph_relations"])registry.model(role);
       copy.graph.evolution.compiler=route("graph_parser");
     }
-    for(const [field,role] of [["embedding","graph_embedding"],["queryParser","graph_query"],["planner","graph_query"],["storyteller","graph_story"]]){
+    for(const [field,role] of [["embedding","graph_embedding"],["queryParser","graph_query"],["storyteller","graph_story"]]){
       if(!configured(role))continue;
       if(copy.graph[field])throw new Error("Conflicting legacy Graph config and LLM registry");
       copy.graph[field]=route(role);

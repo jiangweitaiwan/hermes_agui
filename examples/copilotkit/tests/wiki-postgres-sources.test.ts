@@ -22,7 +22,6 @@ import { createCompletionApi } from "../server/graph/completion-api";
 
 import { EventExpander } from "../server/graph/event-expander";
 import { QueryParser } from "../server/graph/query-parser";
-import { MemoryPlanner } from "../server/memory/planner";
 import { V4Storyteller } from "../server/memory/storyteller";
 
 const url = process.env.HERMES_AGUI_TEST_RUNTIME_DATABASE_URL;
@@ -166,7 +165,6 @@ test.skipIf(!url)("PG Runtime evolution, browser and context injection survive a
   const address = host.address() as { port: number };
   const provider = new WikiGraphProvider(f.store);
   provider.v4 = new EventExpander(provider.facts, new QueryParser({ json: async () => ({ subjects: [{ ref: "db", name: "資料庫" }], narratives: [], temporal: { kind: "unspecified" } }) }));
-  provider.planner = new MemoryPlanner({ json: async () => ({ retrieve: true, query: "資料庫" }) });
   provider.v4Storyteller = new V4Storyteller();
   const options = {
     management: { postgres: { url: url!, credentialSeed: "a".repeat(64) }, hostUrl: "http://localhost", hostToken: "host",
@@ -189,7 +187,7 @@ test.skipIf(!url)("PG Runtime evolution, browser and context injection survive a
     expect((await (await get("stats")).json()).pages).toBe(1);
     const response = await app.runtime(new Request(`http://localhost/api/copilotkit/agent/${f.ns.botId}/run`, {
       method: "POST", headers: { "Content-Type": "application/json", authorization: "Bearer owner-token" },
-      body: JSON.stringify({ threadId: "original-thread", runId: randomUUID(), state: {}, tools: [], context: [], forwardedProps: {}, messages: [{ id: "q", role: "user", content: "資料庫" }] }),
+      body: JSON.stringify({ threadId: "original-thread", runId: randomUUID(), state: {}, tools: [], context: [], forwardedProps: {}, messages: [{ id: "q", role: "user", content: "/recall 資料庫" }] }),
     }));
     expect(await response.text()).toContain("RUN_FINISHED");
     const context = JSON.parse(Buffer.from(received.at(-1).forwardedProps.runtimeMemory.payload, "base64url").toString()).context;
