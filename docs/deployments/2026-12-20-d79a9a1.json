@@ -1,0 +1,162 @@
+{
+  "targetSha": "d79a9a1fd76556bc457a1322e1aec94393f1e4b5",
+  "baseRequestedSha": "695e97debccf02c2ecfc0d0ea4e232382a0e320c",
+  "timestamp": "2026-12-20T15:02:15Z",
+  "status": "DEPLOYED",
+  "types": [
+    "BACKEND_FULL",
+    "SCHEMA_CHANGE",
+    "CONFIG_CHANGE"
+  ],
+  "project": "copilotkit-ag-ui",
+  "region": "asia-east1",
+  "ci": {
+    "runId": 50639027403,
+    "commit": "d79a9a1fd76556bc457a1322e1aec94393f1e4b5",
+    "status": "PASS",
+    "notes": "Fixed stale test_dynamic_runtime.py / dynamic-bot-probe.ts assertions for explicit /recall prefetch and trailing runtime_tool stdout trace line before deployment"
+  },
+  "build": {
+    "buildId": "67ff358c-e6f1-4670-8970-7edd4d86a493",
+    "builtCommit": "42ae242cb4e1f0c95e9f23513fa5d17a636aea30",
+    "equivalenceNote": "d79a9a1 modifies only tests/hermes_agui/test_dynamic_runtime.py, which is outside both Dockerfile.agui and examples/copilotkit/Dockerfile build inputs; immutable digests reused with verified source equivalence",
+    "sourceArchive": "gs://copilotkit-ag-ui-hermes-data/build-source/42ae242cb4e1f0c95e9f23513fa5d17a636aea30-12840f84b9dac38ebd7291a8f10b11915715b7856297d5a608032144bcc56af7.tgz",
+    "hostDigest": "asia-east1-docker.pkg.dev/copilotkit-ag-ui/hermes/hermes-host@sha256:dfbe4f6d64728188e4a3dedf8dd4aa1bc73b96e09d13c414c38cabed6a61c9d2",
+    "runtimeDigest": "asia-east1-docker.pkg.dev/copilotkit-ag-ui/hermes/hermes-runtime@sha256:8116cc7ec994410159bd10574324934a16cb8ada05c0a7465f1a7520621d9419"
+  },
+  "updatedResources": {
+    "services": {
+      "hermes-runtime": {
+        "revision": "hermes-runtime-00021-jd9",
+        "trafficPercent": 100,
+        "configSecretVersion": "hermes-runtime-config:12"
+      },
+      "hermes-host": {
+        "revision": "hermes-host-00013-zvq",
+        "trafficPercent": 100,
+        "configSecretVersion": "hermes-host-config:7"
+      },
+      "hermes-worker": {
+        "revision": "hermes-worker-00014-x24",
+        "trafficPercent": 100,
+        "configSecretVersion": "hermes-runtime-config:12"
+      }
+    },
+    "jobs": {
+      "hermes-completion": "updated to hostDigest, hermes-host-config:7",
+      "hermes-reconcile": "updated to hostDigest, hermes-host-config:7",
+      "hermes-runtime-migrate": "updated to runtimeDigest, hermes-migration-ops:9, hermes-runtime-config:12"
+    }
+  },
+  "migrationAndConfigActions": {
+    "maintenanceWindow": {
+      "queuePausedAndResumed": "hermes-memory",
+      "schedulersPausedAndResumed": [
+        "hermes-worker-schedule",
+        "hermes-completion-schedule",
+        "hermes-reconcile-schedule"
+      ],
+      "fenceExecution": "hermes-runtime-migrate-f2fjw",
+      "unfenceExecution": "hermes-runtime-migrate-l8pmp"
+    },
+    "runtimeMigrationsApplied": [
+      "024_canonical_wiki_knowledge.sql",
+      "025_runtime_tools.sql"
+    ],
+    "hostMigrationsApplied": [],
+    "additiveGrantsApplied": [
+      "deploy/gcp/canonical-wiki-grants.sql",
+      "deploy/gcp/runtime-tools-grants.sql"
+    ],
+    "migrateExecution": "hermes-runtime-migrate-dblnv",
+    "canonicalWikiBackfill": {
+      "dryRunExecution": "hermes-runtime-migrate-7v7c2",
+      "namespacesScanned": 3,
+      "eligible": 0,
+      "valid": 0,
+      "failed": 0,
+      "deterministic": 0,
+      "redirectedProjections": 0,
+      "redirectedPages": 0,
+      "applyRequired": false
+    },
+    "releaseUpgrade": {
+      "execution": "hermes-runtime-migrate-t8rmv",
+      "status": "UPGRADED",
+      "parentReleaseId": "release-upgrade-a529114c9b1112f93fc0d460c6bd5f3c2b114af34cb1f36412ac859027eb0884",
+      "activeReleaseId": "release-upgrade-122269244b8ce092ed24e871a59ec29222dc49162162cd44fddc469e585ebb7d",
+      "migratedKeys": [],
+      "removedKeys": []
+    },
+    "secretsUpdated": {
+      "hermes-host-config": {
+        "version": 7,
+        "addedFields": [
+          "management.templates.assistant.runtime_tools_url",
+          "management.templates.assistant.runtime_tools_audience"
+        ]
+      },
+      "hermes-runtime-config": {
+        "version": 12,
+        "addedFields": [
+          "management.templates[0].allowedRuntimeTools"
+        ]
+      },
+      "hermes-migration-ops": {
+        "version": 9,
+        "notes": "Applies additive 024/025 grants without rerunning retired-table grants; adds knowledge-repair dry-run/apply modes"
+      }
+    }
+  },
+  "verification": {
+    "migrationGate": "PASS",
+    "runtimeHealth": {
+      "url": "https://hermes-runtime-xsjf2sv6uq-de.a.run.app/health",
+      "status": 200,
+      "body": {
+        "status": "ok"
+      }
+    },
+    "jobs": {
+      "hermes-runtime-migrate-verify": "hermes-runtime-migrate-6c7gb (SUCCEEDED)",
+      "hermes-completion": "hermes-completion-jnp5s (SUCCEEDED)",
+      "hermes-reconcile": "hermes-reconcile-8cmj5 (SUCCEEDED)"
+    },
+    "cloudRunErrorsLast10m": 0,
+    "database": {
+      "runtimeLedgerHead": "025_runtime_tools.sql",
+      "runtimeLedgerHeadSha256": "097296463f3d97f2815e20d1d1c2e0ad7a4ff58c13f1b4134c12511e60b32b50",
+      "hostLedgerHead": "009_deployment_epoch.sql",
+      "hostLedgerHeadSha256": "2cb2477dc3abd6561f24f7df768fdbd6a1e806a3c63e9a6333db2a75c84fedc3",
+      "activeReleaseId": "release-upgrade-122269244b8ce092ed24e871a59ec29222dc49162162cd44fddc469e585ebb7d",
+      "fence": {
+        "closed": false,
+        "jobs_closed": false
+      },
+      "grantsVerified": {
+        "graph_canonical_wiki_knowledge": true,
+        "runtime_tool_runs": true,
+        "runtime_tool_receipts": true
+      },
+      "preservedCounts": {
+        "bots": 5,
+        "threads": 4,
+        "sources": 8,
+        "releases": 8,
+        "namespaces": 3,
+        "subjects": 0,
+        "canonical_wiki": 0
+      }
+    }
+  },
+  "frontend": {
+    "provider": "vercel",
+    "url": "https://hermes-agui.vercel.app/",
+    "delivery": "auto-deployed from main (not directly verified from this VM)"
+  },
+  "limitations": [
+    "Manual on-demand Cloud SQL backup was skipped per explicit user confirmation (automated backups and PITR remain enabled on hermes-db)",
+    "Live LLM chat / autonomous graph_memory_search tool call / /recall functional smoke against production bots was not run; run isolated smoke via UI/API if desired",
+    "Vercel production frontend commit SHA was not directly queried from this VM"
+  ]
+}
