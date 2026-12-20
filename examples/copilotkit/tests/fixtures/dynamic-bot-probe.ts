@@ -62,8 +62,8 @@ try {
       visibility, principal: "owner", projectId: "alpha", source: { botId, threadId: "source", runId: "source" } });
   }
   await api(`/${parent.id}`, "PATCH", { delegationTargets: [child.id] });
-  if (await chat(parent.id, "Project Alpha 使用什麼資料庫？") !== "PostgreSQL") throw new Error("Graph response missing");
-  if (await chat(child.id, "Project Alpha 使用什麼資料庫？") !== "PostgreSQL") throw new Error("Child isolation missing");
+  if (await chat(parent.id, "/recall Project Alpha 使用什麼資料庫？") !== "PostgreSQL") throw new Error("Graph response missing");
+  if (await chat(child.id, "/recall Project Alpha 使用什麼資料庫？") !== "PostgreSQL") throw new Error("Child isolation missing");
   await api(`/${parent.id}`, "PATCH", { name: "Researcher Updated" });
   await chat(parent.id, "continue");
   const result = await chat(parent.id, `delegate ${child.id}`, "parent-delegation");

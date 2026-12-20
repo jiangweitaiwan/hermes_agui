@@ -39,7 +39,7 @@ def test_managed_runtime_native_delegation_and_persistent_lifecycle(native_confi
             if messages[-1]["role"] == "tool":
                 outcome = json.loads(messages[-1]["content"])
                 return Text(f"Delegation {outcome['status']}: {outcome.get('text', '')}")
-            return ToolCall("message_bot", {"target_bot_id": text.split()[1], "task": "Project Alpha 使用什麼資料庫？"})
+            return ToolCall("message_bot", {"target_bot_id": text.split()[1], "task": "/recall Project Alpha 使用什麼資料庫？"})
         return Text("PostgreSQL")
 
     registry_path = tmp_path / "runtime-registry.sqlite3"
