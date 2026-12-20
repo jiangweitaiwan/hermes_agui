@@ -69,7 +69,7 @@ def test_managed_runtime_native_delegation_and_persistent_lifecycle(native_confi
                          "TEST_BOT_REGISTRY_DATABASE_URL": database_url})
                 assert completed.returncode == 0, completed.stderr
         assert registry_path.exists() == (backend == "sqlite")
-        ids = json.loads(completed.stdout)
+        ids = json.loads(completed.stdout.strip().splitlines()[-1])
         requests = provider.main_requests()
         assert len(requests) >= 6
         child_requests = [r for r in requests if "Reviewer native role" in str(r["messages"][0])]
