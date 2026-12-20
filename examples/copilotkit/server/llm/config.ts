@@ -10,6 +10,7 @@ const name=z.string().regex(/^[a-z][a-z0-9_-]{0,99}$/);
 const capability=z.enum(["chat","structured_output","embedding"]);
 const Provider=z.discriminatedUnion("driver",[
   z.object({id:name,driver:z.literal("openai-compatible"),baseUrl:z.string().url(),keyEnv:z.string().regex(/^[A-Z_][A-Z0-9_]*$/),capabilities:z.array(capability).min(1)}).strict(),
+  z.object({id:name,driver:z.literal("self-hosted"),baseUrl:z.string().url(),audience:z.string().url(),modelRevision:z.string().regex(/^[a-f0-9]{40}$/),inferenceRevision:z.string().regex(/^sha256:[a-f0-9]{64}$/),capabilities:z.array(capability).length(1).refine(v=>v[0]==="embedding")}).strict(),
   z.object({id:name,driver:z.literal("vertex"),project:z.string().regex(/^[a-z][a-z0-9-]{4,62}$/),location:z.string().regex(/^(global|[a-z]+-[a-z]+[0-9])$/),auth:z.literal("adc"),capabilities:z.array(capability).min(1)}).strict(),
 ]);
 const Model=z.object({alias:name,provider:name,model:z.string().min(1).max(200),timeoutMs:z.number().int().min(1).max(120000),
@@ -52,6 +53,11 @@ export class ModelRegistry {
   provider(id:string){const p=this.config.providers.find(p=>p.id===id);if(!p)throw new Error("Unknown provider");return p;}
 }
 function validateEndpoint(provider:ProviderConfig){
+  if(provider.driver==="self-hosted"){
+    const u=new URL(provider.baseUrl);
+    if(u.protocol!=="https:" || !/^hermes-embedding-[a-z0-9-]+(?:\.[a-z0-9-]+)?\.run\.app$/.test(u.hostname) || u.origin!==provider.baseUrl || provider.audience!==provider.baseUrl)throw new Error("Invalid self-hosted endpoint/audience");
+    return;
+  }
   if(provider.driver!=="openai-compatible")return;
   if(provider.id==="openrouter" && !isOpenRouter(provider))throw new Error("Invalid OpenRouter endpoint");
   const u=new URL(provider.baseUrl);
@@ -87,6 +93,7 @@ function validateModel(registry:ModelRegistry,model:ModelConfig,roles:Set<string
   if(!provider.capabilities.includes(capability))throw new Error("Incompatible model capability");
   if(embedding && (!model.dimension||!model.version))throw new Error("Embedding dimension/version required");
   if(provider.id==="openrouter" && (!isOpenRouter(provider) || (!embedding && model.dimension!==undefined) || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(model.model)))throw new Error("Invalid OpenRouter model");
+  if(provider.driver==="self-hosted" && (!embedding || model.model!=="BAAI/bge-m3" || model.dimension!==1024 || model.fallback.length))throw new Error("Unsupported self-hosted model role");
   if(provider.driver==="vertex")validateVertex(model,provider,embedding);
   for(const target of model.fallback){
     const fallback=registry.model(target);

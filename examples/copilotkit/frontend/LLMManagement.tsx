@@ -7,7 +7,7 @@ import { useCallback, useEffect, useState } from "react";
 interface Model { alias: string; provider: string; model: string; timeoutMs: number; retries: number; maxTokens: number; reasoning?: {effort?: "none"|"minimal"|"low"|"medium"|"high";maxTokens?:number}; fallback: string[]; dimension?: number; version?: string }
 interface Registry { version: number; providers: unknown[]; models: Model[] }
 interface Draft { config: Registry; revision: number; generation: number; release_id: string }
-interface Provider { baseUrl?:string;modelInputMode?:"manual"|"select";supportedRoles?:string[];id: string; driver: string; models: string[]; modelsByRole:Record<string,string[]>;credentialAvailable: boolean | null }
+interface Provider { audience?:string;modelRevision?:string;inferenceRevision?:string;baseUrl?:string;modelInputMode?:"manual"|"select";supportedRoles?:string[];id: string; driver: string; models: string[]; modelsByRole:Record<string,string[]>;credentialAvailable: boolean | null }
 interface Release { release_id: string; release_fingerprint: string; created_by: string; created_at: string; reason: string }
 interface Validation { promptDiff?:unknown; regression?:unknown; candidateHash: string; revision: number; generation: number; diff: Model[]; issues: string[] }
 interface Audit { request_id:string;action:string;actor:string;created_at:string;old_release:string|null;new_release:string|null }
@@ -110,7 +110,12 @@ export function LLMManagement() {
     {["Prompts","Schemas","Playground"].includes(tab)&&<LLMPrompts tab={tab} onSaved={async()=>{setDraft(await api("draft"));setValidation(undefined);}}/>}
     {tab==="Embedding Migration"&&<LLMEmbedding/>}
     {tab === "Providers" && <>{providers.map(provider => <article key={provider.id}><h3>{provider.id}</h3>
-      <p>{provider.driver} · Credential：{provider.credentialAvailable === null ? "ADC（需真實驗收）" : provider.credentialAvailable ? "已掛載" : "尚未掛載"}</p>
+      <p>{provider.driver} · Credential：{provider.credentialAvailable === null ? (provider.driver === "self-hosted" ? "Cloud Run IAM（無 API key）" : "ADC（需真實驗收）") : provider.credentialAvailable ? "已掛載" : "尚未掛載"}</p>
+      {provider.driver==="self-hosted" && <dl>
+        <dt>Endpoint（唯讀）</dt><dd>{provider.baseUrl}</dd><dt>Audience（唯讀）</dt><dd>{provider.audience}</dd>
+        <dt>Model revision（唯讀）</dt><dd>{provider.modelRevision}</dd><dt>Inference image（唯讀）</dt><dd>{provider.inferenceRevision}</dd>
+        <dt>Dimension（唯讀）</dt><dd>1024</dd>
+      </dl>}
       {provider.id==="openrouter" && <>
         <p>Base URL（唯讀）：{provider.baseUrl}</p>
         <label>OpenRouter API Key<input type="password" autoComplete="off" maxLength={4096} value={apiKey} onChange={e=>setApiKey(e.target.value)}/></label>
@@ -121,7 +126,7 @@ export function LLMManagement() {
       </>}
       <p>{[...new Set(provider.models)].join(", ")}</p><button disabled={busy || !draft} onClick={() => void perform(async () => {
         const result = await api("providers/test", "POST", { providerId: provider.id, draftRevision: draft!.revision });
-        setStatus(`${provider.id}: ${result.status}, ${result.latencyMs} ms`);
+        setStatus(`${provider.id}: ${result.status}, ${result.latencyMs} ms${result.error ? ` · ${result.error}` : ""}`);
       })}>Synthetic probe</button></article>)}<p>供應商／Secret reference 由部署 allowlist 管理。切換 vendor 前須確認資料傳送授權。</p></>}
     {tab === "Releases" && <>{!releases.length && <p>沒有 release。</p>}{releases.map(release => <article key={release.release_id}>
       <h3>{release.release_id}</h3><code>{release.release_fingerprint}</code><p>{release.created_by} · {release.created_at} · {release.reason}</p>

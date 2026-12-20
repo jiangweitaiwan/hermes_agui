@@ -20,6 +20,11 @@
     },
     "runtime": {
       "name": "hermes-runtime"
+    },
+    "embedding": {
+      "name": "hermes-embedding",
+      "buildDefinition": "deploy/embedding/cloudbuild.yaml",
+      "dockerfile": "deploy/embedding/Dockerfile"
     }
   },
   "build": {
@@ -35,6 +40,25 @@
     },
     "hermes-worker": {
       "image": "runtime"
+    },
+    "hermes-embedding": {
+      "image": "embedding",
+      "activation": "candidate-only until IAM, offline startup, benchmark and empty-space preflight pass",
+      "serviceAccount": "dedicated embedding SA; no SQL/Secret Manager grants",
+      "cpu": 4,
+      "memory": "8Gi",
+      "minInstances": 1,
+      "maxInstances": 2,
+      "concurrency": 4,
+      "billing": "request-based",
+      "startupCpuBoost": true,
+      "startupProbe": {
+        "path": "/health",
+        "periodSeconds": 10,
+        "failureThreshold": 24
+      },
+      "authentication": "Cloud Run IAM; explicit runtime/worker/maintenance invokers only",
+      "template": "deploy/embedding/service.template.yaml"
     }
   },
   "jobs": {
@@ -187,7 +211,16 @@
     "embeddingDimension": 2048,
     "preserveActiveRelease": true,
     "canonicalWikiKnowledge": "projection-only reader/writer; require source-ledger schema and completed namespace backfill before promotion; preserve raw evidence",
-    "runtimeTools": "signed per-run catalog; coordinated Host/Runtime restart; Runtime migration 025 and runtime-tools-grants.sql; explicit allowedRuntimeTools on trusted native templates; fenced release upgrade removes retired planner without rewriting history"
+    "runtimeTools": "signed per-run catalog; coordinated Host/Runtime restart; Runtime migration 025 and runtime-tools-grants.sql; explicit allowedRuntimeTools on trusted native templates; fenced release upgrade removes retired planner without rewriting history",
+    "selfHostedEmbedding": {
+      "targetDimension": 1024,
+      "model": "BAAI/bge-m3",
+      "modelRevision": "5617a9f61b028005a4858fdac845db406aefb181",
+      "manifest": "deploy/embedding/model-manifest.json",
+      "migration": "026_self_hosted_embedding.sql",
+      "cutover": "init-1024 under closed fences; both vector tables empty; jobs reconciled; no incompatible execution; preserve active release until verified",
+      "liveState": "not inspected by this implementation"
+    }
   },
   "frontend": {
     "provider": "vercel",

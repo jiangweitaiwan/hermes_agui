@@ -1,3 +1,5 @@
+import { WikiIdentityVectorIndex } from "./wiki-identity-embedding";
+import { ControlStore } from "../llm/control-store";
 import { repairCanonicalKnowledge } from "./canonical-wiki-repair";
 import { CompilerTimeout, EmbeddingBudgets } from "./budgets";
 import { withGraphRelease } from "../llm/execution-release";
@@ -39,10 +41,10 @@ async function work(queue: DocumentIngestor | PostgresDocumentIngestor, config: 
   try { return { processedJobId: await (jobId ? worker.processJob(config.namespace, jobId, controller.signal) : worker.runNext(config.namespace, controller.signal)) ?? null }; }
   finally { process.removeListener("SIGINT", cancel); process.removeListener("SIGTERM", cancel); }
 }
-async function rebuildEventVectors(store: WikiStore | PostgresWikiStore, config: z.infer<typeof Config>, dryRun = false) {
+async function rebuildEventVectors(store: WikiStore | PostgresWikiStore, config: z.infer<typeof Config>, dryRun = false, identity = false) {
   if (!config.embedding) throw new Error("Embedding config required");
   const route = config.llmControl?.mode === "managed" && "registry" in config.embedding ? { ...config.embedding, managed: true } : config.embedding;
-  const events = new EventVectorIndex(new V2RetrievalStore(store), embeddingClient(route), config.embeddingBudget);
+  const events = identity ? new WikiIdentityVectorIndex(new V2RetrievalStore(store), embeddingClient(route), config.embeddingBudget) : new EventVectorIndex(new V2RetrievalStore(store), embeddingClient(route), config.embeddingBudget);
   if (!dryRun) {
     for (let batch = 0; batch < 40000; batch++) {
       const before = events.metrics.indexed;
@@ -51,7 +53,9 @@ async function rebuildEventVectors(store: WikiStore | PostgresWikiStore, config:
     }
   }
   const readiness = await events.readiness(config.namespace);
-  return { status: events.metrics.failures ? "partial" : "ok", ...events.metrics, readiness };
+  const partial=events.metrics.failures || readiness.missing || readiness.stale;
+  if(partial && !dryRun)process.exitCode=1;
+  return { status: partial ? "partial" : "ok", ...events.metrics, readiness };
 }
 export async function main(args: string[]) {
   const [root, configPath, command, value] = args;
@@ -90,6 +94,21 @@ export async function main(args: string[]) {
     vectors: () => rebuildEventVectors(store, config, false),
     "event-vectors": () => rebuildEventVectors(store, config, false),
     "event-readiness": () => rebuildEventVectors(store, config, true),
+    "identity-vectors": () => rebuildEventVectors(store, config, false, true),
+    "identity-readiness": () => rebuildEventVectors(store, config, true, true),
+    "maintenance-vectors": async () => {
+      if(config.llmControl?.mode!=="managed" || !(store instanceof PostgresWikiStore))throw new Error("Managed PostgreSQL maintenance required");
+      const admin=new ControlStore(process.env.AGUI_LLM_ADMIN_DATABASE_URL??"",config.llmControl);
+      try{return await admin.transaction(async client=>{
+        const permission=await client.query("SELECT has_function_privilege(current_user,'hermes_agui_runtime.initialize_empty_1024()','EXECUTE') AS allowed");
+        if(!permission.rows[0]?.allowed)throw new Error("Maintenance authority required");
+        const fence=await client.query("SELECT closed AND jobs_closed AS closed FROM hermes_agui_runtime.deployment_fence WHERE singleton FOR SHARE");
+        if(!fence.rows[0]?.closed)throw new Error("Closed maintenance fence required");
+        await client.query("SET LOCAL idle_in_transaction_session_timeout=0");
+        await client.query("SELECT pg_advisory_xact_lock_shared(92017012)");
+        return withGraphRelease(await admin.active(),async()=>({events:await rebuildEventVectors(store,config),wikiIdentity:await rebuildEventVectors(store,config,false,true)}));
+      });}finally{await admin.close();}
+    },
     share: async () => ({ status: "accepted", jobId: await new SessionIngestor(queue).share(ns, id()) }),
     rebuild: async () => { await queue.rebuild(ns); return { status: "queued" }; },
     status: async () => {
@@ -105,7 +124,7 @@ export async function main(args: string[]) {
     const releases=await managedIngest(queue,config.llmControl,config.compiler,config.embedding);
     try{
     if (!Object.hasOwn(actions, command)) throw new Error("Unknown graph management command");
-    if(releases && (command==="vectors" || command==="event-vectors" || command==="event-readiness"))return await withGraphRelease(await releases.active(),async()=>actions[command]());
+    if(releases && ["vectors","event-vectors","event-readiness","identity-vectors","identity-readiness"].includes(command))return await withGraphRelease(await releases.active(),async()=>actions[command]());
     return await actions[command]();
     }finally{await releases?.close();}
   } finally { await store.close(); }

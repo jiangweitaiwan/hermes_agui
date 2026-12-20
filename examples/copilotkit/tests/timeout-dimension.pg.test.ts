@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 const url=process.env.AGUI_MIGRATION_TEST_DATABASE_URL;
 test.skipIf(!url)("2048 migration preserves nonempty data, migrates empty columns and permits exact vector queries",async()=>{
@@ -32,24 +32,49 @@ test.skipIf(!url)("2048 migration preserves nonempty data, migrates empty column
   } finally {client.release();await pool.end();await admin.query(`DROP DATABASE ${name} WITH (FORCE)`);await admin.end();}
 });
 
-test.skipIf(!url)("empty initialization publishes 2048 identity and keeps timeout-only changes compatible",async()=>{
+test.skipIf(!url)("empty initialization publishes 1024 identity and keeps timeout-only changes compatible",async()=>{
+  const probe=vi.spyOn(await import("../server/llm/self-hosted-validation"),"validateSelfHosted").mockResolvedValue(null);
   const {execFileSync}=await import("node:child_process");
   const {controlFixture}=await import("./fixtures/llm-control");
   const {ControlStore}=await import("../server/llm/control-store");
-  const {initializeEmpty2048}=await import("../server/llm/empty-dimension-init");
+  const {initializeEmpty1024}=await import("../server/llm/empty-dimension-init");
   const admin=new Pool({connectionString:url});const name=`identity_${randomUUID().replaceAll("-","")}`;
   await admin.query(`CREATE DATABASE ${name}`);const target=new URL(url!);target.pathname=`/${name}`;
   const {llm,policy}=controlFixture();const store=new ControlStore(target.href,policy);
   try {
     execFileSync(process.execPath,["--import","tsx","server/storage/migrate-cli.ts"],{env:{...process.env,AGUI_RUNTIME_DATABASE_URL:target.href}});
     await store.bootstrap(llm,"test",true);
-    const next=structuredClone(llm);Object.assign(next.models.find(m=>m.alias==="graph_embedding")!,{dimension:2048,timeoutMs:30000});
-    policy.approved.models.find(m=>m.alias==="graph_embedding")!.dimension=2048;
-    await expect(initializeEmpty2048(store,next)).rejects.toThrow("Close deployment");
+    const provider={id:"self-hosted",driver:"self-hosted" as const,baseUrl:"https://hermes-embedding-test.a.run.app",audience:"https://hermes-embedding-test.a.run.app",modelRevision:"a".repeat(40),inferenceRevision:`sha256:${"b".repeat(64)}`,capabilities:["embedding" as const]};
+    const next=structuredClone(llm) as typeof policy.approved;next.providers.push(provider);policy.approved.providers.push(provider);
+    const embedding={...next.models.find(m=>m.alias==="graph_embedding")!,provider:provider.id,model:"BAAI/bge-m3",dimension:1024,version:"bge-m3-v1",timeoutMs:30000};
+    Object.assign(next.models.find(m=>m.alias==="graph_embedding")!,embedding);
+    Object.assign(policy.approved.models.find(m=>m.alias==="graph_embedding")!,embedding);
+    await expect(initializeEmpty1024(store,next)).rejects.toThrow("Close deployment");
     await store.pool.query("UPDATE hermes_agui_runtime.deployment_fence SET closed=true,jobs_closed=true");
-    const initialized=await initializeEmpty2048(store,next);expect(initialized.status).toBe("INITIALIZED");
-    expect((await store.active()).snapshot.llm.models.find(m=>m.alias==="graph_embedding")?.dimension).toBe(2048);
-    expect((await initializeEmpty2048(store,next)).status).toBe("CURRENT");
+    probe.mockRejectedValueOnce(new Error("Synthetic IAM failure"));
+    await expect(initializeEmpty1024(store,next)).rejects.toThrow("Synthetic IAM failure");
+    const unchanged=(await store.pool.query("SELECT format_type(atttypid,atttypmod) AS type FROM pg_attribute WHERE attrelid='hermes_agui_runtime.graph_event_embeddings'::regclass AND attname='vector'")).rows[0];
+    expect(unchanged.type).toBe("jsonb");
+    const initialized=await initializeEmpty1024(store,next);expect(initialized.status).toBe("INITIALIZED");
+    expect((await store.active()).snapshot.llm.models.find(m=>m.alias==="graph_embedding")?.dimension).toBe(1024);
+    expect((await initializeEmpty1024(store,next)).status).toBe("CURRENT");
+    const columns=await store.pool.query(`SELECT format_type(a.atttypid,a.atttypmod) AS type FROM pg_attribute a
+      WHERE a.attrelid IN ('hermes_agui_runtime.graph_event_embeddings'::regclass,'hermes_agui_runtime.graph_wiki_identity_embeddings'::regclass) AND a.attname='vector'`);
+    expect(columns.rows).toEqual([{type:"vector(1024)"},{type:"vector(1024)"}]);
+    const preflight=(await store.pool.query("SELECT hermes_agui_runtime.embedding_preflight_1024() AS report")).rows[0].report;
+    expect(preflight.eventVectors).toBe(0);expect(preflight.wikiIdentityVectors).toBe(0);expect(preflight.draftConflicts).toBe(false);
+    // SQL identity guard and nonempty-space protection cover actual retained Event writes.
+    const {SelfHostedEmbeddingClient}=await import("../server/llm/providers/self-hosted");
+    const encoder=new SelfHostedEmbeddingClient(provider,embedding);
+    const ns="a".repeat(64),vector=JSON.stringify([1,...Array(1023).fill(0)]),contentHash="b".repeat(64);
+    await store.pool.query("INSERT INTO hermes_agui_runtime.graph_namespaces VALUES ($1,'{}')",[ns]);
+    await store.pool.query("INSERT INTO hermes_agui_runtime.graph_events VALUES ($1,'synthetic-event','{}')",[ns]);
+    const key=JSON.stringify([encoder.fingerprint,"event-narrative-v4"]);
+    await store.pool.query("INSERT INTO hermes_agui_runtime.graph_event_embeddings VALUES ($1,'synthetic-event',$2,1024,$3,$4,'now')",[ns,key,vector,contentHash]);
+    await expect(initializeEmpty1024(store,next)).rejects.toThrow(/blocked|locked/);
+    expect((await store.pool.query("SELECT count(*)::int n FROM hermes_agui_runtime.graph_event_embeddings")).rows[0].n).toBe(1);
+    await expect(store.pool.query("UPDATE hermes_agui_runtime.graph_event_embeddings SET model=$1",[JSON.stringify([encoder.fingerprint.replace("bge-m3-v1","foreign-space"),"event-narrative-v4"])])) .rejects.toThrow("Incompatible Graph vector");
+
     const before=(await store.active()).snapshot;const after=structuredClone(before);after.llm.models.find(m=>m.alias==="graph_embedding")!.timeoutMs=45000;
     expect((await store.pool.query("SELECT hermes_agui_runtime.embedding_identity($1)=hermes_agui_runtime.embedding_identity($2) AS same",[before,after])).rows[0].same).toBe(true);
   } finally {await store.close();await admin.query(`DROP DATABASE ${name}`);await admin.end();}

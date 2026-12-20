@@ -34,6 +34,16 @@ class VertexProvider(_Strict):
     capabilities: list[Literal["chat", "structured_output", "embedding"]] = Field(min_length=1)
 
 
+class SelfHostedProvider(_Strict):
+    id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,99}$")
+    driver: Literal["self-hosted"]
+    baseUrl: str
+    audience: str
+    modelRevision: str = Field(pattern=r"^[a-f0-9]{40}$")
+    inferenceRevision: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
+    capabilities: list[Literal["embedding"]] = Field(min_length=1, max_length=1)
+
+
 class ReasoningConfig(_Strict):
     effort: Literal["none", "minimal", "low", "medium", "high"] | None = None
     maxTokens: int | None = Field(default=None, ge=0, le=MAX_OUTPUT_TOKENS - 1)
@@ -54,7 +64,7 @@ class ModelRole(_Strict):
 
 class RegistrySettings(_Strict):
     version: Literal[1]
-    providers: list[CompatibleProvider | VertexProvider] = Field(min_length=1)
+    providers: list[CompatibleProvider | VertexProvider | SelfHostedProvider] = Field(min_length=1)
     models: list[ModelRole] = Field(min_length=1)
 
 
@@ -66,6 +76,11 @@ def is_openrouter(provider):
 def _validate_provider(provider):
     if provider.id == "openrouter" and not is_openrouter(provider):
         raise ValueError("Invalid OpenRouter endpoint")
+    if isinstance(provider, SelfHostedProvider):
+        url = urlsplit(provider.baseUrl)
+        if (url.scheme != "https" or not re.fullmatch(r"hermes-embedding-[a-z0-9-]+(?:\.[a-z0-9-]+)?\.run\.app", url.netloc)
+                or provider.baseUrl != "https://" + url.netloc or provider.audience != provider.baseUrl):
+            raise ValueError("Invalid self-hosted endpoint/audience")
     if isinstance(provider, CompatibleProvider):
         url = urlsplit(provider.baseUrl)
         if url.scheme not in {"http", "https"} or not url.netloc or url.username or url.password or url.query or url.fragment:
@@ -112,6 +127,8 @@ def _validate_model(model, providers, models, roles):
     if provider.id == "openrouter" and ((not embedding and model.dimension is not None)
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}", model.model)):
         raise ValueError("Invalid OpenRouter model")
+    if isinstance(provider, SelfHostedProvider) and (not embedding or model.model != "BAAI/bge-m3" or model.dimension != 1024 or model.fallback):
+        raise ValueError("Unsupported self-hosted model role")
     if isinstance(provider, VertexProvider):
         _validate_vertex_model(model, provider, embedding)
     for target in model.fallback:

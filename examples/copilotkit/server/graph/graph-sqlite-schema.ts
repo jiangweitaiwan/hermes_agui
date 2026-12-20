@@ -61,7 +61,7 @@ CREATE INDEX IF NOT EXISTS graph_event_edge_lookup ON graph_event_edge_evidence(
 CREATE INDEX IF NOT EXISTS graph_event_edge_member ON graph_event_edge_evidence(ns,event_id,edge_id);
 CREATE TABLE IF NOT EXISTS graph_event_embeddings (
  ns text NOT NULL REFERENCES namespaces(id),event_id text NOT NULL,model text NOT NULL,dimension integer NOT NULL CHECK(dimension BETWEEN 1 AND 8192),
- vector text NOT NULL,content_hash text NOT NULL CHECK(length(content_hash)=64),indexed_at text NOT NULL,
+ vector text NOT NULL CHECK(json_valid(vector) AND json_type(vector)='array' AND json_array_length(vector)=dimension),content_hash text NOT NULL CHECK(length(content_hash)=64),indexed_at text NOT NULL,
  PRIMARY KEY(ns,event_id,model),FOREIGN KEY(ns,event_id) REFERENCES graph_events(ns,event_id));
 CREATE INDEX IF NOT EXISTS graph_attribute_subject ON graph_subject_attribute_evidence(ns,subject_id,source_id,source_version);
 CREATE TABLE IF NOT EXISTS graph_subject_state_evidence (
@@ -104,7 +104,7 @@ CREATE TABLE IF NOT EXISTS graph_subject_redirects (
 CREATE INDEX IF NOT EXISTS graph_subject_redirect_canonical ON graph_subject_redirects(ns,canonical_subject_id,active);
 CREATE TABLE IF NOT EXISTS graph_wiki_identity_embeddings (
  ns text NOT NULL REFERENCES namespaces(id),subject_id text NOT NULL,model text NOT NULL,
- dimension integer NOT NULL CHECK(dimension BETWEEN 1 AND 8192),vector text NOT NULL,
+ dimension integer NOT NULL CHECK(dimension BETWEEN 1 AND 8192),vector text NOT NULL CHECK(json_valid(vector) AND json_type(vector)='array' AND json_array_length(vector)=dimension),
  content_hash text NOT NULL CHECK(length(content_hash)=64),revision text NOT NULL,indexed_at text NOT NULL,
  PRIMARY KEY(ns,subject_id,model),FOREIGN KEY(ns,subject_id) REFERENCES graph_subjects(ns,subject_id));
 CREATE TABLE IF NOT EXISTS graph_dreaming_jobs (

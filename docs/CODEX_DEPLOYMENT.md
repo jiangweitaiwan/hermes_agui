@@ -17,7 +17,8 @@ is historical discovery context, not proof of current live values; recheck befor
 - Artifact Registry `asia-east1-docker.pkg.dev/copilotkit-ag-ui/hermes`.
 - Cloud SQL `copilotkit-ag-ui:asia-east1:hermes-db`, database `hermes`.
 - GCS `copilotkit-ag-ui-hermes-data` holds graph/profile objects; preserve generations.
-- Services: `hermes-runtime`, `hermes-host`, `hermes-worker`.
+- Existing services: `hermes-runtime`, `hermes-host`, `hermes-worker`.
+- Desired candidate service: `hermes-embedding` (private IAM, TEI CPU, BGE-M3); activation requires the self-hosted gate below. Its live deployment is not verified.
 - Jobs: `hermes-completion`, `hermes-reconcile`, `hermes-runtime-migrate`.
 - Queue `hermes-memory`; schedulers `hermes-worker-schedule`,
   `hermes-completion-schedule`, `hermes-reconcile-schedule` (all in asia-east1).
@@ -47,6 +48,7 @@ bash scripts/deploy/preflight.sh
 
 | Resource | Image | Entry point |
 |---|---|---|
+| hermes-embedding | hermes-embedding | TEI `/models/bge-m3`, port 8080; candidate until verified |
 | hermes-runtime | hermes-runtime | Node server, `--production --require-existing-control` |
 | hermes-worker | hermes-runtime | Same, plus `--worker` |
 | hermes-host | hermes-host | `python -m hermes_agui.server` |
@@ -283,58 +285,113 @@ The report records history and is never a required control input for the next op
 The following rules apply only when comparison shows the relevant old contract/schema.
 Already satisfied requirements do not authorize repeat migration, release publication or smoke writes.
 
-### Legacy embedding dimension upgrade: trigger and prerequisites
+### Self-hosted embedding: candidate service and controlled empty-space cutover
 
-Only when source/ledger/config comparison requires moving a legacy deployment to 2048.
-Do not repeat the empty-vector checks or init-2048 publication for an already compatible deployment.
+The approved target is `BAAI/bge-m3`, 1024 dense dimensions, CLS pooling, L2 normalization,
+no truncation, served by TEI CPU 1.8. The immutable base image and model revision/file checksums
+are in `deploy/embedding/Dockerfile` and `model-manifest.json`. The official pinned model supplies
+`pytorch_model.bin`; TEI Candle supports this format. No conversion or runtime download is needed.
+The two retained vector columns created by 021/022 are **jsonb** before cutover; the retired
+019 columns were vector(2048). Do not infer the live column types from old deployment reports.
+Migration 026 installs a fenced conversion capability and identity guard without changing
+existing column types, policy, vectors or Active Release.
 
-#### 部署前必要確認
+#### Build and candidate verification
 
-1. 由部署操作者確認目標資料庫、Runtime、Worker 與 Frontend。備份資料庫與目前 Runtime Config／Release ID。
-2. 使用既有 maintenance fence 關閉新工作與 Graph jobs admission，暫停 Cloud Tasks delivery，停止舊 Runtime／Worker 的 Graph Ingest／Retrieve 流量，等待進行中工作結束。關閉 admission 本身不會停止既有 Retrieval 或 Worker，不能略過流量隔離。
-3. 查詢 `hermes_agui_runtime.graph_event_embeddings`、`graph_wiki_identity_embeddings` 筆數，以及 `graph_jobs` 的 pending/running 狀態。兩張向量表必須為空，jobs 必須排空；存在需保留的舊向量時停止，禁止刪除或轉型。
-4. 檢查 Active Release 的 `graph_embedding` provider/model/dimension/version、Draft 是否存在未發布變更，並確認所用模型實際回傳 2048 個有限數值。Vertex Gemini Embedding 使用 `outputDimensionality: 2048`；OpenAI compatible 使用 `dimensions: 2048`。OpenRouter 原生不支援 dimensions 時保留原有重試行為，回傳維度仍必須通過檢查。沒有實際成功回應不得宣告模型驗收完成。
-5. 資料庫需提供 pgvector extension，Migration 身分需具備建立 extension 與變更資料表權限；既有 extension 應位於 public schema。測試／staging PostgreSQL Image 已改用固定 digest 的 pgvector PostgreSQL 17 Image。
+1. Submit `deploy/embedding/cloudbuild.yaml` from the repository root with `_IMAGE` set to an
+   Artifact Registry tag, then resolve and retain the resulting immutable image digest. Build
+   downloads public weights at the fixed revision and verifies every file checksum. For example,
+   `gcloud builds submit . --project "$GCP_PROJECT" --config deploy/embedding/cloudbuild.yaml --substitutions "_IMAGE=$EMBEDDING_IMAGE_TAG"`.
+   Do not treat that tag as the serving identity; resolve its digest before deployment. The final
+   image copies only model files; no build credentials or downloader are copied.
+2. On a machine with enough disk/RAM, pre-pull the `python:3.12-slim` smoke client image and run `python deploy/embedding/offline-smoke.py "$EMBEDDING_IMAGE_DIGEST"`. It starts three containers with `--network none`; from inside its
+   network namespace verify `/health`, ordered `/embed` output, 1024 finite nonzero values and
+   norm tolerance 0.001. Missing files must fail startup. Run at least three fresh containers,
+   measuring ready and first-response time; never substitute a warm instance.
+3. Render `deploy/embedding/service.template.yaml` with the dedicated embedding SA and built
+   digest. Deploy in `asia-east1`, preserving other resources. Defaults: 4 CPU, 8 GiB, service
+   min=1/max=2, concurrency=4, request-based billing, CPU boost, 60-second request timeout.
+   Render only the two named template variables into ignored `work/embedding-service.yaml`, then
+   `gcloud run services replace work/embedding-service.yaml --project "$GCP_PROJECT" --region "$GCP_REGION"`.
+   `/health` startup probe has a 240-second budget; verify actual cold-start completion fits.
+4. Give only the Runtime/Worker and explicitly required maintenance SAs service-scoped
+   `roles/run.invoker`. Inspect the service IAM policy and remove public invocation grants if
+   present. Keep the dedicated TEI SA without SQL or Secret Manager access. Verify both allowed
+   and denied callers and wrong audience. IAM protection with public ingress is intentional.
+5. Approve an exact endpoint/audience in deployment-owned Registry/policy. Only HTTPS Cloud Run
+   `hermes-embedding-*` hosts are accepted. Pin `modelRevision` to the manifest revision and
+   `inferenceRevision` to the resulting serving image digest; use a manifest-derived model-space
+   version. Do not reuse an endpoint identity for a changed artifact or split active traffic
+   between different model spaces. No API key is used. UI displays these settings read-only. Add the exact target model/dimension/version to deployment-owned `llmControl.embeddingCandidates` to allow its provider-card synthetic probe before cutover; this does not relax ordinary Draft/Publish baseline checks.
+6. Run `deploy/embedding/benchmark.ts` with the application's `tsx` and a trusted registry file.
+   It emits safe latency/failure metadata for 30 requests each at 1/8/16/32 inputs and mixed
+   retrieval/worker load. Measure cold startup separately and record Cloud Run CPU, memory,
+   instance count and queue latency. Run it from `examples/copilotkit` with `node --import tsx ../../deploy/embedding/benchmark.ts "$REGISTRY_FILE"`. Warm retrieval p95 must fit 80% of the existing retrieve
+   deadline (currently default 750ms) with zero deadline failures. Do not raise budgets without
+   latency evidence. Inputs retain 32 texts and 16KiB hard ceilings; this driver additionally
+   uses conservative 8190 UTF-8 bytes/text and 32768 aggregate bytes including special-token
+   allowance, while TEI enforces its exact 8192-token model limit with truncation disabled.
 
-#### 配置
+#### Preflight and cutover
 
-Runtime 與 Worker 使用同一份版本化 `runtime.json`：
+Use the existing deployment procedure, backup/PITR check, versioned secrets and maintenance
+identities. This is an explicit maintenance operation; normal Draft/Validate/Publish cannot
+change the deployment baseline's dimension/version.
 
-```json
-{"graph":{"evolution":{"timeoutMs":480000},"embeddingBudget":{"ingestDeadlineMs":30000,"retrieveDeadlineMs":750}}}
-```
-
-沿用 evolution 的其他必要設定。舊配置缺少新欄位時自動套用上述預設；新值必須為正整數。Compiler 最大 1800000 ms、Ingest Embedding 最大 120000 ms、Retrieve Embedding 最大 30000 ms。
-
-LLM Registry 與 `llmControl.approved` 的 `graph_embedding.dimension` 同步設定為 2048；建議各 Role Timeout：parser 120000、matcher 60000、relations 120000、query 2000、story 1500、embedding 30000 ms。不要只修改啟動 JSON 而忽略 Active Release。
-
-單獨 Graph Ingest CLI 的既有配置檔新增同源欄位：`timeoutMs` 對應 `graph.evolution.timeoutMs`，`embeddingBudget` 對應 `graph.embeddingBudget`。其預設亦相同；部署產生 CLI 配置時須從同版 Runtime Config 複製值。
-
-#### 執行順序
-
-以下 Node 命令均在 `examples/copilotkit` 執行，沿用既有 Secret 綁定，不將連線密碼寫入命令或輸出。
-
-1. 完成上述隔離、空資料與模型輸出確認後，建置 `npm run build` 及現有部署 Image。
-2. 以 schema owner 綁定執行既有 `node --import tsx server/storage/migrate-cli.ts`。僅在 ledger 顯示 pending 時套用對應 2048 migration；舊 Migration 不改寫。失敗時停止部署，不手動刪資料來通過檢查。
-3. 更新版本化 Runtime Config 與部署 allowlist，保持 Runtime／Worker 一致。
-4. 已存在舊 Active Release 時，以既有 LLM admin 綁定執行：
+1. Apply pending additive migration 026 with the existing migrator/schema owner. Preserve all
+   prior migration checksums. Prepare matching TS/Python approved policy and target Registry,
+   preserving all non-embedding models, prompts and secret references. Keep old numeric config
+   pins, artifact digests and immutable release IDs for recovery. Do not deploy consumers with
+   incompatible policy while traffic remains admitted.
+2. With `AGUI_LLM_ADMIN_DATABASE_URL` bound to the existing admin secret, run in
+   `examples/copilotkit`:
 
    ```sh
-   node --import tsx server/llm/control-cli.ts init-2048 "$RUNTIME_CONFIG"
-   node --import tsx server/llm/control-cli.ts init-2048 "$RUNTIME_CONFIG" --apply
+   node --import tsx server/llm/control-cli.ts init-1024 "$RUNTIME_CONFIG"
    ```
 
-   無 `--apply` 僅檢查候選配置，不會執行資料庫前置檢查。套用要求兩個 fence 均關閉 admission、向量表為空、無 pending/running jobs、Draft 與 Active 相同；不符合就停止。命令保留既有 Prompt 與其他模型選擇，同步目標 Embedding 身分與 Graph Timeout，使用既有 Release、Draft、Audit 與 Embedding Lock 發布一次性配置，不修改歷史 Release。新部署則沿用既有 bootstrap 命令初始化 2048 配置。
-5. 部署新版 Runtime、Worker 與 Frontend。確認 Active Release、Embedding Identity、Provider 輸出與兩張 PostgreSQL `vector(2048)` 欄位一致。不得回滾到舊維度 Release；如需復原，保持隔離並以備份進行受控還原。
-6. 確認 Cloud Tasks `deadlineSeconds` 與 Cloud Run Worker Request Timeout 足以涵蓋 Compiler 480 秒，加上資料庫、兩個 Embedding 索引批次與 Job 狀態更新。Cloud Tasks 既有預設為 600 秒；Worker 及其他上游建議至少 900 秒，需依實際維度與批次量驗證。自訂更長 Compiler budget 時應同步提高上游限制（Cloud Tasks 上限 1800 秒），不可只改 Compiler。
-7. 比對 `GET /api/admin/llm/tasks` 的 `pipelineBudgets` 與 Worker 所載入的配置版本。前端僅代表提供該 API 的 Runtime，不能證明其他 Worker 的即時配置。
-8. 恢復流量與既有 admission／delivery，執行一次 Document Ingest、Session Ingest 及 Retrieve smoke。檢查 Job 不是 timeout 卻標 completed，向量長度／身分一致，未出現 dimension mismatch。
+   No `--apply` returns database-wide counts, actual column types, job states, historical pin
+   count, active identity, draft conflict, fences and advisory-lock availability. It neither
+   converts schema nor publishes. Also inspect migration ledger, actual constraints/indexes,
+   source eligibility, worker leases, outbox/Cloud Tasks and live consumer config pins. The
+   report is a point-in-time check, not proof that external writers have stopped.
+3. Close execution/job admission using the existing deployment fence, pause schedules and queue
+   consumption, isolate old Runtime/Worker traffic and drain all writers. Event jobs including
+   completed jobs that could retain vector retries conservatively block the MVP; Dreaming
+   pending/running/failed jobs block too. Reconcile separately with authorization; do not clear
+   jobs or vectors to pass. Historical run pins remain immutable and old incompatible graph
+   execution is rejected by the existing shared embedding lock and identity check.
+4. Invoke the same command with `--apply`. It holds deployment serialization and embedding lock
+   92017012, rechecks both fences, both empty vector tables and jobs, converts both columns to
+   vector(1024), checks actual typmods, verifies approved self-hosted target and synthetic
+   capability, then inserts a new immutable child release, updates Active/Draft and audits in
+   one transaction. Unpublished draft conflicts abort; non-embedding tuning is preserved.
+5. Deploy matching Runtime/Worker/Host numeric config secret versions together under the
+   fence. Verify snapshots and Python policy parity before reopening traffic. A new empty
+   deployment can bootstrap its approved release, then use `init-1024` under the fence.
+6. For existing eligible source with empty derived indexes, use the existing ingestion CLI
+   with explicit namespace and new managed release. `event-readiness` / `identity-readiness`
+   report coverage. `maintenance-vectors` requires the admin binding and both closed fences,
+   holds the shared embedding lock and rebuilds both Event and Wiki Identity indexes using
+   existing index implementations. It does not rerun Parser or mutate source evidence.
+   Repeat per namespace and verify eligible/ready/missing/stale/failed counts; do not claim
+   completion on partial output. `identity-vectors` is also available for ordinary operation.
+7. Reopen admission/consumption only after verification. Run Ingest, Retrieve and Dreaming
+   smoke with an isolated namespace and representative Chinese/English cases, check ACLs and
+   both index identities, then retain latency/cost evidence in the deployment report.
 
-#### 最終資料庫語意
+If any preflight, IAM, benchmark or compatibility condition fails, retain the existing Active
+Release and stop production cutover. Nonempty migration and bulk reindex/reconcile are outside
+this MVP. No destructive reset, vector padding or external-provider fallback is permitted.
 
-兩張向量表的欄位為 `vector(2048)`，edge 的 dimension metadata 強制為 2048。原本沒有 ANN 索引，因此不需刪除歷史 ANN 定義；新 Migration 也不建立 HNSW／IVFFlat（標準 vector ANN 上限 2000 維）。保留一般索引與既有應用層 Exact cosine／排序、來源有效性與 ACL 檢查，沒有改用 ANN 或 SQL 排名。
+#### Rollback
 
-Runtime Config 變更須重新啟動／部署載入，不支援 hot reload。後續純 Timeout 調整使用既有 Draft → Validate → Publish；不改向量身分，不需解除 Embedding Lock。新工作使用新 Release，既有執行保留原 pin。
+Before activation, keep the old service/Active Release. After an empty activation with no
+new vectors, keep the maintenance fence closed and execute a separately reviewed additive
+reverse schema/policy/identity migration plus compatible child release. No automatic reverse
+DDL is provided or verified. Once 1024 vectors exist, pointer-only rollback is forbidden:
+use a verified backup restoration or separately authorized derived-index rebuild preserving
+non-vector data. Without an exercised recovery path, keep the fence closed and stop rollout.
 
 ### Ingest reliability / Inspector compatibility
 
@@ -342,7 +399,7 @@ When the reliability tables are absent, compare the source SQL with the ledger a
 the pending additive reliability migration. Migration 020 adds
 stage artifacts, durable stage call budgets, `needs_review`, a publication completion record,
 and independent embedding status. It does not change graph identities or the existing
-2048-dimensional vector tables.
+current vector space; 1024 conversion remains an explicit fenced operation.
 
 For a future rollout:
 
@@ -441,7 +498,7 @@ embedding 維度、token budgets、retry、Cloud Tasks 或基礎設施。
 Graph Memory uses the single pipeline in `docs/GRAPH_MEMORY_ARCHITECTURE.md`.
 Runtime/Worker require additive migration `024_canonical_wiki_knowledge.sql`; no new
 LLM task, vector space, provider configuration or Host envelope contract is introduced.
-Event and identity vector contracts remain 2048-dimensional. Keep Dreaming's current
+Event and identity vector contracts follow the active approved space; the self-hosted target is 1024 and requires the fenced initializer above. Keep Dreaming's current
 `enabled` / `apply` values (default false). Do not edit old migrations, grant scripts,
 published releases or existing source data.
 

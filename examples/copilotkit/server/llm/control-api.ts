@@ -1,3 +1,4 @@
+import { probeSelfHosted } from "./self-hosted-validation";
 import { environmentCredentials, managedCredentials, secretCredentials, updateCredential, verifyCredential } from "./credentials";
 import { isOpenRouter } from "./config";
 import type { ClientDependencies } from "./client";
@@ -66,7 +67,7 @@ async function providerOptions(store:ControlStore){
     models:store.policy.approved.models.filter(m=>m.provider===provider.id).map(m=>m.model),
     modelsByRole:Object.fromEntries(roles.map(role=>[role,provider.capabilities.includes(role==="graph_embedding"?"embedding":role==="agent_primary"?"chat":"structured_output")
       ? [...new Set(store.policy.approved.models.filter(m=>m.provider===provider.id && (role==="graph_embedding"?m.alias===role:m.alias!=="graph_embedding")).map(m=>m.model))] : []])),
-    credentialAvailable:isOpenRouter(provider) && store.policy.mode==="managed"?configured:provider.driver==="vertex"?null:!!process.env[provider.keyEnv],
+    credentialAvailable:isOpenRouter(provider) && store.policy.mode==="managed"?configured:provider.driver!=="openai-compatible"?null:!!process.env[provider.keyEnv],
   }));
 }
 function mutations(store:ControlStore,probe:(input:z.infer<typeof shapes.probe>,actor:string)=>Promise<unknown>){
@@ -113,6 +114,20 @@ export function controlApi(store: ControlStore, auth: Pick<BotAuthentication, "a
       await store.audit(store.pool,"probe",actor);
       try{await verifyCredential(await (store.policy.mode==="managed"?managedCredentials(store.policy.credentialSecret,undefined,true):environmentCredentials)(provider));return {status:"ok",latencyMs:Date.now()-started};}
       catch{return {status:"failed",latencyMs:Date.now()-started};}
+    }
+    if(provider.driver==="self-hosted"){
+      const started=Date.now();
+      candidate(draft.config,store.policy,draft.prompts??{});
+      const approved=store.policy.approved.providers.find(p=>p.id===provider.id);
+      if(!approved || approved.driver!=="self-hosted")throw new ControlError(422,"Self-hosted provider is not approved");
+      const current=registry.model("graph_embedding");
+      const target=current.provider===provider.id?current:store.policy.embeddingCandidates?.find(c=>c.provider===provider.id);
+      if(!target)throw new ControlError(422,"No deployment-approved embedding candidate");
+      await store.audit(store.pool,"probe",actor);
+      try{
+        await probeSelfHosted({version:1,providers:[approved],models:[{...current,...target,alias:"graph_embedding",retries:0,timeoutMs:Math.min(current.timeoutMs,30000),fallback:[]}]});
+        return {status:"ok",latencyMs:Date.now()-started};
+      }catch(error){return {status:"failed",error:error instanceof ControlError?error.message:"Self-hosted probe failed",latencyMs:Date.now()-started};}
     }
     if (!model) throw new ControlError(422, "No synthetic chat probe for this provider");
     const started = Date.now();

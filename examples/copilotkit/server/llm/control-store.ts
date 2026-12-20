@@ -1,3 +1,4 @@
+import { validateSelfHosted } from "./self-hosted-validation";
 import { secretCredentials } from "./credentials";
 import { validateOpenRouter } from "./openrouter-validation";
 import { promptRegression, suiteVersion } from "./prompt-regression";
@@ -93,7 +94,7 @@ export class ControlStore {
     const draft = await this.draft();
     const snapshot = candidate(draft.config, this.policy,draft.prompts??undefined);
     const active = await this.active();
-    const regression={...promptRegression(),openrouterVersion:this.policy.mode==="managed"?await validateOpenRouter(snapshot,this.policy.credentialSecret):null};
+    const regression={...promptRegression(),selfHosted:await validateSelfHosted(snapshot),openrouterVersion:this.policy.mode==="managed"?await validateOpenRouter(snapshot,this.policy.credentialSecret):null};
     if(!regression.passed)throw new ControlError(422,"Prompt safety regression failed");
     await this.pool.query(`INSERT INTO ${schema}.llm_prompt_evaluations(scope,candidate_hash,draft_revision,suite_version,result,created_by)
       VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,[this.policy.scope,hash(snapshot),draft.revision,evaluationSuite(regression.openrouterVersion),regression,actor]);

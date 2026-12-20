@@ -1,3 +1,4 @@
+import { SelfHostedEmbeddingClient } from "./providers/self-hosted";
 import { stageCandidate } from "../graph/stage-runtime";
 import { MAX_OUTPUT_TOKENS, reserveGeneration,failGeneration } from "./generation";
 import type { CredentialResolver } from "./credentials";
@@ -48,6 +49,7 @@ export class RegistryLLM implements CompilerLLM {
           const started=Date.now();
           try{
             const attemptSignal=AbortSignal.any([deadline,AbortSignal.timeout(model.timeoutMs)]);
+            if(provider.driver==="self-hosted")throw new Error("Embedding-only provider");
             const client=provider.driver==="vertex"?new VertexStructuredLLMClient(provider,model,this.deps.transport,this.deps.token):new OpenAICompatibleClient(provider,model,this.deps.transport,this.deps.credential);
             const output=await bounded(attemptSignal,()=>client.generate(systemPrompt(stage),data,outputSchema(schema),attemptSignal));
             await stageCandidate(output);
@@ -84,6 +86,6 @@ export function embeddingClient(options:unknown,deps:ClientDependencies={}):Enco
     return {get timeoutMs(){return current().timeoutMs;},get model(){return current().model;},get dimension(){return current().dimension;},get version(){return current().version;},get fingerprint(){return current().fingerprint;},embed:(texts,signal)=>current().embed(texts,signal)};
   }
   const registry=new ModelRegistry(parsed.registry),model=registry.model(parsed.role),provider=registry.provider(model.provider);
-  const encoder=provider.driver==="vertex"?new VertexEmbeddingClient(provider,model,deps.transport,deps.token):new OpenAIEmbeddingClient(provider,model,deps.transport,deps.credential);
+  const encoder=provider.driver==="self-hosted"?new SelfHostedEmbeddingClient(provider,model,deps.transport,deps.token):provider.driver==="vertex"?new VertexEmbeddingClient(provider,model,deps.transport,deps.token):new OpenAIEmbeddingClient(provider,model,deps.transport,deps.credential);
   return new ObservedEncoder(encoder,registry);
 }
