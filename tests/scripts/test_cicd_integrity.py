@@ -2,9 +2,11 @@
 
 import hashlib
 import json
+import subprocess
 
 import pytest
 
+from scripts.ci.docs_only import docs_only
 from scripts.ci.migration_gate import GRANTS, ROOTS, inventory, verify as verify_sql
 from scripts.ci.python_audit import validate_report
 from scripts.ci.source_identity import MANIFEST, hashes, verify
@@ -68,3 +70,47 @@ def test_migration_integrity_rejects_unknown_bytes(tmp_path, mutation):
     else:
         with pytest.raises(ValueError, match="BLOCKED"):
             verify_sql(tmp_path, declaration)
+
+
+def test_ci_docs_only_requires_a_known_nonempty_markdown_diff(tmp_path):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    def commit():
+        git("add", "-A")
+        git("commit", "-m", "fixture")
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q")
+    git("config", "user.name", "CI Test")
+    git("config", "user.email", "ci@example.invalid")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "guide.md").write_text("Initial", encoding="utf-8")
+    (tmp_path / "app.py").write_text("pass", encoding="utf-8")
+    base = commit()
+    event = {"before": base}
+    pr = {"pull_request": {"base": {"sha": base}}}
+    (tmp_path / "docs" / "guide.md").write_text("Updated", encoding="utf-8")
+    (tmp_path / "docs" / "new.md").write_text("New", encoding="utf-8")
+    doc_head = commit()
+    assert docs_only("push", event, doc_head, tmp_path)
+    assert docs_only("pull_request", pr, doc_head, tmp_path)
+    assert not docs_only("workflow_dispatch", event, doc_head, tmp_path)
+    assert not docs_only("push", event, base, tmp_path)
+    assert not docs_only("push", {"before": "0" * 40}, doc_head, tmp_path)
+
+    (tmp_path / "app.py").write_text("x = 1", encoding="utf-8")
+    mixed = commit()
+    assert not docs_only("push", event, mixed, tmp_path)
+    assert not docs_only("push", {"before": mixed}, base, tmp_path)
+    git("reset", "--hard", doc_head)
+    (tmp_path / "app.py").rename(tmp_path / "docs" / "renamed.md")
+    assert not docs_only("push", {"before": doc_head}, commit(), tmp_path)
+
+    git("reset", "--hard", doc_head)
+    (tmp_path / "docs" / "AGENTS.md").write_text("Instructions", encoding="utf-8")
+    assert not docs_only("push", {"before": doc_head}, commit(), tmp_path)
+
+    git("reset", "--hard", doc_head)
+    (tmp_path / "docs" / "guide.md").unlink()
+    assert docs_only("push", {"before": doc_head}, commit(), tmp_path)
