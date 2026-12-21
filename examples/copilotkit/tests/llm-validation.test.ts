@@ -96,3 +96,38 @@ test("query/story semantic failures expose normalized verdicts while keeping raw
     expect(JSON.stringify(records)).not.toContain("private source sentinel");
   }
 });
+
+test("TimeoutError and AbortError bypass REF_INVALID domain wrapping and produce safe frontend messages", async () => {
+  const { domainStage, failure } = await import("../server/llm/validation/pipeline");
+  const { parseIngestError } = await import("../frontend/memory/ingest-format");
+  const timeoutErr = new DOMException("The operation was aborted due to timeout: private-sentinel", "TimeoutError");
+  const abortErr = new DOMException("Aborted: private-sentinel", "AbortError");
+
+  await expect(domainStage("ingest-parser", "REF_INVALID", async () => { throw timeoutErr; })).rejects.toBe(timeoutErr);
+  await expect(domainStage("ingest-parser", "REF_INVALID", async () => { throw abortErr; })).rejects.toBe(abortErr);
+
+  const timeoutResult = failure("ingest-parser", timeoutErr);
+  expect(timeoutResult).toMatchObject({
+    stage: "ingest-parser",
+    verdict: "rejected",
+    code: "REQUEST_ABORTED",
+    category: "timeout",
+    retryable: false,
+    issues: [{ stage: "ingest-parser", layer: "output", code: "REQUEST_ABORTED", verdict: "rejected", details: { reason: "timeout" } }],
+  });
+  expect(timeoutResult.message).toBeTruthy();
+  expect(JSON.stringify(timeoutResult)).not.toContain("private-sentinel");
+
+  const abortResult = failure("ingest-parser", abortErr);
+  expect(abortResult).toMatchObject({
+    stage: "ingest-parser",
+    verdict: "rejected",
+    code: "REQUEST_ABORTED",
+    category: "aborted",
+    issues: [{ stage: "ingest-parser", layer: "output", code: "REQUEST_ABORTED", verdict: "rejected", details: { reason: "aborted" } }],
+  });
+  expect(JSON.stringify(abortResult)).not.toContain("private-sentinel");
+
+  const parsed = parseIngestError(JSON.stringify(timeoutResult));
+  expect(parsed).toMatchObject({ code: "REQUEST_ABORTED", reason: "timeout", message: timeoutResult.message });
+});

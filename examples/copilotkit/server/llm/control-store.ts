@@ -270,7 +270,7 @@ export class ControlStore {
   async history(before?: string) {
     const cursor=historyCursor(before);
     const { rows } = await this.pool.query(`SELECT release_id,parent_release_id,model_fingerprint,task_fingerprint,
-      release_fingerprint,created_by,created_at,reason,
+      release_fingerprint,created_by,created_at,reason,snapshot->'llm'->'models' AS models,
       to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
       FROM ${schema}.llm_releases WHERE scope=$1
       AND ($2::timestamptz IS NULL OR (created_at,release_id)<($2::timestamptz,$3::text))
@@ -278,7 +278,19 @@ export class ControlStore {
     const events = await this.pool.query(`SELECT action,actor,request_id,old_release,new_release,reason,created_at
       FROM ${schema}.llm_admin_events WHERE scope=$1 ORDER BY event_id DESC LIMIT 50`, [this.policy.scope]);
     const last=rows.at(-1);
-    return { releases: rows.map(({cursor_at:_at,...row})=>row), events: events.rows,
+    return { releases: rows.map(({cursor_at:_at,models,...row})=>({...row,models:summarizeReleaseModels(models)})), events: events.rows,
       next: rows.length===25?Buffer.from(JSON.stringify({at:last.cursor_at,id:last.release_id})).toString("base64url"):null };
   }
+}
+
+function summarizeReleaseModels(raw: unknown) {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((m): m is Record<string, unknown> => !!m && typeof m === "object").map(m => ({
+    alias: String(m.alias ?? ""),
+    provider: String(m.provider ?? ""),
+    model: String(m.model ?? ""),
+    ...(typeof m.timeoutMs === "number" ? { timeoutMs: m.timeoutMs } : {}),
+    ...(typeof m.maxTokens === "number" ? { maxTokens: m.maxTokens } : {}),
+    ...(Array.isArray(m.fallback) && m.fallback.length ? { fallback: m.fallback.map(String) } : {}),
+  }));
 }

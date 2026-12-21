@@ -7,7 +7,7 @@ import { BotError } from "../bots/types";
 export type InspectorQueue=DocumentIngestor|PostgresDocumentIngestor;
 export interface IngestJobSummary {
  id:string; threadId?:string; source:string; version:number; title:string; sourceType:string; state:string; attempt:number;
- visibility:Namespace["visibility"]; error:string|null; createdAt:string; updatedAt:string; currentStage?:string;
+ visibility:Namespace["visibility"]; error:string|null; errorMessage?:string; releaseId?:string; createdAt:string; updatedAt:string; currentStage?:string;
  publication?:unknown; embeddingStatus?:string;
 }
 export async function listIngestJobs(queue:InspectorQueue,ns:Namespace,query:{after:string;limit:number;status:string;sourceType:string;q:string}):Promise<IngestJobSummary[]> {
@@ -27,9 +27,10 @@ export async function listIngestJobs(queue:InspectorQueue,ns:Namespace,query:{af
  (await queue.store.pool.query(sql,[key,ns.botId,query.after,query.status,query.sourceType,query.q,query.limit])).rows;
  return Promise.all(rows.filter(r=>(!query.status||r.state===query.status)&&(!query.sourceType||r.sourceType===query.sourceType)&&(!query.q||`${r.title} ${r.source} ${r.threadId??""}`.toLowerCase().includes(query.q.toLowerCase()))).slice(0,query.limit).map(async r=>{
  const latest=(await queue.artifacts.list(r.id,true)).at(-1);
- let code=r.error;try{code=JSON.parse(r.error).issues?.[0]?.code??r.error;}catch{/* Legacy errors are already safe codes. */}
+ let code=r.error,errorMessage:string|undefined;
+ try{const parsed=JSON.parse(r.error);code=parsed.issues?.[0]?.code??parsed.code??r.error;errorMessage=typeof parsed.message==="string"?parsed.message:parsed.issues?.[0]?.details?.reason==="timeout"?"LLM request timed out before completing.":undefined;}catch{/* Legacy errors are already safe codes. */}
  return {
- id:r.id,threadId:r.threadId??undefined,source:r.source,version:r.version,title:r.title,sourceType:r.sourceType,state:r.state,attempt:r.attempt,error:code,visibility:ns.visibility,
+ id:r.id,threadId:r.threadId??undefined,source:r.source,version:r.version,title:r.title,sourceType:r.sourceType,state:r.state,attempt:r.attempt,error:code,errorMessage,releaseId:latest?.releaseId??r.llm_release_id??undefined,visibility:ns.visibility,
  createdAt:new Date(r.createdAt).toISOString(),updatedAt:latest?.finishedAt??latest?.startedAt??new Date(r.createdAt).toISOString(),currentStage:latest?.stage,publication:r.publication,embeddingStatus:r.embedding_status,
  };}));
 }
