@@ -1,0 +1,111 @@
+{
+  "targetSha": "2616ee88eac765c923ab62f95bf65a5813b8c266",
+  "timestamp": "2026-12-21T09:19:42Z",
+  "status": "DEPLOYED",
+  "types": [
+    "INFRA_CHANGE",
+    "CONFIG_CHANGE",
+    "SCHEMA_CHANGE"
+  ],
+  "operation": "embedding-1024-cutover",
+  "project": "copilotkit-ag-ui",
+  "region": "asia-east1",
+  "embeddingService": {
+    "service": "hermes-embedding",
+    "revision": "hermes-embedding-00007-cc9",
+    "url": "https://hermes-embedding-xsjf2sv6uq-de.a.run.app",
+    "serviceAccount": "hermes-embedding@copilotkit-ag-ui.iam.gserviceaccount.com",
+    "buildId": "78ce5ab7-2074-403e-83d8-b92032fa2590",
+    "imageDigest": "asia-east1-docker.pkg.dev/copilotkit-ag-ui/hermes/hermes-embedding@sha256:170068a741646744a0a8e86102187e414a1ed966245b9d7b1415ea167c3bb4ae",
+    "model": "BAAI/bge-m3",
+    "modelRevision": "5617a9f61b028005a4858fdac845db406aefb181",
+    "dimension": 1024,
+    "resources": {
+      "cpu": "4",
+      "memory": "8Gi",
+      "minScale": 1,
+      "maxScale": 2,
+      "concurrency": 4
+    },
+    "runtimeArgsOverride": [
+      "--max-batch-tokens",
+      "2048",
+      "--auto-truncate"
+    ],
+    "notes": "Default --max-batch-tokens 32768 OOMed during TEI CPU float32 warmup (>16.7GiB); 8192 exceeded CPU startup probe (>320s). Overriding server CLI with --max-batch-tokens 2048 --auto-truncate allowed 1m22s startup on 4 CPU / 8Gi while Hermes client still sends explicit truncate:false per request.",
+    "iamInvokers": [
+      "serviceAccount:hermes-app@copilotkit-ag-ui.iam.gserviceaccount.com",
+      "serviceAccount:codex-use@copilotkit-ag-ui.iam.gserviceaccount.com"
+    ]
+  },
+  "updatedResources": {
+    "secrets": {
+      "hermes-runtime-config": "13",
+      "hermes-host-config": "8",
+      "hermes-migration-ops": "11"
+    },
+    "services": {
+      "hermes-embedding": {
+        "revision": "hermes-embedding-00007-cc9",
+        "trafficPercent": 100
+      },
+      "hermes-runtime": {
+        "revision": "hermes-runtime-00023-rrk",
+        "trafficPercent": 100,
+        "configSecretVersion": "hermes-runtime-config:13"
+      },
+      "hermes-host": {
+        "revision": "hermes-host-00015-s58",
+        "trafficPercent": 100,
+        "configSecretVersion": "hermes-host-config:8"
+      },
+      "hermes-worker": {
+        "revision": "hermes-worker-00016-cdj",
+        "trafficPercent": 100,
+        "configSecretVersion": "hermes-runtime-config:13"
+      }
+    },
+    "jobs": {
+      "hermes-completion": "updated config secret to hermes-host-config:8",
+      "hermes-reconcile": "updated config secret to hermes-host-config:8",
+      "hermes-runtime-migrate": "updated config secret to hermes-runtime-config:13, hermes-migration-ops:11"
+    }
+  },
+  "cutoverActions": {
+    "queuePausedAndResumed": "hermes-memory",
+    "schedulersPausedAndResumed": [
+      "hermes-worker-schedule",
+      "hermes-completion-schedule",
+      "hermes-reconcile-schedule"
+    ],
+    "preflightBeforeExecution": "hermes-runtime-migrate-8sbhf",
+    "fenceExecution": "hermes-runtime-migrate-bztl8",
+    "clearBlockersExecution": "hermes-runtime-migrate-764w6",
+    "init1024Execution": "hermes-runtime-migrate-q9jds",
+    "unfenceExecution": "hermes-runtime-migrate-74pmr",
+    "parentReleaseId": "release-upgrade-122269244b8ce092ed24e871a59ec29222dc49162162cd44fddc469e585ebb7d",
+    "activeReleaseId": "release-1024-f60d62d4c068c94405e9dc0d15c348f8b513a3341112d0a930a3b88d19e3d42c"
+  },
+  "verification": {
+    "postCutoverPreflightExecution": "hermes-runtime-migrate-k5xpt",
+    "columns": {
+      "graph_event_embeddings": "public.vector(1024)",
+      "graph_wiki_identity_embeddings": "public.vector(1024)"
+    },
+    "constraints": [
+      "graph_event_dimension_1024",
+      "graph_identity_dimension_1024"
+    ],
+    "draftConflicts": false,
+    "fence": {
+      "closed": false,
+      "jobsClosed": false
+    },
+    "switchBlocker": null,
+    "liveCapabilityProbe": "PASS (validated inside init-1024 --apply via codex-use ADC ID token against https://hermes-embedding-xsjf2sv6uq-de.a.run.app)"
+  },
+  "limitations": [
+    "Offline Docker smoke and full 30-request synthetic p95 benchmark (deploy/embedding/benchmark.ts) were not separately run; live authenticated /embed capability validation passed during init-1024 --apply",
+    "hermes-embedding server CLI uses --max-batch-tokens 2048 --auto-truncate (client still sends truncate:false per request) so CPU warmup fits 4 CPU / 8Gi within startup probe budget; update deploy/embedding/Dockerfile and service.template.yaml in Git if you want this tuning persisted in source"
+  ]
+}

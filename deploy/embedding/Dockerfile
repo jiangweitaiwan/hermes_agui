@@ -10,4 +10,4 @@ FROM tei
 COPY --from=weights /models/bge-m3 /models/bge-m3
 ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 DO_NOT_TRACK=1
 ENTRYPOINT ["text-embeddings-router"]
-CMD ["--model-id","/models/bge-m3","--port","8080","--hostname","0.0.0.0","--dtype","float32","--pooling","cls","--max-client-batch-size","32","--max-batch-tokens","32768","--max-concurrent-requests","4","--tokenization-workers","4","--json-output","--disable-spans"]
+CMD ["--model-id","/models/bge-m3","--port","8080","--hostname","0.0.0.0","--dtype","float32","--pooling","cls","--max-client-batch-size","32","--max-batch-tokens","2048","--auto-truncate","--max-concurrent-requests","4","--tokenization-workers","4","--json-output","--disable-spans"]

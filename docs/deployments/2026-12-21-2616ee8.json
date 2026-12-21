@@ -1,0 +1,139 @@
+{
+  "targetSha": "2616ee88eac765c923ab62f95bf65a5813b8c266",
+  "baseRequestedSha": "2616ee88eac765c923ab62f95bf65a5813b8c266",
+  "timestamp": "2026-12-21T08:19:19Z",
+  "status": "DEPLOYED",
+  "types": [
+    "BACKEND_FULL",
+    "SCHEMA_CHANGE"
+  ],
+  "project": "copilotkit-ag-ui",
+  "region": "asia-east1",
+  "ci": {
+    "runId": 50750264042,
+    "commit": "2616ee88eac765c923ab62f95bf65a5813b8c266",
+    "status": "PASS"
+  },
+  "build": {
+    "buildId": "558b30e5-d8c8-4fb9-89a5-8285d5ef4340",
+    "builtCommit": "2616ee88eac765c923ab62f95bf65a5813b8c266",
+    "sourceSha256": "f10fd2ed646ab6adeb03934d63fee229468f3b242072a12c662a798b553b34a9",
+    "sourceArchive": "gs://copilotkit-ag-ui-hermes-data/build-source/2616ee88eac765c923ab62f95bf65a5813b8c266-f10fd2ed646ab6adeb03934d63fee229468f3b242072a12c662a798b553b34a9.tgz",
+    "hostDigest": "asia-east1-docker.pkg.dev/copilotkit-ag-ui/hermes/hermes-host@sha256:f630123bab7543eaca52ade20bce5828c38588e26a6f8eff6cd3e9c6eb559505",
+    "runtimeDigest": "asia-east1-docker.pkg.dev/copilotkit-ag-ui/hermes/hermes-runtime@sha256:97c5361003194ae24e195104c3e2efccc125611d32da794c8ae34f79b938b1ab"
+  },
+  "updatedResources": {
+    "services": {
+      "hermes-runtime": {
+        "revision": "hermes-runtime-00035-xab",
+        "trafficPercent": 100,
+        "imageDigest": "asia-east1-docker.pkg.dev/copilotkit-ag-ui/hermes/hermes-runtime@sha256:97c5361003194ae24e195104c3e2efccc125611d32da794c8ae34f79b938b1ab"
+      },
+      "hermes-host": {
+        "revision": "hermes-host-00027-fup",
+        "trafficPercent": 100,
+        "imageDigest": "asia-east1-docker.pkg.dev/copilotkit-ag-ui/hermes/hermes-host@sha256:f630123bab7543eaca52ade20bce5828c38588e26a6f8eff6cd3e9c6eb559505"
+      },
+      "hermes-worker": {
+        "revision": "hermes-worker-00027-xox",
+        "trafficPercent": 100,
+        "imageDigest": "asia-east1-docker.pkg.dev/copilotkit-ag-ui/hermes/hermes-runtime@sha256:97c5361003194ae24e195104c3e2efccc125611d32da794c8ae34f79b938b1ab"
+      }
+    },
+    "jobs": {
+      "hermes-completion": "updated template to hostDigest (not executed)",
+      "hermes-reconcile": "updated template to hostDigest (not executed)",
+      "hermes-runtime-migrate": "updated template to runtimeDigest"
+    }
+  },
+  "skipReasons": {
+    "hermes-embedding": "candidate-disabled in deployment.state.json; requires separate explicit candidate infrastructure/IAM and activation approval",
+    "hostMigrations": "Host ledger head already at 009_deployment_epoch.sql with matching SHA256",
+    "canonical-wiki-repair": "SATISFIED (subjects=0, canonical_wiki=0, wiki_priv=true, no schema change since 024)",
+    "runtime-tools-upgrade": "SATISFIED (active release already compatible, runs_priv=true, receipts_priv=true)",
+    "embedding-1024-cutover": "SKIP (candidate-disabled; no explicit activation approval)",
+    "secretsAndIam": "No secret, env, or IAM contract changes required; live numeric secret pins preserved"
+  },
+  "migrationAndConfigActions": {
+    "maintenanceWindow": {
+      "queuePausedAndResumed": "hermes-memory",
+      "schedulersPausedAndResumed": [
+        "hermes-worker-schedule",
+        "hermes-completion-schedule",
+        "hermes-reconcile-schedule"
+      ],
+      "fenceExecution": "hermes-runtime-migrate-cf62s",
+      "migrateExecution": "hermes-runtime-migrate-bl7ls",
+      "unfenceExecution": "hermes-runtime-migrate-6nbj2",
+      "notes": "First fence execution (hermes-runtime-migrate-sjfch) timed out during cold Cloud Run layer import; succeeded cleanly once image import completed via hermes-runtime-00035-xab"
+    },
+    "runtimeMigrationsApplied": [
+      "026_self_hosted_embedding.sql"
+    ],
+    "hostMigrationsApplied": []
+  },
+  "preservedControls": {
+    "queue": {
+      "hermes-memory": "RUNNING"
+    },
+    "schedulers": {
+      "hermes-worker-schedule": "ENABLED",
+      "hermes-completion-schedule": "ENABLED",
+      "hermes-reconcile-schedule": "ENABLED"
+    },
+    "activeReleaseId": "release-upgrade-122269244b8ce092ed24e871a59ec29222dc49162162cd44fddc469e585ebb7d",
+    "fence": {
+      "closed": false,
+      "jobs_closed": false
+    }
+  },
+  "verification": {
+    "migrationGate": "PASS",
+    "cloudBuildGates": [
+      "host-image: SUCCESS",
+      "verify-source: SUCCESS",
+      "host-job-integrity: SUCCESS",
+      "node-contracts: SUCCESS",
+      "runtime-image: SUCCESS",
+      "image-integrity: SUCCESS"
+    ],
+    "runtimeHealth": {
+      "url": "https://hermes-runtime-xsjf2sv6uq-de.a.run.app/health",
+      "status": 200,
+      "body": {
+        "status": "ok"
+      }
+    },
+    "verifyExecution": "hermes-runtime-migrate-785b6 (SUCCEEDED)",
+    "cloudRunErrorsSinceRollout": 0,
+    "database": {
+      "runtimeLedgerHead": "026_self_hosted_embedding.sql",
+      "runtimeLedgerHeadSha256": "85f3446f61ba90682a62384f1a2c120631e0c2f72d756e29ba664b5839be8cae",
+      "hostLedgerHead": "009_deployment_epoch.sql",
+      "hostLedgerHeadSha256": "2cb2477dc3abd6561f24f7df768fdbd6a1e806a3c63e9a6333db2a75c84fedc3",
+      "grantsVerified": {
+        "graph_canonical_wiki_knowledge": true,
+        "runtime_tool_runs": true,
+        "runtime_tool_receipts": true
+      },
+      "preservedCounts": {
+        "bots": 5,
+        "threads": 4,
+        "sources": 8,
+        "releases": 8,
+        "namespaces": 3,
+        "subjects": 0,
+        "canonical_wiki": 0
+      }
+    }
+  },
+  "frontend": {
+    "provider": "vercel",
+    "branch": "main",
+    "delivery": "auto-deployed from main (not directly queried from this VM)"
+  },
+  "limitations": [
+    "Vercel production frontend commit SHA was not directly queried from this VM",
+    "Live LLM chat / Graph ingest smoke write against production bots was not run (read-only health, SQL, and Cloud Build contract gates verified)"
+  ]
+}
