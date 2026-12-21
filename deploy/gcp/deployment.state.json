@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "environment": {
     "project": "copilotkit-ag-ui",
     "region": "asia-east1",
@@ -12,7 +12,10 @@
     "buildInputs": "source-derived",
     "migrations": "source-derived",
     "taskContract": "source-derived",
-    "unknownResources": "report-only"
+    "unknownResources": "report-only",
+    "secretPins": "preserve numeric live versions",
+    "unresolvedDesired": "block relevant mutation; never infer activation from live inventory",
+    "operationDecision": "read-only discovery first; SATISFIED skips runbook/apply; REQUIRED loads runbook; BLOCKED or UNKNOWN stop dependent mutation/promotion"
   },
   "images": {
     "host": {
@@ -43,7 +46,7 @@
     },
     "hermes-embedding": {
       "image": "embedding",
-      "activation": "candidate-only until IAM, offline startup, benchmark and empty-space preflight pass",
+      "activation": "candidate-disabled; separate explicit candidate infrastructure/IAM and activation approvals required",
       "serviceAccount": "dedicated embedding SA; no SQL/Secret Manager grants",
       "cpu": 4,
       "memory": "8Gi",
@@ -83,7 +86,9 @@
     "hostSql": "hermes_agui/storage/migrations",
     "runtimeSql": "examples/copilotkit/server/storage/migrations",
     "hostLedger": "hermes_agui_host_migrations.host",
-    "runtimeLedger": "hermes_agui_runtime_migrations.runtime"
+    "runtimeLedger": "hermes_agui_runtime_migrations.runtime",
+    "grantsPolicy": "derive effective grants from target schema and current readers/writers; do not replay retired-table statements from historical grant files",
+    "unsupportedSources": "pending single-pipeline cleanup with legacy vectors/compiler rows/state or self-loop edges requires owner review; no automatic Graph reset or guessed migration history"
   },
   "configuration": {
     "defaultPolicy": "preserve",
@@ -208,23 +213,81 @@
   },
   "compatibility": {
     "hostRuntimeContract": "source-defined",
-    "embeddingDimension": 2048,
     "preserveActiveRelease": true,
-    "canonicalWikiKnowledge": "projection-only reader/writer; require source-ledger schema and completed namespace backfill before promotion; preserve raw evidence",
-    "runtimeTools": "signed per-run catalog; coordinated Host/Runtime restart; Runtime migration 025 and runtime-tools-grants.sql; explicit allowedRuntimeTools on trusted native templates; fenced release upgrade removes retired planner without rewriting history",
+    "canonicalWikiKnowledge": "required projection-only reader/writer; source-ledger schema, current grants and every namespace readiness before promotion; preserve raw evidence",
+    "runtimeTools": "required signed run-bound catalog and task contract from target source; trusted allowedRuntimeTools and Host endpoint/audience; compatible Active Release and pinned work; conditional upgrade only on proven incompatibility",
     "selfHostedEmbedding": {
+      "activation": "candidate-disabled",
       "targetDimension": 1024,
       "model": "BAAI/bge-m3",
-      "modelRevision": "5617a9f61b028005a4858fdac845db406aefb181",
       "manifest": "deploy/embedding/model-manifest.json",
-      "migration": "026_self_hosted_embedding.sql",
-      "cutover": "init-1024 under closed fences; both vector tables empty; jobs reconciled; no incompatible execution; preserve active release until verified",
-      "liveState": "not inspected by this implementation"
+      "identityPolicy": "derive immutable model revision/checksums and inference image from source manifest/build provenance; verify serving identity and policy before explicit activation",
+      "cutover": "conditional approved empty-space initialization only; matching active target skips cutover; details in indexed runbook"
+    },
+    "embeddingBaseline": {
+      "dimension": 2048,
+      "policy": "source compatibility baseline, not a claim of live state; discover actual active identity; preserve until explicit approved activation target"
     }
   },
   "frontend": {
     "provider": "vercel",
     "branch": "main",
     "deployment": "automatic"
+  },
+  "features": {
+    "canonicalWikiKnowledge": {
+      "activation": "required",
+      "operation": "canonical-wiki-repair"
+    },
+    "runtimeTools": {
+      "activation": "required",
+      "operation": "runtime-tools-upgrade",
+      "exposure": "only explicit trusted allowedRuntimeTools; omission denies"
+    },
+    "selfHostedEmbedding": {
+      "activation": "candidate-disabled",
+      "operation": "embedding-1024-cutover"
+    },
+    "dreaming": {
+      "activation": "conditional",
+      "policy": "preserve live enabled/apply values; defaults false"
+    },
+    "managedOpenRouter": {
+      "activation": "conditional",
+      "policy": "explicit approved configuration only; preserve credential resource, separate IAM authorization and numeric pins"
+    }
+  },
+  "operations": [
+    {
+      "id": "canonical-wiki-repair",
+      "appliesWhen": "Target requires canonical knowledge and any required namespace readiness differs",
+      "probe": "Read source ledger/schema and effective canonical table privileges; for every namespace run knowledge-repair with apply:false, exhaust next cursors; compare valid=eligible and zero failed/deterministic/redirectedProjections/redirectedPages. Missing access or namespace inventory is UNKNOWN.",
+      "phase": "after-schema-before-promotion",
+      "dependencies": [],
+      "runbook": "docs/deployment/operations/canonical-wiki-repair.md",
+      "completion": "Target schema/grants and all namespace readiness satisfied; empty eligible scope verified without repair"
+    },
+    {
+      "id": "runtime-tools-upgrade",
+      "appliesWhen": "Target requires signed tools/task contract and live release or trusted consumer config is incompatible",
+      "probe": "Read active release fingerprints and verified snapshot via target verifySnapshot, inspect draft compatibility, pinned executions, receipt schema/privileges, trusted templates and Host URL/audience. CLI upgrade without --apply checks local candidate only, not live state.",
+      "phase": "fenced-before-consumer-promotion",
+      "dependencies": [],
+      "runbook": "docs/deployment/operations/runtime-tools-upgrade.md",
+      "completion": "Verified compatible Active Release/draft, matching Host/Runtime contracts, trusted config, receipts and drained incompatible pins; compatible release never republished"
+    },
+    {
+      "id": "embedding-1024-cutover",
+      "appliesWhen": "Only when a separately explicit activation target and approval require a different active embedding space",
+      "probe": "Without activation approval skip candidate drift. Otherwise compare serving model/image and source manifest, schema/constraints/indexes, Active Release/policy and per-namespace index readiness; if not already complete run init-1024 without --apply and inspect database-wide vectors/jobs/fences plus IAM/offline/benchmark/recovery gates.",
+      "phase": "fenced-before-embedding-consumer-promotion",
+      "dependencies": [],
+      "runbook": "docs/deployment/operations/embedding-1024-cutover.md",
+      "completion": "Approved target identity, serving policy, schema, release and both indexes/readiness match; new cutover requires empty space, complete target skips initializer"
+    }
+  ],
+  "verification": {
+    "graphMemory": "docs/deployment/smoke/graph-memory.md",
+    "policy": "affected tests and necessary cross-component checks only; skipped or missing live evidence is NOT_COMPLETED"
   }
 }

@@ -49,4 +49,5 @@ obtained Session messages, answers or summaries. Strict historical erasure and r
 provider prompt-cache/latency measurements remain outside this MVP.
 
 For schema grants, maintenance release migration and coordinated restart, follow
-[the deployment runbook](CODEX_DEPLOYMENT.md#agentic-graph-retrieval-and-runtime-tools).
+[the deployment protocol](CODEX_DEPLOYMENT.md) and select the necessary operation
+from its Desired State index; already compatible releases skip upgrade/publication.

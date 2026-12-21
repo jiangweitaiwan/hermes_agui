@@ -6,7 +6,8 @@ and update existing Cloud Run resources by immutable digest. Full acceptance is 
 
 Desired topology/contracts: [deployment.state.json](deployment.state.json).
 The examples below support fresh installation and contract review; they are not live config.
-Conditional upgrades, migration decisions and smoke requirements are maintained only in the runbook.
+The protocol selects conditional operations through the Desired State index; current Graph smoke
+is in `docs/deployment/smoke/graph-memory.md`. Neither historical reports nor examples are control inputs.
 
 | Artifact | Consumer |
 |---|---|

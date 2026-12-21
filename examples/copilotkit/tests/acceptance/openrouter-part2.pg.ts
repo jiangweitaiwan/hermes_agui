@@ -50,9 +50,11 @@ test("real PostgreSQL fences pending/running work, concurrent retrieval, publica
  secretVersion="versions/2";await expect(publish()).rejects.toThrow(/Credential changed/);secretVersion="versions/1";
  expect(await store.embeddingStatus()).toEqual({editable:true,reason:null});
  const job=await queue.enqueue(ns,{title:"raw session does not establish vectors",content:"synthetic",mime:"text/plain",idempotencyKey:randomUUID()});
- await expect(publish()).rejects.toThrow(/Graph jobs pending.*running/);
+ await expect(publish()).rejects.toThrow(/Graph jobs or historical retry pins require reconcile/);
+ expect((await store.active()).release_id).toBe(original.release_id);
  const claim=await queue.claim(ns);expect(claim).toBeDefined();
- await expect(publish()).rejects.toThrow(/Graph jobs pending.*running/);
+ await expect(publish()).rejects.toThrow(/Graph jobs or historical retry pins require reconcile/);
+ expect((await store.active()).release_id).toBe(original.release_id);
  await queue.cancel(ns,job);
  let enter!:()=>void,finish!:()=>void;
  const entered=new Promise<void>(r=>{enter=r;}),done=new Promise<void>(r=>{finish=r;});
