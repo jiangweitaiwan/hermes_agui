@@ -34,6 +34,10 @@ destructive infrastructure changes without explicit authorization.
 GitHub CI must not need production GCP credentials; CD runs through authorized Codex
 operations. The independent deployment passed Phase 3; the legacy deployment orchestrator is removed.
 Use `scripts/test.sh` for shared Basic CI and `scripts/acceptance.sh` for manual full acceptance.
+GitHub skips the application gate only for verified documentation-only changes (ordinary
+Markdown in `docs/`, `README.md`, `CONTRIBUTING.md`); manual runs, mixed changes and
+unknown diffs always run the full Basic CI. Do not skip tests based on versioned filenames:
+remove retired-only assertions alongside their implementation and preserve live behavior contracts.
 Runtime job recovery, graph retries, DB leases and completion delivery are application
 features: do not remove them as deployment orchestration.
 
