@@ -82,7 +82,7 @@ describe("Part 4 & §8.1 E2E: V5 Ingest -> Dreaming -> Canonical Merge -> V4 Ret
           const c = String(data.content);
           // S1 (12/15)
           if (c.includes("事件驅動架構")) {
-            return {
+            return {events:[{"ref":"ev_deploy","title":"2026-12-15 FeatureHub 部署 v2.1","summary":"2026-12-15 FeatureHub 部署 v2.1"}],
               wikis: [
                 {
                   ref: "fh", name: "FeatureHub", type: "system", identity: "FeatureHub system",
@@ -103,7 +103,7 @@ describe("Part 4 & §8.1 E2E: V5 Ingest -> Dreaming -> Canonical Merge -> V4 Ret
           }
           // S2 (12/17)
           if (c.includes("回滾至 v2.0")) {
-            return {
+            return {events:[{"ref":"ev_rollback","title":"2026-12-17 Alice 將 FH 回滾至 v2.0","summary":"2026-12-17 Alice 將 FH 回滾至 v2.0"}],
               wikis: [
                 {
                   ref: "fh2", name: "FH", type: "system", identity: "FeatureHub 系統的簡稱", aliases: ["FeatureHub"],
@@ -123,14 +123,14 @@ describe("Part 4 & §8.1 E2E: V5 Ingest -> Dreaming -> Canonical Merge -> V4 Ret
           }
           // S3 (12/18): 0-edge single-subject event
           if (c.includes("發生服務中斷")) {
-            return {
+            return {events:[{"ref":"ev_outage","title":"2026-12-18 FeatureHub 發生服務中斷","summary":"2026-12-18 FeatureHub 發生服務中斷"}],
               wikis: [{ ref: "fh3", name: "FeatureHub", type: "system", quote: "FeatureHub", attributes: [], states: [] }],
               narratives: [{ ref: "n3", eventRef: "ev_outage", text: "2026-12-18 FeatureHub 發生服務中斷", subjectRefs: ["fh3"], timeText: "2026-12-18", quote: "2026-12-18 FeatureHub 發生服務中斷" }],
             };
           }
           // S4: Component with parentRef (independent Wiki)
           if (c.includes("FeatureHub Cache")) {
-            return {
+            return {events:[],
               wikis: [
                 { ref: "fh4", name: "FeatureHub", type: "system", quote: "FeatureHub", attributes: [], states: [] },
                 { ref: "cache", name: "FeatureHub Cache", type: "component", parentRef: "fh4", quote: "FeatureHub Cache 使用 Redis", attributes: [{ kind: "component_property", text: "FeatureHub Cache 使用 Redis", quote: "FeatureHub Cache 使用 Redis" }], states: [] },
@@ -140,23 +140,23 @@ describe("Part 4 & §8.1 E2E: V5 Ingest -> Dreaming -> Canonical Merge -> V4 Ret
           }
           // S5: Planned deployment -> Narrative only, NO established state!
           if (c.includes("計畫明天部署 v2.2")) {
-            return {
+            return {events:[{"ref":"ev_plan","title":"FeatureHub 計畫明天部署 v2.2","summary":"FeatureHub 計畫明天部署 v2.2"}],
               wikis: [{ ref: "fh5", name: "FeatureHub", type: "system", quote: "FeatureHub", attributes: [], states: [] }],
               narratives: [{ ref: "n5", eventRef: "ev_plan", text: "FeatureHub 計畫明天部署 v2.2", subjectRefs: ["fh5"], quote: "FeatureHub 計畫明天部署 v2.2" }],
             };
           }
           // S6: Staging scope state
           if (c.includes("staging 目前版本 v3.0")) {
-            return {
+            return {events:[{ref:"staging",title:"Staging observation",summary:"2026-12-18 FeatureHub staging 目前版本 v3.0"}],
               wikis: [{
                 ref: "fh6", name: "FeatureHub", type: "system", quote: "FeatureHub staging 目前版本 v3.0",
                 attributes: [],
-                states: [{ property: "deployed_version", value: "v3.0", scope: "staging", timeText: "2026-12-18", quote: "FeatureHub staging 目前版本 v3.0", certainty: "reported" }],
+                states: [{ property: "deployed_version", value: "v3.0", scope: "staging", timeText: "2026-12-18", quote: "FeatureHub staging 目前版本 v3.0", certainty: "reported", narrativeRef: "staging_n" }],
               }],
-              narratives: [],
+              narratives: [{ref:"staging_n",eventRef:"staging",subjectRefs:["fh6"],text:"2026-12-18 FeatureHub staging 目前版本 v3.0",quote:"2026-12-18 FeatureHub staging 目前版本 v3.0",timeText:"2026-12-18"}],
             };
           }
-          return { wikis: [], narratives: [] };
+          return {events:[], wikis: [], narratives: [] };
         }
         if (stage === "ingest-abstractor") {
           const n = data.narratives[0];
@@ -205,7 +205,7 @@ describe("Part 4 & §8.1 E2E: V5 Ingest -> Dreaming -> Canonical Merge -> V4 Ret
     const j3 = upload("S3", "2026-12-18 FeatureHub 發生服務中斷。", "s3");
     const j4 = upload("S4", "FeatureHub Cache 使用 Redis，屬於 FeatureHub 的元件。", "s4");
     const j5 = upload("S5", "FeatureHub 計畫明天部署 v2.2。", "s5");
-    const j6 = upload("S6", "FeatureHub staging 目前版本 v3.0。", "s6");
+    const j6 = upload("S6", "2026-12-18 FeatureHub staging 目前版本 v3.0。", "s6");
 
     for (const j of [j1, j2, j3, j4, j5, j6]) {
       await compiler.runNext(ns);

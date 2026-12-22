@@ -27,7 +27,7 @@ try {
     } catch { process.send!({ state: "fenced" }); }
   } else {
     await new WikiCompiler(queue, { async json(stage, data: any) {
-      if (stage === "ingest-parser") return { wikis: [{ ref: "db", name: "資料庫", type: "concept", identity: "資料庫", aliases: [], quote: data.content, attributes: [{ kind: "background", text: data.content, quote: data.content }], states: [] }], narratives: [] };
+      if (stage === "ingest-parser") return {events:[], wikis: [{ ref: "db", name: "資料庫", type: "concept", identity: "資料庫", aliases: [], quote: data.content, attributes: [{ kind: "background", text: data.content, quote: data.content }], states: [] }], narratives: [] };
       return { edges: [] };
     } }).processJob(ns, id);
     process.send!({ state: (await queue.status(ns, id)).state });

@@ -69,7 +69,7 @@ test("real PostgreSQL fences pending/running work, concurrent retrieval, publica
  await wiki.pool.query(`INSERT INTO hermes_agui_runtime.graph_subjects(ns,subject_id,identity_key,wiki_page_id,section_key,data,canonical_name,subject_type,created_at,updated_at)
  VALUES($1,'s','identity','page','section','{}','Synthetic','concept','now','now')`,[key]);
  await wiki.pool.query(`INSERT INTO hermes_agui_runtime.graph_events(ns,event_id,data) VALUES($1,'ev','{}')`,[key]);
- const modelKey=JSON.stringify([encoder.fingerprint,"event-narrative-v4"]);
+ const modelKey=JSON.stringify([encoder.fingerprint,"event-summary-v1"]);
  const insert=(model:string)=>wiki.pool.query(`INSERT INTO hermes_agui_runtime.graph_event_embeddings VALUES($1,'ev',$2,2048,$4,$3,'now')`,[key,model,"a".repeat(64),vector]);
  const writer=await wiki.pool.connect();
  try{

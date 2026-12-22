@@ -17,7 +17,7 @@ provider.v4Storyteller = new V4Storyteller();
 const app = createApplication({ hermes: { agentUrl: process.argv[2], token: "runtime-test-token",
   memory: { key: "runtime-only-key", principal: "local-owner", projectId: "alpha" } } }, {
   graph: { provider, authorize: () => true }, evolution: { provider, pollMs: 60000, compiler: { async json(stage) {
-    if (stage === "ingest-parser") return {
+    if (stage === "ingest-parser") return {events:[],
       wikis: [{ ref: "pg", name: "PostgreSQL", type: "system", identity: "PostgreSQL", aliases: ["database"], quote: finding, attributes: [{ kind: "background", text: finding, quote: finding }], states: [] }],
       narratives: [],
     };

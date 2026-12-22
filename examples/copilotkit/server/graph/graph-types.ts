@@ -33,7 +33,7 @@ export const EvidenceSchema = z.object({
   attribution: z.enum(["user_stated", "assistant_unverified", "document_reported"]),
 }).strict();
 
-/** narrative: exact Ingest Parser narrative text(s) of this event (retrieval activation unit). */
+/** summary: Parser Event description used for indexing; narrative: detailed constituent facts for context. */
 export const EventSchema = z.object({
   eventId: id,
   title: text,
@@ -83,6 +83,7 @@ export const WikiStateClaimSchema = z.object({
   time: TimeSchema,
   certainty: z.enum(["reported", "inferred", "disputed"]),
   status: z.enum(["active", "disputed", "retracted"]).default("active"),
+  // Optional only for historical reads; compiler/publication require an Event for new claims.
   eventId: id.optional(),
   recordedAt: z.string().datetime(),
   evidence: EvidenceSchema,

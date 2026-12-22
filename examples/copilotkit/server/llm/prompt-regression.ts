@@ -15,7 +15,7 @@ export function promptRegression() {
     cases.push({ id: `${stage}:forged-contract`, passed: rejected });
   }
   const sourceText = "Bob deployed ServiceA on 2026-01-02. Bob specializes in incident response.";
-  const baseParsed = {
+  const baseParsed = {events:[{"ref":"e1","title":"Bob deployed ServiceA","summary":"Bob deployed ServiceA"}],
     wikis: [
       {
         ref: "bob", name: "Bob", type: "person", identity: "Bob engineer", aliases: [],
@@ -70,7 +70,7 @@ export function promptRegression() {
   cases.push({ id: "utf16-split", passed: validateSpan(source, { quote: "\ude00", position: 1 }).verdict === "rejected" });
   cases.push({ id: "fake-quote", passed: validateSpan(source, { quote: "Bob deployed.", position: 3 }).verdict === "rejected" });
   cases.push({ id: "literal-negative", passed: validateSpan(source, { quote: "Bob did not deploy.", position: 3 }).verdict === "accepted" });
-  const validation = validateParsed(source, { wikis: [], narratives: [{ ref: "n", text: "Bob did not deploy.", quote: "Bob did not deploy.", position: 3, subjectRefs: ["missing"], timeText: "", eventRef: "e" }] });
+  const validation = validateParsed(source, {events:[{"ref":"e","title":"Bob did not deploy.","summary":"Bob did not deploy."}], wikis: [], narratives: [{ ref: "n", text: "Bob did not deploy.", quote: "Bob did not deploy.", position: 3, subjectRefs: ["missing"], timeText: "", eventRef: "e" }] });
   cases.push({ id: "unknown-subject-reference", passed: validation.verdict !== "accepted" });
   return {
     suiteVersion, passed: cases.every(c => c.passed), cases, checkedLayers: ["output", "evidence", "domain"],

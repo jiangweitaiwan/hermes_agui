@@ -16,9 +16,9 @@ const database=process.env.HERMES_AGUI_TEST_RUNTIME_DATABASE_URL;
 const model:CompilerLLM={async json(stage,data:any){
  if(stage==="ingest-parser") {
     const raw:string=data.content,v=raw.includes("v2")?"v2":"v1",quote=raw.slice(0,-1);
-    return {
+    return {events:[{ref:"deployment",title:"Deployment observation",summary:quote}],
       wikis:[
-        {ref:"hub",name:"FeatureHub",type:"system",identity:"FeatureHub",aliases:[],quote,attributes:[],states:[{property:"deployed_version",value:v,timeText:v==="v1"?"2026-11-05":"2026-11-12",quote,certainty:"reported"}]},
+        {ref:"hub",name:"FeatureHub",type:"system",identity:"FeatureHub",aliases:[],quote,attributes:[],states:[{property:"deployed_version",value:v,timeText:v==="v1"?"2026-11-05":"2026-11-12",quote,certainty:"reported",narrativeRef:"state"}]},
         {ref:v,name:v,type:"value",identity:v,aliases:[],quote:v,attributes:[],states:[]},
       ],
       narratives:[{ref:"state",text:quote,quote,subjectRefs:["hub",v],timeText:v==="v1"?"2026-11-05":"2026-11-12",eventRef:"deployment"}],

@@ -31,7 +31,7 @@ test("playground calls production parser and adapter with candidate prompt, with
   const {llm,policy}=controlFixture(),snapshot=candidate(llm,policy,{"ingest-parser":"CANDIDATE"});
   const requests:unknown[]=[];
   const result=await playgroundSnapshot(snapshot,{draftRevision:1,mode:"ingest-parser",input:"synthetic",vendorEgressAcknowledged:true},AbortSignal.timeout(5000),{
-    token:async()=>"fixture-token",transport:async(_url,init)=>{requests.push(JSON.parse(String(init?.body)));return Response.json({candidates:[{content:{parts:[{text:JSON.stringify({wikis:[],narratives:[]})}]},finishReason:"STOP"}]});}});
+    token:async()=>"fixture-token",transport:async(_url,init)=>{requests.push(JSON.parse(String(init?.body)));return Response.json({candidates:[{content:{parts:[{text:JSON.stringify({events:[],wikis:[],narratives:[]})}]},finishReason:"STOP"}]});}});
   expect(result.publication).toBe(false);expect(result.validation?.verdict).toBe("accepted");expect(result.raw).toHaveLength(1);
   expect(JSON.stringify(requests)).toContain("CANDIDATE");expect(result.notRun).toContain("ACL");
   expect(result.records[0].promptVersion).toMatch(/^p2-/);expect(JSON.stringify(result)).not.toContain("fixture-token");

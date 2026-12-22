@@ -16,7 +16,7 @@ test("trusted CLI ingests, compiles, reports, revokes and rebuilds with mock HTT
   const server = createServer(async (req, res) => {
     let text = ""; for await (const chunk of req) text += chunk;
     const body = JSON.parse(text); seen.push(body);
-    const result = {
+    const result = {events:[],
       wikis: [{ ref: "db", name: "Database", type: "concept", identity: "Database", aliases: [], quote: "database PostgreSQL", attributes: [{ kind: "background", text: "database PostgreSQL", quote: "database PostgreSQL" }], states: [] }],
       narratives: [],
     };

@@ -18,8 +18,7 @@ export function StageInspector({
   const [selected, setSelected] = useState<Record<string, Correction>>({});
   const [copyStatus, setCopyStatus] = useState("");
   const usage = artifact.metadata?.usage;
-  const deterministic = false;
-  const matches = deterministic ? (artifact.normalizedOutput as { status: string }[]) : [];
+  const deterministic = ["source_admission", "wiki_merge", "publication"].includes(artifact.stage);
 
   return (
     <section aria-label="Stage Inspector" className="panel">
@@ -42,13 +41,6 @@ export function StageInspector({
         </div>
       </div>
 
-      {deterministic && (
-        <p>
-          Deterministic · matched {matches.filter(m => m.status === "matched").length} · create{" "}
-          {matches.filter(m => m.status === "create").length} · LLM calls 0
-        </p>
-      )}
-
       <div role="tablist" className="tab-bar">
         {["Validation", "Raw Output", "Normalized JSON", "Token Usage", "Metadata"].map(name => (
           <button role="tab" aria-selected={tab === name} key={name} onClick={() => setTab(name)}>
@@ -70,6 +62,8 @@ export function StageInspector({
               <p className="error-card-msg">{artifact.validation.message}</p>
             </div>
           )}
+          {artifact.status === "accepted" && artifact.validation?.diagnostics?.some(d => d.disposition !== "exact") && <p className="badge badge-warn">Accepted with warnings</p>}
+          {artifact.validation?.diagnostics && <p>Evidence: {artifact.validation.diagnostics.filter(d => d.disposition === "exact").length} exact / {artifact.validation.diagnostics.filter(d => d.disposition === "normalized").length} repaired / {artifact.validation.diagnostics.filter(d => d.disposition === "excluded").length} excluded</p>}
           <pre>{JSON.stringify(artifact.validation ?? "Unavailable", null, 2)}</pre>
           {artifact.validation?.issues.map((issue, i) => {
             const positions = issue.details?.candidatePositions;

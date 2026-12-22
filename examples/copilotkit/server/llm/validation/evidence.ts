@@ -1,3 +1,4 @@
+import { validateParserRefs } from "../../graph/parser-refs";
 import type { RawSource } from "../../graph/ingest-queue";
 import type { V5Parsed } from "../schema/v5-parser";
 import { issue, result, type Issue } from "./pipeline";
@@ -8,6 +9,7 @@ export function validateSpan(source: RawSource, item: { quote: string; position:
 }
 export function validateParsed(source: RawSource, parsed: V5Parsed) {
   const stage = "ingest-parser", issues: Issue[] = [];
+  try { validateParserRefs(parsed); } catch { issues.push(issue(stage, "domain", "REF_INVALID")); }
   const refs = new Set(parsed.wikis.map(w => w.ref));
   const narrativeRefs = new Set(parsed.narratives.map(n => n.ref));
   if (refs.size !== parsed.wikis.length || narrativeRefs.size !== parsed.narratives.length) issues.push(issue(stage, "domain", "REF_INVALID"));

@@ -69,11 +69,11 @@ test.skipIf(!url)("empty initialization publishes 1024 identity and keeps timeou
     const ns="a".repeat(64),vector=JSON.stringify([1,...Array(1023).fill(0)]),contentHash="b".repeat(64);
     await store.pool.query("INSERT INTO hermes_agui_runtime.graph_namespaces VALUES ($1,'{}')",[ns]);
     await store.pool.query("INSERT INTO hermes_agui_runtime.graph_events VALUES ($1,'synthetic-event','{}')",[ns]);
-    const key=JSON.stringify([encoder.fingerprint,"event-narrative-v4"]);
+    const key=JSON.stringify([encoder.fingerprint,"event-summary-v1"]);
     await store.pool.query("INSERT INTO hermes_agui_runtime.graph_event_embeddings VALUES ($1,'synthetic-event',$2,1024,$3,$4,'now')",[ns,key,vector,contentHash]);
     await expect(initializeEmpty1024(store,next)).rejects.toThrow(/blocked|locked/);
     expect((await store.pool.query("SELECT count(*)::int n FROM hermes_agui_runtime.graph_event_embeddings")).rows[0].n).toBe(1);
-    await expect(store.pool.query("UPDATE hermes_agui_runtime.graph_event_embeddings SET model=$1",[JSON.stringify([encoder.fingerprint.replace("bge-m3-v1","foreign-space"),"event-narrative-v4"])])) .rejects.toThrow("Incompatible Graph vector");
+    await expect(store.pool.query("UPDATE hermes_agui_runtime.graph_event_embeddings SET model=$1",[JSON.stringify([encoder.fingerprint.replace("bge-m3-v1","foreign-space"),"event-summary-v1"])])) .rejects.toThrow("Incompatible Graph vector");
 
     const before=(await store.active()).snapshot;const after=structuredClone(before);after.llm.models.find(m=>m.alias==="graph_embedding")!.timeoutMs=45000;
     expect((await store.pool.query("SELECT hermes_agui_runtime.embedding_identity($1)=hermes_agui_runtime.embedding_identity($2) AS same",[before,after])).rows[0].same).toBe(true);

@@ -61,29 +61,29 @@ describe("Part 2 & Part 3: V5 Dreaming Pipeline, Canonical Redirects, Atomic Mer
         if (stage === "ingest-parser") {
           const content = String(data.content);
           if (content.includes("事件驅動架構")) {
-            return {
+            return {events:[{ref:"obs",title:"Version observation",summary:"2026-12-15 部署 v2.1"}],
               wikis: [{
                 ref: "fh1", name: "FeatureHub", type: "system", identity: "FeatureHub flag platform",
                 quote: "FeatureHub 採用事件驅動架構",
                 attributes: [{ kind: "design", text: "採用事件驅動架構", quote: "FeatureHub 採用事件驅動架構" }],
-                states: [{ property: "deployed_version", value: "v2.1", timeText: "2026-12-15", quote: "2026-12-15 部署 v2.1", certainty: "reported" }],
+                states: [{ property: "deployed_version", value: "v2.1", timeText: "2026-12-15", quote: "2026-12-15 部署 v2.1", certainty: "reported", narrativeRef: "n" }],
               }],
-              narratives: [],
+              narratives: [{ref:"n",eventRef:"obs",subjectRefs:["fh1"],text:"2026-12-15 部署 v2.1",quote:"2026-12-15 部署 v2.1",timeText:"2026-12-15"}],
             };
           }
           if (content.includes("FH 回滾至 v2.0")) {
-            return {
+            return {events:[{ref:"obs",title:"Version observation",summary:"2026-12-17 FH 回滾至 v2.0"}],
               wikis: [{
                 ref: "fh2", name: "FH", type: "system", identity: "FeatureHub 系統的簡稱", aliases: ["FeatureHub"],
                 quote: "FH 是 FeatureHub 系統的簡稱",
                 attributes: [{ kind: "background", text: "FH 是 FeatureHub 系統的簡稱", quote: "FH 是 FeatureHub 系統的簡稱" }],
-                states: [{ property: "deployed_version", value: "v2.0", timeText: "2026-12-17", quote: "2026-12-17 FH 回滾至 v2.0", certainty: "reported" }],
+                states: [{ property: "deployed_version", value: "v2.0", timeText: "2026-12-17", quote: "2026-12-17 FH 回滾至 v2.0", certainty: "reported", narrativeRef: "n" }],
               }],
-              narratives: [],
+              narratives: [{ref:"n",eventRef:"obs",subjectRefs:["fh2"],text:"2026-12-17 FH 回滾至 v2.0",quote:"2026-12-17 FH 回滾至 v2.0",timeText:"2026-12-17"}],
             };
           }
           if (content.includes("FeatureHub 系統 v2.0 穩定")) {
-            return {
+            return {events:[],
               wikis: [{
                 ref: "fh3", name: "FeatureHub", type: "system", identity: "FeatureHub flag platform",
                 quote: "FeatureHub 系統 v2.0 穩定",
@@ -93,7 +93,7 @@ describe("Part 2 & Part 3: V5 Dreaming Pipeline, Canonical Redirects, Atomic Mer
               narratives: [],
             };
           }
-          return { wikis: [], narratives: [] };
+          return {events:[], wikis: [], narratives: [] };
         }
         return { edges: [] };
       },

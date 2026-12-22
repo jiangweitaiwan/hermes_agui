@@ -18,7 +18,7 @@ export function queryEmbeddingTextV3(description: string, time: { from?: string;
 export function eventNarrative(event: MemoryEvent) { return event.narrative ?? event.summary; }
 /** Same template as query narratives so both sides live in one comparable text space. */
 export function eventEmbeddingText(event: MemoryEvent) {
-  return queryEmbeddingTextV3(eventNarrative(event), { from: event.time.occurredFrom, to: event.time.occurredTo, timezone: event.time.timezone, originalText: event.time.originalTimeText });
+  return queryEmbeddingTextV3(event.summary, { from: event.time.occurredFrom, to: event.time.occurredTo, timezone: event.time.timezone, originalText: event.time.originalTimeText });
 }
 export function cosine(a: number[], b: number[]) {
   let dot=0,na=0,nb=0;
@@ -32,30 +32,37 @@ const LIVE = `(EXISTS (SELECT 1 FROM graph_event_edge_evidence m JOIN document_s
   OR EXISTS (SELECT 1 FROM graph_event_memberships gm JOIN document_sources d ON d.ns=gm.ns AND d.id=gm.source_id AND d.version=gm.source_version
   WHERE gm.ns=ev.ns AND gm.event_id=ev.event_id AND NOT d.deleted))`;
 
-/** Replaceable Event narrative vectors; reuses the Graph embedding client, fingerprint and budgets. */
+/** Replaceable Event summary vectors; reuses the Graph embedding client, fingerprint and budgets. */
 export class EventVectorIndex {
   readonly metrics = {indexed:0,failures:0,queries:0};
   constructor(readonly store: V2RetrievalStore, readonly encoder: Encoder, readonly budgets: EmbeddingBudgetValues = EmbeddingBudgets.parse({})) {}
   get key(): string {
-    return JSON.stringify([this.encoder.fingerprint ?? JSON.stringify([this.encoder.model,this.encoder.dimension,this.encoder.version]),"event-narrative-v4"]);
+    return JSON.stringify([this.encoder.fingerprint ?? JSON.stringify([this.encoder.model,this.encoder.dimension,this.encoder.version]),"event-summary-v1"]);
   }
   /** Events whose vector is missing, stale or from another dimension. Idempotent; safe to rerun. */
   async pending(ns: Namespace, signal: AbortSignal, source?: {id:string;version:number}) {
-    const rows = await this.store.connection(db => db.rows(`SELECT ev.event_id,ev.data,v.content_hash,v.dimension FROM graph_events ev
-      LEFT JOIN graph_event_embeddings v ON v.ns=ev.ns AND v.event_id=ev.event_id AND v.model=$2
-      WHERE ev.ns=$1 AND ${LIVE} AND (CAST($3 AS TEXT) IS NULL
-        OR EXISTS (SELECT 1 FROM graph_event_edge_evidence s
-          WHERE s.ns=ev.ns AND s.event_id=ev.event_id AND CAST(s.source_id AS TEXT)=CAST($3 AS TEXT) AND s.source_version=$4)
-        OR EXISTS (SELECT 1 FROM graph_event_memberships gm
-          WHERE gm.ns=ev.ns AND gm.event_id=ev.event_id AND CAST(gm.source_id AS TEXT)=CAST($5 AS TEXT) AND gm.source_version=$6))
-      ORDER BY ev.event_id LIMIT 4097`, [namespaceKey(ns),this.key,source?.id ?? null,source?.version ?? null,source?.id ?? null,source?.version ?? null]));
-    if (rows.length > 4096) throw new Error("Event indexing scan budget exceeded");
     const pending: {event:MemoryEvent;text:string}[] = [];
-    for (const row of rows) {
+    let cursor = "";
+    // Keyset pages retain a bounded scan and vector batch without starving later Events.
+    for (;;) {
       signal.throwIfAborted();
-      const event = EventSchema.parse(decode(row.data)), text = eventEmbeddingText(event);
-      if (row.dimension === this.encoder.dimension && row.content_hash === digest(text)) continue;
-      pending.push({event,text});
+      const rows = await this.store.connection(db => db.rows(`SELECT ev.event_id,ev.data,v.content_hash,v.dimension FROM graph_events ev
+        LEFT JOIN graph_event_embeddings v ON v.ns=ev.ns AND v.event_id=ev.event_id AND v.model=$2
+        WHERE ev.ns=$1 AND ${LIVE} AND (CAST($3 AS TEXT) IS NULL
+          OR EXISTS (SELECT 1 FROM graph_event_edge_evidence s
+            WHERE s.ns=ev.ns AND s.event_id=ev.event_id AND CAST(s.source_id AS TEXT)=CAST($3 AS TEXT) AND s.source_version=$4)
+          OR EXISTS (SELECT 1 FROM graph_event_memberships gm
+            WHERE gm.ns=ev.ns AND gm.event_id=ev.event_id AND CAST(gm.source_id AS TEXT)=CAST($5 AS TEXT) AND gm.source_version=$6))
+        AND ev.event_id>$7 ORDER BY ev.event_id LIMIT 4096`, [namespaceKey(ns),this.key,source?.id ?? null,source?.version ?? null,source?.id ?? null,source?.version ?? null,cursor]));
+      for (const row of rows) {
+        signal.throwIfAborted();
+        const event = EventSchema.parse(decode(row.data)), text = eventEmbeddingText(event);
+        if (row.dimension === this.encoder.dimension && row.content_hash === digest(text)) continue;
+        pending.push({event,text});
+        if (pending.length === 32) return pending;
+      }
+      if (rows.length < 4096) break;
+      cursor = String(rows.at(-1)!.event_id);
     }
     return pending;
   }
@@ -83,16 +90,22 @@ export class EventVectorIndex {
     } catch { this.metrics.failures++; signal.throwIfAborted(); return 0; }
   }
   async readiness(ns: Namespace): Promise<EventReadiness> {
-    const rows = await this.store.connection(db => db.rows(`SELECT ev.data,v.content_hash,v.dimension FROM graph_events ev
-      LEFT JOIN graph_event_embeddings v ON v.ns=ev.ns AND v.event_id=ev.event_id AND v.model=$2
-      WHERE ev.ns=$1 AND ${LIVE} ORDER BY ev.event_id LIMIT 100001`, [namespaceKey(ns),this.key]));
-    const out: EventReadiness = {eligible:rows.length,ready:0,missing:0,stale:0,legacyNarrative:0,failed:this.metrics.failures};
-    for (const row of rows) {
-      const event = EventSchema.parse(decode(row.data));
-      if (!event.narrative) out.legacyNarrative++;
-      if (row.content_hash == null) out.missing++;
-      else if (row.dimension !== this.encoder.dimension || row.content_hash !== digest(eventEmbeddingText(event))) out.stale++;
-      else out.ready++;
+    const out: EventReadiness = {eligible:0,ready:0,missing:0,stale:0,legacyNarrative:0,failed:this.metrics.failures};
+    let cursor = "";
+    for (;;) {
+      const rows = await this.store.connection(db => db.rows(`SELECT ev.event_id,ev.data,v.content_hash,v.dimension FROM graph_events ev
+        LEFT JOIN graph_event_embeddings v ON v.ns=ev.ns AND v.event_id=ev.event_id AND v.model=$2
+        WHERE ev.ns=$1 AND ${LIVE} AND ev.event_id>$3 ORDER BY ev.event_id LIMIT 4096`, [namespaceKey(ns),this.key,cursor]));
+      out.eligible += rows.length;
+      for (const row of rows) {
+        const event = EventSchema.parse(decode(row.data));
+        if (!event.narrative) out.legacyNarrative++;
+        if (row.content_hash == null) out.missing++;
+        else if (row.dimension !== this.encoder.dimension || row.content_hash !== digest(eventEmbeddingText(event))) out.stale++;
+        else out.ready++;
+      }
+      if (rows.length < 4096) break;
+      cursor = String(rows.at(-1)!.event_id);
     }
     return out;
   }

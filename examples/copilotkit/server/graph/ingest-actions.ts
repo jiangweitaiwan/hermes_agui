@@ -31,7 +31,7 @@ export async function ingestAction(evolution:MemoryEvolution,ns:Namespace,id:str
   const supersede=async()=>{for(const a of artifacts.filter(a=>ingestStages.indexOf(a.stage)>=start)){const full=await queue.artifacts.get(id,a.id);if(full){full.status="superseded";await queue.artifacts.update(job,full);}}};
   if(action==="regenerate"){if(!(queue instanceof DocumentIngestor))await queue.repinForRegenerate(job);await supersede();next="pending";return;}
   if(action!=="revalidate"||stage!=="parser")throw new BotError(409,"Parser candidate required");
-  if(!usableParserRaw(last)){await supersede();next="pending";return;}
+  if(!usableParserRaw(last))throw new BotError(409,"Parser contract incompatible; Regenerate required");
   const {value,corrections,effective}=evidenceCorrections(last,source,input.corrections??[]);
   await supersede();
   await revalidate(evolution,job,source,last,value,corrections,[...effective.values()],actor);

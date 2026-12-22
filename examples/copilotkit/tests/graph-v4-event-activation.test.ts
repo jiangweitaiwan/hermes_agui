@@ -100,7 +100,7 @@ function setupFixtureStore() {
 }
 
 describe("Part 1: Event embedding, readiness, backfill idempotency, revocation", () => {
-  test("indexes event narrative, reports readiness, skips already-indexed on rerun, deletes on revoke", async () => {
+  test("indexes event summary, reports readiness, skips already-indexed on rerun, deletes on revoke", async () => {
     const f = setupFixtureStore();
     try {
       const src = mkSource(f.store, ns, "FeatureHub 快取異常由 Alice 回報並修復。");
@@ -126,10 +126,11 @@ describe("Part 1: Event embedding, readiness, backfill idempotency, revocation",
 
       // Before indexing
       expect(await idx.readiness(ns)).toEqual({ eligible: 1, ready: 0, missing: 1, stale: 0, legacyNarrative: 0, failed: 0 });
-      // First update indexes the event narrative
+      // First update indexes only the event summary
       expect(await idx.update(ns, AbortSignal.timeout(5000))).toBe(1);
       expect(embedCalls.length).toBe(1);
-      expect(embedCalls[0][0]).toContain("FeatureHub 快取異常由 Alice 回報");
+      expect(embedCalls[0][0]).toContain("Narrative: FeatureHub 快取異常\n");
+      expect(embedCalls[0][0]).not.toContain("由 Alice 回報");
       expect(await idx.readiness(ns)).toEqual({ eligible: 1, ready: 1, missing: 0, stale: 0, legacyNarrative: 0, failed: 0 });
 
       // Idempotent second update does not re-call encoder
@@ -271,7 +272,7 @@ describe("Part 3: §14.1 Spreading Fixture & EventExpander invariants", () => {
       model: "fake-v4", dimension: 3, version: "1", fingerprint: "fp-v4",
       embed: async texts => texts.map(t => {
         for (const [id, score] of Object.entries(scoreByEvent)) {
-          if (t.includes(`Event ${id} narrative`)) return vecForCosine(score);
+          if (t.includes(`Narrative: Event ${id}\n`)) return vecForCosine(score);
         }
         queryEmbedCalls++;
         return [1, 0, 0];
@@ -392,9 +393,9 @@ describe("Part 3: §14.1 Spreading Fixture & EventExpander invariants", () => {
       const encoder: Encoder = {
         model: "fake", dimension: 3, version: "1", fingerprint: "fp-edge",
         embed: async texts => texts.map(t => {
-          if (t.includes("Alpha v1 deployed")) return [0.70, 0, Math.sqrt(1 - 0.70 * 0.70)];
-          if (t.includes("Alpha v2 deployed")) return [0.20, 0, Math.sqrt(1 - 0.20 * 0.20)];
-          if (t.includes("Alpha Beta cycle")) return [0, 1, 0]; // orthogonal to q1=[1,0,0], cosine 1.0 with q2=[0,1,0]
+          if (t.includes("Narrative: Alpha v1\n")) return [0.70, 0, Math.sqrt(1 - 0.70 * 0.70)];
+          if (t.includes("Narrative: Alpha v2\n")) return [0.20, 0, Math.sqrt(1 - 0.20 * 0.20)];
+          if (t.includes("Narrative: Cycle\n")) return [0, 1, 0]; // orthogonal to q1=[1,0,0], cosine 1.0 with q2=[0,1,0]
           if (t.includes("cycle query")) return [0, 1, 0];
           return [1, 0, 0];
         }),
@@ -451,3 +452,37 @@ describe("Part 3: §14.1 Spreading Fixture & EventExpander invariants", () => {
     } finally { f.close(); }
   });
 });
+
+test("bounded keyset backfill reaches missing vectors beyond 4096 ready events and never reads old profile",async()=>{
+ const f=setupFixtureStore();
+ try {
+  const src=mkSource(f.store,ns,"FeatureHub observed stable"),subject=mkSubject("hub","FeatureHub");
+  const event:MemoryEvent={eventId:"page_00000",title:"Observation",summary:"FeatureHub observed stable",narrative:"Detailed evidence stays out of embedding",time:{timePrecision:"unknown",confidence:"uncertain"}};
+  const evidence={sourceId:src.id,sourceVersion:1,quote:src.content,quoteHash:digest(src.content),position:0,attribution:"document_reported" as const};
+  writeV5GraphSqlite(f.store.db,namespaceKey(ns),{pages:[],compilerVersion:"v5",subjects:[subject],events:[event],edges:[],attributes:[],memberships:[{eventId:event.eventId,subjectId:subject.subjectId,narrativeText:src.content,time:event.time,evidence}]},src);
+  const batches:string[][]=[];
+  const provider=new WikiGraphProvider(f.store,5000,{encoder:{model:"fixture",dimension:3,version:"1",fingerprint:"same-encoder",embed:async texts=>{batches.push(texts);return texts.map(()=>[1,0,0]);}}});
+  const index=provider.eventVectors!,key=namespaceKey(ns),db=f.store.db;
+  const addEvent=db.prepare("INSERT OR IGNORE INTO graph_events VALUES(?,?,?)");
+  const addMember=db.prepare("INSERT OR IGNORE INTO graph_event_memberships VALUES(?,?,?,?,?,?,?)");
+  const addVector=db.prepare("INSERT INTO graph_event_embeddings VALUES(?,?,?,?,?,?,?)");
+  db.exec("BEGIN");
+  try {
+   for(let i=0;i<4100;i++){
+    const current={...event,eventId:`page_${String(i).padStart(5,"0")}`};
+    addEvent.run(key,current.eventId,JSON.stringify(current));
+    addMember.run(key,current.eventId,subject.subjectId,src.id,1,evidence.quoteHash,JSON.stringify({eventId:current.eventId,subjectId:subject.subjectId,narrativeText:src.content,time:current.time,evidence}));
+    addVector.run(key,current.eventId,i<4096?index.key:JSON.stringify(["same-encoder","event-narrative-v4"]),3,"[1,0,0]",digest(eventEmbeddingText(current)),new Date().toISOString());
+   }
+   db.exec("COMMIT");
+  }catch(error){db.exec("ROLLBACK");throw error;}
+  const pending=await index.pending(ns,AbortSignal.timeout(15000));expect(pending.map(p=>p.event.eventId)).toEqual(["page_04096","page_04097","page_04098","page_04099"]);
+  expect((await index.readiness(ns))).toMatchObject({eligible:4100,ready:4096,missing:4,stale:0});
+  expect(await index.update(ns,AbortSignal.timeout(15000))).toBe(4);
+  expect(batches[0]).toHaveLength(4);expect(batches[0].every(t=>t.includes(event.summary)&&!t.includes("Detailed evidence"))).toBe(true);
+  expect((await index.readiness(ns))).toMatchObject({eligible:4100,ready:4100,missing:0,stale:0});
+  expect(await index.update(ns,AbortSignal.timeout(15000))).toBe(0);
+  db.prepare("UPDATE document_sources SET deleted=1 WHERE ns=? AND id=?").run(key,src.id);
+  expect(await index.pending(ns,AbortSignal.timeout(15000))).toEqual([]);
+ }finally{f.close();}
+},30000);

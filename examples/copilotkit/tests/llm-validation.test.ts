@@ -12,7 +12,7 @@ import type { RawSource } from "../server/graph/ingest-queue";
 
 const content = "11/3 Bob rolled back FeatureHub cache after incident. Bob drafted the postmortem.";
 const source: RawSource = { id: "00000000-0000-4000-8000-000000000001", ns: "test", version: 1, hash: "a".repeat(64), title: "golden", deleted: 0, content };
-const validWire = {
+const validWire = {events:[{"ref":"ev1","title":"Bob rolled back FeatureHub cache after incident.","summary":"Bob rolled back FeatureHub cache after incident."}],
   wikis: [
     { ref: "bob", name: "Bob", type: "person", identity: "Bob", aliases: [], quote: "Bob rolled back FeatureHub", attributes: [], states: [] },
     { ref: "hub", name: "FeatureHub", type: "system", identity: "FeatureHub", aliases: [], quote: "FeatureHub cache", attributes: [], states: [] },
@@ -79,7 +79,7 @@ for (const driver of ["vertex", "openai-compatible"] as const) test(`${driver}: 
     const wire = requests[0], system = driver === "vertex" ? wire.systemInstruction.parts[0].text : wire.messages[0].content;
     const data = driver === "vertex" ? wire.contents[0].parts[0].text : wire.messages[1].content;
     expect(system).not.toContain(malicious.content); expect(JSON.parse(data)).toEqual(malicious);
-    expect(records[0]).toMatchObject({ provider: "test", promptVersion: taskRegistry["ingest-parser"].promptVersion, schemaVersion: taskRegistry["ingest-parser"].schemaVersion, validatorVersion: "2", promptTokens: 20, completionTokens: 30 });
+    expect(records[0]).toMatchObject({ provider: "test", promptVersion: taskRegistry["ingest-parser"].promptVersion, schemaVersion: taskRegistry["ingest-parser"].schemaVersion, validatorVersion: "3", promptTokens: 20, completionTokens: 30 });
     expect(JSON.stringify(records)).not.toContain("secret-sentinel");
     expect(JSON.stringify(records)).not.toContain(malicious.content);
   } finally { vi.unstubAllEnvs(); }

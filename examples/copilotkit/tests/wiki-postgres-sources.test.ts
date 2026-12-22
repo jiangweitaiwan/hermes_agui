@@ -28,7 +28,7 @@ const url = process.env.HERMES_AGUI_TEST_RUNTIME_DATABASE_URL;
 const model: CompilerLLM = { async json(stage, value: any) {
   if (stage === "ingest-parser") {
     const text = String(value.content ?? "");
-    return {
+    return {events:[],
       wikis: [{ ref: "db", name: "資料庫", type: "concept", identity: "資料庫", aliases: [], quote: text, attributes: [{ kind: "background", text, quote: text }], states: [] }],
       narratives: [],
     };

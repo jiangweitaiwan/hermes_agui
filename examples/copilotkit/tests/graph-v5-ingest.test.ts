@@ -41,7 +41,7 @@ describe("Part 1: Graph Memory V5 Wiki-first Ingest", () => {
         if (stage === "ingest-parser") {
           const content = String(data.content);
           if (content.includes("FeatureHub 採用事件驅動架構")) {
-            return {
+            return {events:[{"ref":"ev_deploy","title":"今天 FeatureHub 部署 v2.1","summary":"今天 FeatureHub 部署 v2.1"}],
               wikis: [
                 {
                   ref: "fh",
@@ -88,7 +88,7 @@ describe("Part 1: Graph Memory V5 Wiki-first Ingest", () => {
             };
           }
           if (content.includes("發生服務中斷")) {
-            return {
+            return {events:[{"ref":"ev_outage","title":"FeatureHub 今天發生服務中斷","summary":"FeatureHub 今天發生服務中斷"}],
               wikis: [
                 {
                   ref: "fh",
@@ -112,7 +112,7 @@ describe("Part 1: Graph Memory V5 Wiki-first Ingest", () => {
             };
           }
           if (content.includes("FeatureHub Cache")) {
-            return {
+            return {events:[],
               wikis: [
                 {
                   ref: "fh",
@@ -137,7 +137,7 @@ describe("Part 1: Graph Memory V5 Wiki-first Ingest", () => {
               narratives: [],
             };
           }
-          return { wikis: [], narratives: [] };
+          return {events:[], wikis: [], narratives: [] };
         }
         if (stage === "ingest-abstractor") {
           return {
@@ -219,7 +219,7 @@ describe("Part 1: Graph Memory V5 Wiki-first Ingest", () => {
     const selfEdgeLLM: CompilerLLM = {
       async json(stage) {
         if (stage === "ingest-parser") {
-          return {
+          return {events:[{"ref":"e1","title":"Alice met Bob","summary":"Alice met Bob"}],
             wikis: [
               { ref: "a", name: "Alice", type: "person", quote: "Alice", attributes: [], states: [] },
               { ref: "b", name: "Bob", type: "person", quote: "Bob", attributes: [], states: [] },
@@ -245,7 +245,7 @@ describe("Part 1: Graph Memory V5 Wiki-first Ingest", () => {
 
     const badQuoteLLM: CompilerLLM = {
       async json() {
-        return {
+        return {events:[],
           wikis: [{ ref: "a", name: "Alice", type: "person", quote: "NOT IN SOURCE", attributes: [], states: [] }],
           narratives: [],
         };

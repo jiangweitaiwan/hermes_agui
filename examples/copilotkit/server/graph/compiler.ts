@@ -8,7 +8,7 @@ import { CompilerTimeout } from "./budgets";
 import { bounded, responseJSON } from "../llm/providers/http";
 import { callCompiler } from "../llm/validation/compiler";
 import { validatePersistence } from "../llm/validation/persistence";
-import { domainStage, requireAccepted, result, failure } from "../llm/validation/pipeline";
+import { domainStage, requireAccepted, result, failure, ValidationError, issue } from "../llm/validation/pipeline";
 import { execution, observe, withExecutionContext } from "../llm/observability";
 import { systemPrompt } from "../llm/prompts/registry";
 import { z } from "zod";
@@ -275,14 +275,31 @@ export async function compileV5(
       const ev = evidence(source, { quote: s.quote, position: s.position });
       const property = normalizeStateProperty(s.property);
       const scope = normalizeStateScope(s.scope);
+      const supporting = parsed.narratives.find(n => n.ref === s.narrativeRef)!;
+      const narrativeTime = assembled.narrativeTimes.get(s.narrativeRef)!;
+      const eventId = assembled.narrativeEventIds.get(s.narrativeRef);
+      if (!eventId) throw new Error("State requires eventId");
+      const event = assembled.events.find(e => e.eventId === eventId)!;
+      const anchor = supporting.anchorRef ? assembled.narrativeTimes.get(supporting.anchorRef)?.occurredFrom : undefined;
       const time = s.timeText
-        ? resolveTime(s.timeText, source.referenceTime)
-        : s.narrativeRef && assembled.narrativeTimes.has(s.narrativeRef)
-          ? assembled.narrativeTimes.get(s.narrativeRef)!
-          : resolveTime("", source.referenceTime);
-      const eventId = s.narrativeRef ? assembled.narrativeEventIds.get(s.narrativeRef) : undefined;
+        ? s.timeText === supporting.timeText ? narrativeTime
+          : supporting.anchorRef && !anchor ? { timePrecision: "relative" as const, confidence: "uncertain" as const, originalTimeText: s.timeText }
+          : resolveTime(s.timeText, source.referenceTime, anchor)
+        : narrativeTime.occurredFrom ? narrativeTime
+          : event.time.confidence === "certain" && !event.time.occurredTo ? event.time : narrativeTime;
+      const endOf = (t: typeof event.time) => {
+        const end = t.occurredTo ?? t.occurredFrom;
+        return end ? Date.parse(end) + (t.timePrecision === "day" ? 86400000 - 1 : 0) : undefined;
+      };
+      // A complete set of certain member observations establishes conservative bounds.
+      const memberTimes = parsed.narratives.filter(n => n.eventRef === supporting.eventRef).map(n => assembled.narrativeTimes.get(n.ref)!);
+      if (time.confidence === "certain" && time.occurredFrom && memberTimes.every(t => t.confidence === "certain" && t.occurredFrom)) {
+        const from = Math.min(...memberTimes.map(t => Date.parse(t.occurredFrom!)));
+        const to = Math.max(...memberTimes.map(t => endOf(t)!));
+        if (Date.parse(time.occurredFrom) > to || endOf(time)! < from) throw new ValidationError(result("ingest-parser",[issue("ingest-parser","domain","TEMPORAL_INVALID")]));
+      }
       const stateId = `state_${digest(
-        JSON.stringify(["v5", subject.subjectId, property, scope, s.value, time.occurredFrom ?? time.originalTimeText ?? "", ev.quoteHash]),
+        JSON.stringify(["v5", subject.subjectId, eventId, property, scope, s.value, time.occurredFrom ?? time.originalTimeText ?? "", ev.quoteHash]),
       ).slice(0, 32)}`;
       states.push(
         WikiStateClaimSchema.parse({

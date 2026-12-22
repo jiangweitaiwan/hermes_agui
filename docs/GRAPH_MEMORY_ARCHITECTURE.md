@@ -7,7 +7,7 @@ Historical V1–V5 design reports remain archival evidence only and are not oper
 
 Graph Memory operates as a single pipeline with three focused flows:
 
-1. **Ingest (Wiki-first)**: Source Admission → `ingest-parser` → `ingest-abstractor` → Canonical Knowledge Build → Wiki Render → Atomic Publication → Event Embedding (`EventVectorIndex`). No synchronous Subject Matcher is executed during ingest.
+1. **Ingest (Event-first Parser / Wiki-first storage)**: Source Admission → `ingest-parser` → `ingest-abstractor` → Canonical Knowledge Build → Wiki Render → Atomic Publication → Event Embedding (`EventVectorIndex`). No synchronous Subject Matcher is executed during ingest.
 2. **Retrieve (Event-based Spreading Activation)**: Agent `graph_memory_search(query)` or explicit `/recall` → `retrieve-parser` → `KeywordMatcher` (names + canonical aliases, zero Subject embedding) → `EventExpander` (Event vector activation + bounded BFS) → Canonical Knowledge Lookup → `retrieve-storyteller` → Revalidation → 3-section `MemoryContext` v2.
 3. **Dreaming (Asynchronous Canonical Merge)**: `WikiIdentityVectorIndex` → candidate pair discovery → `dreaming-verifier` → `dreaming-rewriter` → atomic redirect merge (`apply: true`) or proposal logging (`apply: false`).
 
@@ -27,10 +27,12 @@ Graph Memory operates as a single pipeline with three focused flows:
 ### 3.1 Ingest (Wiki-first)
 
 - **Source Admission**: Document uploads (`POST /api/graph/:botId/documents`) and Session completions (`SessionIngestor`) persist raw sources and enqueue an idempotent job (`graph_jobs` / `ingest_jobs`).
-- **Parser (`ingest-parser`)**: Extracts `wikis` (subject identity, aliases, grounded attributes, grounded states) and `narratives` (time-anchored event narratives). Validated by `validateV5ParserCandidate()` against exact source spans.
+- **Parser (`ingest-parser`)**: Extracts required `events` (ref, descriptive title, complete summary), `wikis` (subject identity, aliases, attributes, event-scoped states) and `narratives` in one call. Concept-only sources may have no events or narratives. Each event needs a narrative; State → required narrativeRef → eventRef is the sole event linkage, and the owner must participate in that narrative. Event membership derives from narrative subjects.
+- **Evidence resolver**: Validates the full unfiltered schema/refs/time first. Exact spans take precedence; a conservative deterministic presentation normalizer may recover a unique original UTF-16 span. Ambiguous repairs fail closed; session sources use exact matching only. Invalid Attribute/State quotes are individually excluded; invalid Wiki/Narrative quotes reject the Parser. Raw output remains immutable; authorized Inspector diagnostics retain original paths, category counts, repairs and exclusions as Accepted with warnings. No invalid offsets enter checkpoints or publication.
+- **Event and State assembly**: Event title/summary come exclusively from the declared Parser draft; detailed constituent narratives remain in `Event.narrative` and evidence-bearing memberships. Event time aggregates member observations independently of array order; differing known times use uncertain observation bounds (`relative` precision), with unknown endpoints never fabricated. New States require eventId and preserve their own supported observation time or Narrative time; only a uniquely certain Event instant may supply a fallback. Ingest time is never observation time. State IDs and edge semantic dedup include Event identity, preserving separate occurrences.
 - **Relation Abstractor (`ingest-abstractor`)**: Runs only when cross-subject narratives exist; produces strictly cross-subject event edges (`fact_kind = 'event'`, `state_slot_key IS NULL`, `from_subject_id <> to_subject_id`). Zero-edge events remain valid and are indexed for Event Activation.
 - **Canonical Knowledge & Publication**: `canonical-wiki-knowledge.ts` builds one deterministic projection per canonical root in `graph_canonical_wiki_knowledge`; `wiki-renderer.ts` renders that projection, with its revision marker. `graph-store.ts` writes the projection, subjects, immutable evidence, events, memberships, edges, tokens and Dreaming outbox in the existing page/job publication transaction. SQLite and PostgreSQL use the same statement generator.
-- **Event Embedding**: `EventVectorIndex` indexes active event narratives into `graph_event_embeddings` asynchronously with bounded deadlines and retryable `embedding_status`. Dreaming being disabled never blocks Ingest completion.
+- **Event Embedding**: `EventVectorIndex` indexes active event summaries into `graph_event_embeddings` asynchronously with bounded deadlines and retryable `embedding_status`. Dreaming being disabled never blocks Ingest completion.
 
 ### 3.2 Retrieve (Event-based Spreading Activation)
 
@@ -73,10 +75,19 @@ Non-Graph roles `agent_primary` (native Hermes Agent) and `graph_embedding` (vec
 
 | Table (PG / SQLite) | Owner | Purpose |
 |---|---|---|
-| `graph_event_embeddings` | `EventVectorIndex` | Event narrative similarity for Event Activation |
+| `graph_event_embeddings` | `EventVectorIndex` | Event summary similarity for Event Activation |
 | `graph_wiki_identity_embeddings` | `WikiIdentityVectorIndex` | Subject identity similarity for Dreaming candidate discovery |
 
 Retired tables `graph_embeddings`, `graph_edge_embeddings`, and `graph_compiler_namespaces` are dropped by migration `023_graph_memory_cleanup.sql`.
+
+Event vectors use exactly `queryEmbeddingTextV3(event.summary, event.time)` and the
+`event-summary-v1` text-profile suffix. Encoder fingerprint/model/dimension and Query Parser
+remain unchanged. Detailed narratives still supply activated context/Storyteller evidence.
+Old keys are never read by the new Expander. Backfill uses keyset pages of at most 4096 rows
+and vector batches of at most 32; readiness aggregates all pages. A legacy summary reindex
+is not a new Parser summary: identify provenance through source/publication artifacts, never
+through text equality. Historical summaries/data are preserved. Incompatible Parser candidates
+require explicit Regenerate; stage identity includes the new schema, validator and prompt hash.
 
 ## 5. Database Schema & Ownership Boundaries
 

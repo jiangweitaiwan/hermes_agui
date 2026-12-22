@@ -54,16 +54,17 @@ export function assembleV5Events(
   }
 
   for (const [eventRef, group] of byEventRef) {
-    const first = group[0];
-    const time = narrativeTimes.get(first.ref)!;
+    const draft = parsed.events.find(e => e.ref === eventRef);
+    if (!draft) throw new Error("Missing event draft");
+    const time = aggregateEventTime(group.map(n => narrativeTimes.get(n.ref)!));
     const eventId = `event_${digest(JSON.stringify(["v5", source.id, source.version, eventRef])).slice(0, 32)}`;
     const combinedNarrative = [...new Set(group.map(g => g.text))].join("\n").slice(0, 8000);
     events.set(
       eventId,
       EventSchema.parse({
         eventId,
-        title: first.text,
-        summary: first.text,
+        title: draft.title,
+        summary: draft.summary,
         time,
         narrative: combinedNarrative,
       }),
@@ -153,6 +154,7 @@ export async function abstractV5Relations(
         relation,
         proposal.description,
         "event",
+        eventId,
         time,
         time.occurredFrom ? null : [source.id, n.ref],
         proposal.relationType,
@@ -207,4 +209,16 @@ function legacyRelation(label: string): FactEdge["relation"] {
     "部署版本": "deployed_version",
   };
   return labels[label.normalize("NFKC").trim().toLowerCase()] ?? "related_to";
+}
+
+/** Bounds of observed member times, never an invented instant. Day is bound granularity,
+ * not a claim of continuous activity between observations; uncertain denotes coverage. */
+export function aggregateEventTime(times: MemoryEvent["time"][]): MemoryEvent["time"] {
+  const sorted = times.filter(t => t.occurredFrom).sort((a,b) => a.occurredFrom!.localeCompare(b.occurredFrom!) || JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  if (!sorted.length) return { timePrecision: "unknown", confidence: "uncertain" };
+  const same = times.every(t => JSON.stringify([t.occurredFrom,t.occurredTo,t.timePrecision,t.confidence,t.timezone]) === JSON.stringify([sorted[0].occurredFrom,sorted[0].occurredTo,sorted[0].timePrecision,sorted[0].confidence,sorted[0].timezone]));
+  if (same) return sorted[0];
+  const allKnown = sorted.length === times.length;
+  const ends = sorted.map(t => t.occurredTo ?? t.occurredFrom!).sort();
+  return { occurredFrom: sorted[0].occurredFrom, ...(allKnown ? { occurredTo: ends.at(-1) } : {}), timePrecision: "relative", confidence: "uncertain", originalTimeText: "Bounds of constituent observations; unknown endpoints are not inferred" };
 }

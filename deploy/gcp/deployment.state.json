@@ -215,6 +215,7 @@
     "hostRuntimeContract": "source-defined",
     "preserveActiveRelease": true,
     "canonicalWikiKnowledge": "required projection-only reader/writer; source-ledger schema, current grants and every namespace readiness before promotion; preserve raw evidence",
+    "eventFirstMemory": "required Parser schema 2 / validator 3 / event-first-1 checkpoints and matching source-defined Host/Runtime task contract; Event summary profile event-summary-v1 with unchanged encoder identity; fence all graph consumers and verify every authorized private/shared namespace ready=eligible, missing=stale=0 before Retrieve promotion; preserve legacy summaries, pinned releases and raw evidence; no source reparse or DB reset",
     "runtimeTools": "required signed run-bound catalog and task contract from target source; trusted allowedRuntimeTools and Host endpoint/audience; compatible Active Release and pinned work; conditional upgrade only on proven incompatibility",
     "selfHostedEmbedding": {
       "activation": "candidate-disabled",

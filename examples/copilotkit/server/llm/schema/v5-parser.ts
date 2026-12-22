@@ -17,7 +17,7 @@ export const V5WikiStateParsedSchema = quote.extend({
   scope: z.string().trim().min(1).max(120).optional(),
   timeText: z.string().max(100),
   certainty,
-  narrativeRef: ref.optional(),
+  narrativeRef: ref,
 }).strict();
 
 export const V5WikiDraftParsedSchema = quote.extend({
@@ -40,13 +40,17 @@ export const V5NarrativeParsedSchema = quote.extend({
   anchorRef: ref.optional(),
 }).strict();
 
+export const V5EventDraftSchema = z.object({ ref, title: text, summary: text }).strict();
+
 export const V5ParsedSchema = z.object({
+  events: z.array(V5EventDraftSchema).max(96),
   wikis: z.array(V5WikiDraftParsedSchema).max(96),
   narratives: z.array(V5NarrativeParsedSchema).max(96),
 }).strict();
 
 /** Provider contract: positions and defaults are resolved by code. */
 export const V5ParserLLMOutputSchema = z.object({
+  events: z.array(V5EventDraftSchema).max(96),
   wikis: z.array(
     V5WikiDraftParsedSchema.omit({ position: true }).extend({
       aliases: z.array(text).max(20).optional(),
@@ -64,7 +68,7 @@ export const V5ParserLLMOutputSchema = z.object({
     }).strict(),
   ).max(96),
 }).strict().describe(
-  "wikis: ref,name,type,identity?,aliases?,parentRef?,quote,attributes:[{kind,text,quote}],states:[{property,value,scope?,timeText?,quote,certainty,narrativeRef?}]. narratives: ref,eventRef,text,subjectRefs,timeText?,anchorRef?,quote. All top-level arrays required. Exact continuous source quotes only. No positions, reasoning, UTC timestamps or DB IDs.",
+  "events: [{ref,title,summary}] (complete grounded event descriptions, each with at least one narrative). wikis: ref,name,type,identity?,aliases?,parentRef?,quote,attributes:[{kind,text,quote}],states:[{property,value,scope?,timeText?,quote,certainty,narrativeRef}]. narratives: ref,eventRef,text,subjectRefs,timeText?,anchorRef?,quote. All top-level arrays required. Exact continuous source quotes only. No positions, reasoning, UTC timestamps or DB IDs.",
 );
 
 export type V5Parsed = z.infer<typeof V5ParsedSchema>;

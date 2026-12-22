@@ -19,7 +19,7 @@ export function validateIntegrity(publication:GraphPublication,source:RawSource)
   }
   for(const a of attributes)if(!subjectIds.has(a.subjectId))issues.push(issue(stage,"domain","REF_INVALID"));
   for(const st of publication.states ?? []){
-    if(!subjectIds.has(st.subjectId)||(st.eventId&&!eventIds.has(st.eventId)))issues.push(issue(stage,"domain","REF_INVALID"));
+    if(!subjectIds.has(st.subjectId)||!st.eventId||!eventIds.has(st.eventId)||!(publication.memberships??[]).some(m=>m.eventId===st.eventId&&m.subjectId===st.subjectId))issues.push(issue(stage,"domain","REF_INVALID"));
     if(st.time.occurredFrom&&st.time.occurredTo&&Date.parse(st.time.occurredFrom)>Date.parse(st.time.occurredTo))issues.push(issue(stage,"domain","TEMPORAL_INVALID"));
   }
   for(const m of publication.memberships ?? []){

@@ -27,7 +27,7 @@ test("brief preferences enter admission while blank, sensitive and unauthorized 
 });
 test("empty parser output completes atomically without downstream calls or publication artifacts",async()=>{
   const {queue}=fixture(),id=queue.enqueue(ns,{title:"hello",content:"Thanks!",mime:"text/plain",idempotencyKey:"one"});
-  const json=vi.fn().mockResolvedValue({wikis:[],narratives:[]});
+  const json=vi.fn().mockResolvedValue({events:[],wikis:[],narratives:[]});
   await new WikiCompiler(queue,{json},120000).processJob(ns,id);
   expect(queue.status(ns,id).state).toBe("completed");
   expect(json.mock.calls.map(c=>c[0])).toEqual(["ingest-parser"]);
@@ -36,7 +36,7 @@ test("empty parser output completes atomically without downstream calls or publi
 });
 test("invalid schema, invalid evidence and provider failures remain ingest failures",async()=>{
   const {queue}=fixture();
-  for(const [i,value] of [{wikis:[]},{wikis:[{ref:"s",name:"Bob",type:"person",quote:"absent",attributes:[],states:[]}],narratives:[]},new Error("provider unavailable")].entries()){
+  for(const [i,value] of [{wikis:[]},{events:[],wikis:[{ref:"s",name:"Bob",type:"person",quote:"absent",attributes:[],states:[]}],narratives:[]},new Error("provider unavailable")].entries()){
     const id=queue.enqueue(ns,{title:"hello",content:`Thanks ${i}`,mime:"text/plain",idempotencyKey:String(i)});
     await new WikiCompiler(queue,{json:async()=>{if(value instanceof Error)throw value;return value;}},120000).processJob(ns,id);
     expect(queue.status(ns,id).state).not.toBe("completed");
@@ -45,7 +45,7 @@ test("invalid schema, invalid evidence and provider failures remain ingest failu
 test("attribute-only knowledge skips relation LLM while retaining Wiki publication",async()=>{
   const {queue}=fixture(),content="Cache uses TTL",id=queue.enqueue(ns,{title:"cache",content,mime:"text/plain",idempotencyKey:"one"});
   const source=queue.source(queue.claim(ns)!);
-  const json=vi.fn().mockResolvedValue({wikis:[{ref:"s",name:"Cache",type:"concept",identity:"Cache",quote:content,attributes:[{kind:"design",text:content,quote:content}],states:[]}],narratives:[]});
+  const json=vi.fn().mockResolvedValue({events:[],wikis:[{ref:"s",name:"Cache",type:"concept",identity:"Cache",quote:content,attributes:[{kind:"design",text:content,quote:content}],states:[]}],narratives:[]});
   const publication=await compileV5(queue,{json},ns,source,AbortSignal.timeout(5000));
   expect(json.mock.calls.map(c=>c[0])).toEqual(["ingest-parser"]);
   expect(publication.pages).toHaveLength(1);expect(publication.edges).toEqual([]);

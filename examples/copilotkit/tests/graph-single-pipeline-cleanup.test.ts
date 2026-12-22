@@ -70,7 +70,7 @@ describe("Graph Memory Single Pipeline Cleanup MVP", () => {
     const compilerLLM: CompilerLLM = {
       async json(stage) {
         if (stage === "ingest-parser") {
-          return {
+          return {events:[],
             wikis: [{
               ref: "w1",
               name: "Orion",
@@ -142,7 +142,7 @@ describe("Graph Memory Single Pipeline Cleanup MVP", () => {
     const compilerLLM: CompilerLLM = {
       async json(stage) {
         if (stage === "ingest-parser") {
-          return {
+          return {events:[{"ref":"e1","title":"Alice restarted Gateway","summary":"Alice restarted Gateway"}],
             wikis: [
               { ref: "a", name: "Alice", type: "person", quote: "Alice restarted Gateway.", attributes: [], states: [] },
               { ref: "g", name: "Gateway", type: "system", quote: "Alice restarted Gateway.", attributes: [], states: [] },

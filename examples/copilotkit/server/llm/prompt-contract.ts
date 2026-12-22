@@ -36,7 +36,7 @@ export function schemaView(stage: string) {
   if (!Object.hasOwn(schemas, stage)) throw new Error("Unknown schema task");
   const schema = outputSchema(schemas[stage]);
   return {
-    task: stage, schemaVersion: 1, validatorVersion, schema, examples: [], schemaHash: textHash(JSON.stringify(schema)),
+    task: stage, schemaVersion: stage === "ingest-parser" ? 2 : 1, validatorVersion, schema, examples: [], schemaHash: textHash(JSON.stringify(schema)),
     projectionWarning: "Provider projection omits Zod refinements and semantic constraints. Code-defined; readonly.",
     checks: {
       output: "Deployed Zod schema",

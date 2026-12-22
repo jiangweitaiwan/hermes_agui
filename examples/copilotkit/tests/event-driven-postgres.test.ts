@@ -35,7 +35,7 @@ test.skipIf(!source||!python).each([false,true])("Host postcommit drives both ta
   const queue=new PostgresDocumentIngestor(store);
   const ns={projectId:"project",principal:randomUUID(),botId:"bot",visibility:"bot_private" as const};
   const model:CompilerLLM={async json(stage,value:any){
-    if(stage==="ingest-parser")return {wikis:[{ref:"db",name:"資料庫",type:"concept",identity:"資料庫",aliases:[],quote:value.content,attributes:[{kind:"background",text:value.content,quote:value.content}],states:[]}],narratives:[]};
+    if(stage==="ingest-parser")return {events:[],wikis:[{ref:"db",name:"資料庫",type:"concept",identity:"資料庫",aliases:[],quote:value.content,attributes:[{kind:"background",text:value.content,quote:value.content}],states:[]}],narratives:[]};
     return {edges:[]};
   }};
   process.env.EVENT_WORKER_TOKEN="worker-fixture-"+"c".repeat(32);

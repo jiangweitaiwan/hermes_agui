@@ -35,7 +35,7 @@ export const taskRegistry: Readonly<Record<string, TaskContract>> = Object.freez
     "retrieve-storyteller": "graph_story",
     "dreaming-verifier": "graph_matcher",
     "dreaming-rewriter": "graph_parser",
-  }).map(([id, role]) => [id, Object.freeze({ role, schemaVersion: 1, promptVersion: "1", validatorVersion: "1" })]),
+  }).map(([id, role]) => [id, Object.freeze({ role, schemaVersion: id === "ingest-parser" ? 2 : 1, promptVersion: "1", validatorVersion: "3" })]),
 ));
 export class ModelRegistry {
   readonly config:RegistrySettings;
@@ -109,7 +109,7 @@ export function canonical(value:unknown):string {
 export function validateTaskContracts(tasks:Readonly<Record<string,TaskContract>>):void {
   for(const [id,task] of Object.entries(tasks)){
     promptFor(id,task.promptVersion);
-    if(task.schemaVersion!==1 || task.validatorVersion!=="1" || !schemas[id] || task.role!==taskRegistry[id]?.role)throw new Error("Invalid task contract");
+    if(task.schemaVersion!==taskRegistry[id]?.schemaVersion || task.validatorVersion!==taskRegistry[id]?.validatorVersion || !schemas[id] || task.role!==taskRegistry[id]?.role)throw new Error("Invalid task contract");
     outputSchema(schemas[id]);
   }
   if(Object.keys(taskRegistry).some(id=>!tasks[id]))throw new Error("Missing task contract");

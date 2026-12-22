@@ -137,6 +137,28 @@ from discovery. The manifest's 2048 baseline is the existing source compatibilit
 not an assertion about live schema or production inventory. BGE-M3/1024 is **candidate-disabled**;
 candidate gates do not authorize activation or routine creation of candidate infrastructure.
 
+Event-first Parser deployment requires a matched Host task contract and all Graph module
+writers/readers (Runtime, Worker and actual scheduler/job images). The current Parser requires
+`events/wikis/narratives` and event-bound State narrative refs; validator 3 and schema 2 are
+incompatible with old Parser checkpoints/releases. Publish a new compatible release through
+the existing control path; never mutate pinned historical snapshots. Old Parser candidates
+need Regenerate, while compatible candidates can Revalidate without another model call.
+
+Before switching Retrieve to `event-summary-v1`, use the existing maintenance fence/leases
+and inventory every private/shared namespace, Event/source counts, active encoder fingerprint,
+old/new keys, pending and historical embedding retry jobs and available capacity. Run the
+existing `event-vectors` and `event-readiness` CLI per authorized namespace with its actual
+encoder/dimension. Scans use bounded 4096-row keyset pages and 32-vector batches. Record
+eligible/ready/missing/stale/failed per namespace, plus legacy-summary coverage classified
+from publication/source artifact versions (absence of new provenance remains legacy/unknown).
+Legacy backfill embeds existing summary text; it does not create a complete Event-first summary.
+Do not reparse sources, delete old vectors or reset data as part of ordinary reindexing.
+Open new Retrieve only when ready=eligible and missing=stale=0 throughout the intended scope,
+failed work is resolved, and all serving readers/writers use the same profile and release.
+Otherwise keep maintenance and report the incomplete namespace coverage. Rollback requires
+old code/key coverage AND artifact/new-publication compatibility, not only changing a suffix.
+No production deployment or coverage is implied by repository test results.
+
 Keep Dreaming `enabled`/`apply`, provider tuning and published prompt/release pins. Managed
 OpenRouter is conditional on approved config: use its dedicated `credentialSecret` resource and
 capabilities; only management Runtime needs secretVersionAdder, approved consumers need

@@ -24,7 +24,7 @@ test("review retains source and normalized issues without automatic retry; never
       f.store.db.prepare("UPDATE ingest_jobs SET available=0 WHERE id=?").run(id);
       await compiler.processJob(ns,id);
       const job=f.queue.status(ns,id),validation=JSON.parse(job.error!);
-      expect(validation).toMatchObject({verdict:"rejected",stage:"ingest-parser",validatorVersion:"2"});
+      expect(validation).toMatchObject({verdict:"rejected",stage:"ingest-parser",validatorVersion:"3"});
       expect(validation.issues.some((i:any)=>i.code==="SPAN_INVALID")).toBe(true);
       expect(job.state).toBe("failed");expect(job.attempt).toBe(1);
       expect(await f.queue.graphSubjects(ns)).toEqual([]);

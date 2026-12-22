@@ -32,13 +32,13 @@ async function fixture(pg=false,model:any=fixtureModel(),databaseUrl=url) {
  cleanup.push(async()=>{await evolution.close();await store.close();rmSync(root,{recursive:true,force:true});});
  return {queue,ns,add,evolution,store};
 }
-const repeated={wikis:[{ref:"a",name:"Alice",type:"person",identity:"Alice",aliases:[],quote:"Alice",attributes:[],states:[]}],narratives:[]};
+const repeated={events:[],wikis:[{ref:"a",name:"Alice",type:"person",identity:"Alice",aliases:[],quote:"Alice",attributes:[],states:[]}],narratives:[]};
 // Simulate the historical validator verdict while retaining its complete provider output.
 async function legacyReview(){
  await captureGeneration(JSON.stringify(repeated),{provider:"fixture",model:"legacy-parser",durationMs:1});
  throw new ValidationError({...result("ingest-parser",[{...issue("ingest-parser","evidence","SEMANTIC_UNCERTAIN","needs_review"),path:"wikis[0].evidence",details:{candidatePositions:[0,6]}}]),validatorVersion:"1"});
 }
-const empty={wikis:[],narratives:[]};
+const empty={events:[],wikis:[],narratives:[]};
 function registry(retries=2,reasoning?:unknown) {
  return {version:1,providers:[{id:"openrouter",driver:"openai-compatible",baseUrl:"https://openrouter.ai/api/v1",keyEnv:"FIXTURE_KEY",capabilities:["structured_output"]}],models:["graph_parser","graph_matcher","graph_relations"].map(alias=>({alias,provider:"openrouter",model:"vendor/model",timeoutMs:3000,retries,maxTokens:32768,fallback:[],...(reasoning?{reasoning}:{})}))};
 }
@@ -251,17 +251,19 @@ test("version 1 checkpoints invalidate parser and relations together",async()=>{
  });
  await execute();await execute();expect(calls).toEqual(["parser","relation_abstractor"]);
  const artifacts=await f.queue.artifacts.list(id);
- expect(artifacts.filter(a=>a.validatorVersion==="2")).toHaveLength(2);
+ expect(artifacts.filter(a=>a.validatorVersion==="3")).toHaveLength(2);
  expect((await f.queue.artifacts.get(id,oldParser.id))?.checkpoint).toEqual({legacy:true});
 });
 
-for(const raw of [null,"{",JSON.stringify({subjects:[]})])test(`legacy raw ${raw}: Revalidate schedules Parser when raw is unavailable or schema-invalid`,async()=>{
+for(const raw of [null,"{",JSON.stringify({subjects:[]})])test(`legacy raw ${raw}: Revalidate requires explicit Regenerate for unavailable or incompatible raw`,async()=>{
  const f=await fixture(false,{async json(){return legacyReview();}}),id=await f.add("Alice Alice");
  await f.evolution.worker.processJob(f.ns,id);
  const old=(await f.queue.artifacts.list(id)).find(a=>a.stage==="parser")!;
  const {claimInspection,finishInspection}=await import("../server/graph/ingest-inspector-store");
  const lease=await claimInspection(f.queue,f.ns,id,1);old.rawOutput=raw;await f.queue.artifacts.update(lease,old);await finishInspection(f.queue,lease,"needs_review");
- await ingestAction(f.evolution,f.ns,id,"revalidate",{expectedSourceVersion:1,artifactId:old.id},"owner");
+ await expect(ingestAction(f.evolution,f.ns,id,"revalidate",{expectedSourceVersion:1,artifactId:old.id},"owner")).rejects.toThrow("Regenerate required");
+ expect((await f.queue.artifacts.get(id,old.id))?.status).toBe("needs_review");
+ await ingestAction(f.evolution,f.ns,id,"regenerate",{expectedSourceVersion:1,artifactId:old.id},"owner");
  expect((await f.queue.status(f.ns,id)).state).toBe("pending");
  expect((await f.queue.artifacts.get(id,old.id))?.status).toBe("superseded");
  let calls=0;const {WikiCompiler}=await import("../server/graph/compiler");

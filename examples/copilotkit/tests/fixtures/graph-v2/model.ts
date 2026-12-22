@@ -20,9 +20,9 @@ export function fixtureModel(): CompilerLLM {
           : text !== meeting && ref === "access" ? [{kind:"component_property",text:"存取層支援版本回滾",...span("FeatureHub 的存取層支援版本回滾")}] : [],
         states: [],
       }));
-      if (text !== meeting) return {wikis,narratives:[]};
+      if (text !== meeting) return {events:[],wikis,narratives:[]};
       const narrative = (ref:string,quote:string,subjectRefs:string[],timeText:string,anchorRef?:string) => ({ref,text:quote,subjectRefs,timeText,eventRef:"incident",...(anchorRef?{anchorRef}:{}),...span(quote)});
-      return {wikis,narratives:[
+      return {events:[{ref:"incident",title:"搜尋推薦服務延遲與回滾",summary:meeting}],wikis,narratives:[
         narrative("meeting","11/3，會議中，Alice 報告上週搜尋推薦服務的延遲飆高",["alice","search"],"11/3"),
         narrative("cause","上週搜尋推薦服務的延遲飆高，原因是 FeatureHub 的快取失效",["cache","search"],"上週"),
         narrative("rollback","隔天 Bob 把 FeatureHub 回滾到舊版，延遲隨即恢復",["bob","hub","search"],"隔天","meeting"),

@@ -62,7 +62,7 @@ test("document wiki attributes reach signed ordinary/delegated AG-UI runs withou
     const ns = { principal: "owner", projectId: "project", visibility: "bot_private" as const, botId: "a" };
     queue.enqueue(ns, { title: "Database policy", mime: "text/plain", content: "database reference confirmed", idempotencyKey: "doc" });
     await new WikiCompiler(queue, { async json(stage) {
-      if (stage === "ingest-parser") return {
+      if (stage === "ingest-parser") return {events:[],
         wikis: [{ ref: "db", name: "database", type: "concept", identity: "Database", aliases: [], quote: "database reference confirmed", attributes: [{ kind: "background", text: "database reference confirmed", quote: "database reference confirmed" }], states: [] }],
         narratives: [],
       };

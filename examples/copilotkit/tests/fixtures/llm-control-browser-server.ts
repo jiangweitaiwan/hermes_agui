@@ -68,7 +68,7 @@ const application=createApplication({}, {managedRun:managedRunPreparation(store)
     templates:[{id:"native",name:"Native",harness:"hermes",model:"legacy-ignored",provider:"legacy",llmManaged:true,skills:[],toolsets:["todo"]}]}});
 await application.ready;
 auth=application.management!.auth;
-const handle=controlApi(store,auth,{token:async()=>"local-playground-fixture",transport:async()=>Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:JSON.stringify({wikis:[],narratives:[]})}]}}]})});
+const handle=controlApi(store,auth,{token:async()=>"local-playground-fixture",transport:async()=>Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:JSON.stringify({events:[],wikis:[],narratives:[]})}]}}]})});
 const wiki=new PostgresWikiStore(url.href,new FilesystemGraphObjects(root));
 const queue=new PostgresDocumentIngestor(wiki);queue.useReleases(store);await queue.ready();
 async function syntheticJob(){
