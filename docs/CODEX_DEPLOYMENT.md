@@ -1,5 +1,19 @@
 # Hermes AG-UI — Codex Deployment Protocol
 
+## Start here — choose the task
+
+- **Deploy an existing commit:** follow this protocol in order. Read the target's
+  [Desired State](../deploy/gcp/deployment.state.json) first, then its single
+  `releaseNote` (context only, if present). Discover live state; load only applicable
+  operation runbooks. Do not edit deployment specifications to make discovery pass.
+- **Implement a change:** start with [Deployment change workflow](deployment/CHANGE_WORKFLOW.md).
+  Read the latest deployment report(s) for the affected environment before changing the
+  deployment contract. Update the desired state and a separate version note when needed.
+  Do not modify this protocol for a release-specific requirement.
+
+This file is the stable, version-independent deployment entry point. Change it only when
+the general deployment procedure changes.
+
 ## 1. Principles and scope
 
 GitHub runs application CI; Codex performs an explicitly authorized deployment using native
@@ -17,12 +31,13 @@ DSL, deployment journal, recovery state machine, generated credentials or GitHub
 
 | Input | Authority and use |
 |---|---|
-| This protocol | Current general deployment procedure, updated in place |
-| [Desired State](../deploy/gcp/deployment.state.json) + exact target source | Managed topology, compatibility/activation, required config and operation index |
+| This protocol | Stable general deployment procedure; not release notes |
+| [Desired State](../deploy/gcp/deployment.state.json) + exact target source | Managed topology, compatibility/activation, required config, current release-note pointer and operation index |
+| Current `releaseNote` | Target-specific change context and risks; not an execution sequence or permission to mutate |
 | Observed State | Fresh GCP/DB/Vercel queries in this deployment, never copied into desired as an inventory |
 | Indexed conditional operations | Detailed probes and necessary state conversion only |
 | [Graph smoke](deployment/smoke/graph-memory.md) and target tests | Current affected functional verification |
-| `docs/deployments/` | Immutable historical evidence only; never control/recovery inputs |
+| [Deployment reports](deployments/README.md) | Last recorded deployment baseline for authors of changes; never live state or control/recovery inputs |
 | Git history | Historical specifications; no historical upgrade chain is required |
 
 Managed topology/config requirements are reconciled; preserved settings include numeric secret
@@ -31,7 +46,16 @@ contract change requires otherwise. Unknown resources/fields are report-only, ne
 Missing desired activation is unresolved, not permission to choose a target. Private redacted
 observations/plans may live in ignored `work/deployment/`; they are not an authoritative store.
 
-## 3. Authentication and authorization
+## 3. Resolve target and test evidence
+
+Resolve the authorized exact commit and latest requested branch with Git; confirm clean tree
+and inspect applicable AGENTS.md before running preflight or exporting target context.
+Read that commit's manifest and linked current release note. Inspect only relevant source
+contracts (parsers, Dockerfiles, migrations, grants, task contract and tests). Collect trusted exact-source CI evidence here; perform any missing required tests after
+comparison and planning (step 8), before production writes. Follow current CI docs-only policy; JSON/specification
+changes outside that policy do not become docs-only merely because no application logic changed.
+
+## 4. Authentication and authorization
 
 Use the environment OIDC GCP identity via ADC/gcloud: select `GCP` in `OIC_MANIFEST_PATH`
 and preserve credential bindings. Verify the actual principal; do not assume a historical
@@ -42,49 +66,21 @@ Read target environment values from Desired State (these exports select context,
 of existing resources):
 
 ```bash
-export GCP_PROJECT=copilotkit-ag-ui GCP_REGION=asia-east1
-export IMAGE_PREFIX=asia-east1-docker.pkg.dev/copilotkit-ag-ui/hermes
-export BUILD_SOURCE_BUCKET=copilotkit-ag-ui-hermes-data
-bash scripts/deploy/preflight.sh
+state=deploy/gcp/deployment.state.json
+export GCP_PROJECT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["environment"]["project"])' "$state")"
+export GCP_REGION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["environment"]["region"])' "$state")"
+export IMAGE_PREFIX="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["environment"]["imagePrefix"])' "$state")"
+export BUILD_SOURCE_BUCKET="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["environment"]["buildSourceBucket"])' "$state")"
 ```
 
 Confirm required read-only inventory, registry reads, Cloud Build submission, Run service/job
 updates/invocation, logging, Tasks/Scheduler and scoped secret access actually work. Do not
 escalate IAM to bypass a denied probe. Resolve missing authorization before dependent writes.
 
-## 4. Resolve target and test evidence
-
-Resolve the authorized exact commit and latest requested branch with Git; confirm clean tree
-and inspect applicable AGENTS.md. Read that commit's manifest, parsers, Dockerfiles, migrations,
-grants, task contract and tests. Trusted Basic CI PASS for the exact source may be reused;
-otherwise run `bash scripts/test.sh`. Follow current CI docs-only policy; JSON/specification
-changes outside that policy do not become docs-only merely because no application logic changed.
-
-Prepare an isolated PM environment and locked Node dependencies when needed:
-
-```bash
-export HERMES_HOME="$PWD/work/test-home" HERMES_RUNTIME_DIR="$PWD/work/test-tools"
-python3 -m pm.build_env --source . --out "$PWD/work/test-env" \
-  --extra agui --extra agui-cloud --group dev --group test
-export HERMES_PYTHON="$PWD/work/test-env/bin/python"
-(cd examples/copilotkit && npm ci --ignore-scripts --no-audit --no-fund)
-```
-
-Use disposable local pgvector PostgreSQL 17, user `hermes`, database `postgres`, loopback
-port and an existing Unix socket directory under `/tmp/` or `/var/run/`
-(the Python DB fixtures enforce these locations). Set `AGUI_LLM_TEST_ADMIN_URL`,
-`HERMES_AGUI_TEST_DB_SOCKET`, `CI_EVIDENCE_DIR`. Never target Cloud SQL with tests.
-`bash scripts/test.sh` is Basic CI; `bash scripts/acceptance.sh` is manual full acceptance
-(including browser and dependency audits). Schema changes additionally need migration integrity
-and disposable PG checks; major cross-component changes need affected integration/acceptance.
-Use `scripts/run_tests.sh` for Python. The shared entry creates/drops its own
-`agui_test_<uuid>` Node DB; the explicit local `postgres` connection remains administration-only
-and URL query overrides are rejected. Old script aliases are application-only forwarders.
-Skipped gates are not PASS.
-
 ## 5. Discover Observed State
 
-Run preflight from the resolved target with explicit project/region. It is read-only and emits
+Run `bash scripts/deploy/preflight.sh` once from the resolved target with explicit project/region.
+It is read-only and emits
 selected metadata/secret **references**, not literal env. Privately inspect config content and
 full native descriptions through approved access; never log secrets. Retain only redacted evidence.
 
@@ -131,41 +127,15 @@ entrypoints and config mounts; Runtime/Worker retain production/require-existing
 worker flags, Tasks audience and token contracts. Inspect the migration Job's mounted owner
 script, DSN references and image/tag assumptions independently before use.
 
-Current compatibility is source-derived. Canonical projection-only knowledge and signed Runtime
-tools require matched contracts/readiness. Actual Active Release and embedding identity come
-from discovery. The manifest's 2048 baseline is the existing source compatibility expectation,
-not an assertion about live schema or production inventory. BGE-M3/1024 is **candidate-disabled**;
-candidate gates do not authorize activation or routine creation of candidate infrastructure.
-
-Event-first Parser deployment requires a matched Host task contract and all Graph module
-writers/readers (Runtime, Worker and actual scheduler/job images). The current Parser requires
-`events/wikis/narratives` and event-bound State narrative refs; validator 3 and schema 2 are
-incompatible with old Parser checkpoints/releases. Publish a new compatible release through
-the existing control path; never mutate pinned historical snapshots. Old Parser candidates
-need Regenerate, while compatible candidates can Revalidate without another model call.
-
-Before switching Retrieve to `event-summary-v1`, use the existing maintenance fence/leases
-and inventory every private/shared namespace, Event/source counts, active encoder fingerprint,
-old/new keys, pending and historical embedding retry jobs and available capacity. Run the
-existing `event-vectors` and `event-readiness` CLI per authorized namespace with its actual
-encoder/dimension. Scans use bounded 4096-row keyset pages and 32-vector batches. Record
-eligible/ready/missing/stale/failed per namespace, plus legacy-summary coverage classified
-from publication/source artifact versions (absence of new provenance remains legacy/unknown).
-Legacy backfill embeds existing summary text; it does not create a complete Event-first summary.
-Do not reparse sources, delete old vectors or reset data as part of ordinary reindexing.
-Open new Retrieve only when ready=eligible and missing=stale=0 throughout the intended scope,
-failed work is resolved, and all serving readers/writers use the same profile and release.
-Otherwise keep maintenance and report the incomplete namespace coverage. Rollback requires
-old code/key coverage AND artifact/new-publication compatibility, not only changing a suffix.
-No production deployment or coverage is implied by repository test results.
-
-Keep Dreaming `enabled`/`apply`, provider tuning and published prompt/release pins. Managed
-OpenRouter is conditional on approved config: use its dedicated `credentialSecret` resource and
-capabilities; only management Runtime needs secretVersionAdder, approved consumers need
-secretAccessor. IAM changes require authorization. No ambient-key fallback or new identity
-framework. The source uses a 60-second process credential cache; validation/version reads go
-directly to Secret Manager and in-flight runs may retain pinned credentials. See scoped
-[LLM operations](llm-management-console-operations.md). Unresolved target choice is BLOCKED.
+Resolve compatibility, activation and required readiness from the manifest and exact target source.
+Discover the actual Active Release, model/embedding identity, and configuration; never derive
+authorization from a deployed resource, a report or a source default. Preserve an existing
+approved active space and user settings. A mismatch with the desired contract must be
+investigated and, when necessary, blocked; do not implicitly initialize a new space or roll back.
+Conditional feature state, special conversion gates and concrete probes belong in the
+manifest's referenced operation runbooks, not here. Use scoped
+[LLM management operations](llm-management-console-operations.md) when relevant and preserve
+published snapshots, tuning, pins and trusted configuration.
 
 ## 7. Compare and plan
 
@@ -189,17 +159,43 @@ This may be a short Markdown table or private working JSON, not a new permanent 
 Types may combine. Operation status is SATISFIED (proven postconditions → skip), REQUIRED
 (supported difference → plan authorized procedure), BLOCKED (known failed prerequisite) or
 UNKNOWN (insufficient evidence). UNKNOWN/BLOCKED forbid related mutation/promotion; stop the
-whole deployment when shared dependencies cannot be excluded. Read only the manifest's probe
-summary for satisfied operations. Load full runbooks for REQUIRED or blocker clarification;
-never load historical reports/upgrade chains as control inputs.
+whole deployment when shared dependencies cannot be excluded. Use the manifest's short probe/completion summary to establish SATISFIED when fresh evidence
+suffices. If the probe needs details, load the referenced runbook's read-only section; load the
+apply section only for REQUIRED operations. Never load historical upgrade chains as control inputs.
 
 ## 8. Test and build
+
+Reuse trusted Basic CI PASS for the exact source where applicable; otherwise run the required
+checks before production mutation. A verified no-op does not require new builds or production
+smoke writes.
+
+Prepare an isolated PM environment and locked Node dependencies when needed:
+
+```bash
+export HERMES_HOME="$PWD/work/test-home" HERMES_RUNTIME_DIR="$PWD/work/test-tools"
+python3 -m pm.build_env --source . --out "$PWD/work/test-env" \
+  --extra agui --extra agui-cloud --group dev --group test
+export HERMES_PYTHON="$PWD/work/test-env/bin/python"
+(cd examples/copilotkit && npm ci --ignore-scripts --no-audit --no-fund)
+```
+
+Use disposable local pgvector PostgreSQL 17, user `hermes`, database `postgres`, loopback
+port and an existing Unix socket directory under `/tmp/` or `/var/run/`
+(the Python DB fixtures enforce these locations). Set `AGUI_LLM_TEST_ADMIN_URL`,
+`HERMES_AGUI_TEST_DB_SOCKET`, `CI_EVIDENCE_DIR`. Never target Cloud SQL with tests.
+`bash scripts/test.sh` is Basic CI; `bash scripts/acceptance.sh` is manual full acceptance
+(including browser and dependency audits). Schema changes additionally need migration integrity
+and disposable PG checks; major cross-component changes need affected integration/acceptance.
+Use `scripts/run_tests.sh` for Python. The shared entry creates/drops its own
+`agui_test_<uuid>` Node DB; the explicit local `postgres` connection remains administration-only
+and URL query overrides are rejected. Old script aliases are application-only forwarders.
+Skipped gates are not PASS.
 
 Derive complete transitive inputs at target and candidate source commits from
 `deploy/gcp/cloudbuild.llm-images.yaml`, Dockerfiles, COPY/ADD contexts, ignore rules, locks,
 base identities, PM inputs, shared contracts and registry source. Host packages Node contracts;
-Runtime directory changes may affect Host. Runtime embeds frontend assets: frontend-only GCP
-skip requires verified embedded/API compatibility, otherwise Runtime is affected. Current
+Runtime directory changes may affect Host. Where backend images embed frontend assets, a frontend-only GCP skip requires verified
+embedded/API compatibility; otherwise the affected backend must be reconciled. Current
 source task packaging is a single contract; derive its fingerprint rather than copying history.
 Documentation outside effective build inputs needs no image build. Unknown equivalence or
 registry provenance requires build, even if image tags look current.
@@ -215,8 +211,8 @@ bash scripts/deploy/build.sh
 Use one committed source for both application images; keep Build ID and immutable
 `image@sha256:...`. Reuse a digest only with trusted Build source/provenance, complete input
 equivalence and applicable test evidence; tags alone are insufficient. The existing dual-image
-build stays intact, but building both never implies updating every resource. Candidate embedding
-has its own indexed gates/build definition; it is not a default third image build.
+build stays intact, but building both never implies updating every resource. Independently built optional services use their own manifest build definitions and gates;
+never build or activate them merely because the application images changed.
 
 ## 9. Database migration and standard rollout
 
@@ -266,23 +262,13 @@ and preserve immutable history. No migration invocation when ledger/schema/grant
 Legacy ledger adoption/null checksum handling requires verified owner review through existing
 migrator checks, never manual history fabrication or assuming a fresh DB.
 
-**Supported source boundary:** pending single-pipeline cleanup SQL refuses retired nonempty
-vectors, legacy compiler generations and state/self-loop edges. Read pending SQL guards and
-probe actual data first. Such source states are BLOCKED / needs review, not authorization for
-the reset tool mentioned in SQL. No non-destructive conversion is proven here. Preserve data;
-request a separately reviewed migration strategy. Historical SQL/checksums are never edited.
-
-Apply only missing effective privileges for current schema/consumers. Historical
-`database-grants.sql` still mentions retired tables; do **not** replay it wholesale after cleanup.
-Derive owner-reviewed GRANT statements for existing objects from current schema and callers;
-retain Host grants, ingest artifact/call-budget privileges, LLM control and event-delivery
-functions, canonical table and receipt grants as applicable. Host's optional
-`AGUI_APPLY_DATABASE_GRANTS=true` path filters Host statements; it is not a Runtime grants tool.
-Verify role LOGIN and effective privileges afterward. Migration does not imply data repair,
-config activation or release publication; decide each separately via the index.
-For pending event-membership/evidence schema, drain old writers and retain immutable evidence
-grants, outbox/Tasks and ACLs; never guess historical multi-source membership, reingest history
-or delete old keys to satisfy migration.
+Respect source migration guards and manifest unsupported-source boundaries. A rejected
+source state needs owner review and a separately approved conversion, never an automatic
+reset. Apply only missing effective privileges for existing schema/consumers; do not replay
+historical grants wholesale. Derive owner-reviewed grants from current source and verify
+effective role LOGIN and privileges. Drain incompatible writers and preserve immutable
+evidence, delivery state and ACLs. Migration does not imply data repair, activation or
+publication; decide each independently using the manifest and relevant runbooks.
 
 For compatible image-only differences use native commands with explicit context, keeping all
 other settings:
@@ -306,7 +292,7 @@ Host completion flag remains absent/disabled unless explicitly configured. Where
 needs completion, invoke the existing completion Job only with authorization and verify terminal
 success; no schedule change is required.
 
-Vercel production frontend is separate from Cloud Run. Desired branch `main` auto-deploys:
+The frontend deployment is separate from Cloud Run. Use the provider and branch in Desired State:
 verify the connected project, deployed exact commit, public variables/backend URL and API
 compatibility. `npm run build` proves only local build. Missing access/linkage/evidence means
 frontend deployment NOT_COMPLETED. Never add backend credentials to public Vite variables.
@@ -316,16 +302,16 @@ frontend deployment NOT_COMPLETED. Never add backend credentials to public Vite 
 The manifest is the sole operation index; detailed probes/procedures/postconditions are in
 its referenced runbooks. First inspect each index summary; do not replay operations because
 of a version number, pending migration name or old report. Evaluate after prerequisite schema
-probes; only REQUIRED or unresolved operations enter context. SATISFIED operations stay skipped.
+probes; when the summary is insufficient, read the runbook's read-only section. Only REQUIRED
+operations enter the apply plan; SATISFIED operations stay skipped.
 
 Order required actions by actual dependencies: authorize/backup/fence/drain → pending schema
-and current grants → necessary control/config conversion → canonical/index readiness → matched
+and current grants → necessary control/config conversion → required data/index readiness → matched
 consumers → functional verification → safe reopen. The index's phases are boundaries, not an
 execution engine; empty `dependencies` means no unconditional operation-to-operation dependency.
 If a readiness CLI requires a compatible managed release, resolve the independently required
-release conversion first under fences and repeat discovery. An approved embedding activation
-must precede final consumer policy/index verification; it never follows automatically from a
-candidate service definition. Resolve combined-operation compatibility in the concrete plan;
+release conversion first under fences and repeat discovery. Any explicitly authorized feature activation must precede dependent consumer verification;
+it never follows automatically from a candidate resource definition. Resolve combined-operation compatibility in the concrete plan;
 unknown/shared dependency or incompatible mixed state stops promotion.
 
 ## 11. Rediscover and verify
@@ -357,14 +343,14 @@ writes. A closed admission fence does not stop all in-flight readers/writers.
 
 After interruption reread target/desired and rediscover live state; never resume from a report
 or journal. Proven matching builds → REUSE; healthy updated Runtime → SKIP; differing compatible
-Worker → UPDATE; matching ledger/schema/grants → SKIP migration; incomplete projection readiness
-→ required repair. Unknown fence/ledger/probe or partial incompatible cutover → BLOCKED until
+Worker → UPDATE; matching ledger/schema/grants → SKIP migration; incomplete required readiness
+→ evaluate the relevant operation. Unknown fence/ledger/probe or partial incompatible cutover → BLOCKED until
 diagnosed with relevant read-only probes. Never blindly resume delivery or repeat publication.
 
 Native revision rollback is allowed only with verified old code against **current** schema,
 config, release/pins, tools and task contracts. Prefer forward fix after additive changes.
-No automatic schema downgrade, destructive cleanup or DB/object restore. Nonempty 1024 vectors
-forbid pointer-only embedding rollback; follow the indexed operation's recovery limits.
+No automatic schema downgrade, destructive cleanup or DB/object restore. Follow the applicable
+operation's recovery limits; a pointer-only rollback is not a valid incompatible state conversion.
 
 ## 13. Deployment reports
 
@@ -373,8 +359,8 @@ history or fabricate a live report for specification work. Status: DEPLOYED, NO_
 or NOT_COMPLETED. Include targetSha/time/types, built/reused immutable digests and provenance/test
 evidence, observed/desired resource actions, updatedResources, migration/config/operation
 results/order, skipReasons, revisions/traffic/ledger checksums, preserved controls, CI/health/
-smoke status and limitations. No credentials, DSNs, raw artifacts or secret values. The next
-deployment uses fresh discovery, not this report as an upgrade/recovery input.
+smoke status and limitations. No credentials, DSNs, raw artifacts or secret values. The next deployment uses fresh discovery, not this report as an upgrade/recovery input.
+Authors planning later contract changes use these reports as the historical baseline.
 
 ## 14. Fresh installation
 
@@ -395,21 +381,9 @@ bootstrap/credential installers or historical reset/generation tools against exi
 
 ## 15. Specification maintenance
 
-| Change | Update in place |
-|---|---|
-| Ordinary app feature without deployment contract impact | No deployment spec update |
-| Additive schema | New immutable SQL and current migration/grants/tests; no historical chapter |
-| Managed topology/config/secret refs | Desired State and relevant templates |
-| Special state conversion | Independent operation and manifest reference/probe |
-| Current architecture/validation | Compatibility and affected smoke; remove obsolete rules |
-| General procedure | This protocol's existing section |
-| Actual deployment | New historical evidence report |
-
-Derive SQL inventories/build inputs/task fingerprints/model identities from target source,
-not duplicated constants. Keep operations while supported older source states need conversion;
-completed postconditions skip them. Remove operations/references only when functionality is
-retired, generic procedure replaces them or older sources are explicitly unsupported. Unknown
-source completion cannot justify removal. Check consumers and links when changing manifest
-schema (v2 is declarative human/Codex input, not a runtime state manager). Never append version
-upgrade sections, maintain a second manual current-state authority or substitute reports for
-live discovery. Check every architecture refactor for obsolete compatibility/smoke rules.
+Follow the [Deployment change workflow](deployment/CHANGE_WORKFLOW.md) for any implementation
+that could change the deployment contract. A release must not add a version chapter here:
+update Desired State, link a standalone release note, and maintain reusable operation
+runbooks only for actual state conversions. Ordinary app changes need no specification edit.
+Only a change to the general procedure belongs in this file. Actual deployments produce
+new reports, never rewrite a release note or historical report to imply success.

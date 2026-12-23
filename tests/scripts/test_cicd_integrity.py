@@ -3,6 +3,7 @@
 import hashlib
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -114,3 +115,32 @@ def test_ci_docs_only_requires_a_known_nonempty_markdown_diff(tmp_path):
     git("reset", "--hard", doc_head)
     (tmp_path / "docs" / "guide.md").unlink()
     assert docs_only("push", {"before": doc_head}, commit(), tmp_path)
+
+
+def test_deployment_manifest_references_resolve():
+    """Keep the deployment entry's desired state and scoped documents navigable."""
+    root = Path(__file__).resolve().parents[2]
+    state = json.loads((root / "deploy/gcp/deployment.state.json").read_text(encoding="utf-8"))
+
+    def document(path, directory):
+        target = (root / path).resolve()
+        assert target.is_relative_to(root / directory), path
+        assert target.suffix == ".md" and target.is_file(), path
+
+    document(state["releaseNote"], "docs/deployment/releases")
+    operations = {entry["id"]: entry for entry in state["operations"]}
+    assert len(operations) == len(state["operations"])
+    for operation in operations.values():
+        document(operation["runbook"], "docs/deployment/operations")
+        for key in ("appliesWhen", "probe", "phase", "completion"):
+            assert operation[key].strip(), (operation["id"], key)
+        assert set(operation["dependencies"]) <= operations.keys()
+        assert operation["id"] not in operation["dependencies"]
+    for feature in state["features"].values():
+        if "operation" in feature:
+            assert feature["operation"] in operations
+    for resource in (*state["services"].values(), *state["jobs"].values()):
+        assert resource["image"] in state["images"]
+    for job in state["jobs"].values():
+        assert job["executeOnImageUpdate"] is False
+    document(state["verification"]["graphMemory"], "docs/deployment/smoke")

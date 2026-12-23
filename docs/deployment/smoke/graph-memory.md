@@ -10,8 +10,8 @@ release pins, jobs and audit. Real provider/IAM results cannot be inferred from 
 ## Setup and evidence
 
 Record source/image identity, active model/space fingerprint, schema/privilege readiness,
-namespace and release compatibility privately. Do not hardcode 1024 candidate or 2048 live
-vectors. Use current source tests via `npm test` / `npm run build` in `examples/copilotkit`,
+namespace and release compatibility privately. Do not assume a dimension from old defaults or deployment reports;
+verify the desired and actual active space. Use current source tests via `npm test` / `npm run build` in `examples/copilotkit`,
 Python via `scripts/run_tests.sh`, and the protocol's disposable PG Basic CI/acceptance entry
 points. Some suites gate PG cases on local test bindings; skipped PG/browser/provider checks
 remain NOT_COMPLETED. For live tests inspect authenticated APIs/Inspector and bounded aggregate
@@ -25,8 +25,8 @@ for each affected row below; a missing necessary assertion is NOT_COMPLETED.
 | Document ingest | Alice/FeatureHub/Redis evidence with repeated `FeatureHub 使用 Redis。` accepts quotes at first valid position; normalized/nonliteral identity is permitted. Parser → deterministic subject matching → Relations/Abstractor → atomic Publish → independent Embedding completes. | `graph-v5-ingest.test.ts`, `graph-ingest-reliability.test.ts` |
 | Session ingest/completion | Isolated chat/session completes through authorized completion delivery; assistant-only knowledge remains `assistant_unverified` on Edge/Evidence, cannot leak across Bot/namespace. Verify terminal completion, not just Job ACK. | `graph-v5-e2e-retrieval.test.ts`, Host session/completion tests |
 | Inspector | Raw Output, Normalized JSON, Issues, finish reason and Token Usage stay inspectable under ACL. Deterministic subject matcher has zero LLM attempts/tokens; active generation is Parser/Relations. Old jobs without stage details display unavailable, never synthesized history. | `ingest-inspector-api.test.ts`, `browser/ingest-inspector.spec.ts` |
-| Review and evidence | Invalid output/token exhaustion preserves diagnostic artifact/budget; no unsafe automatic review retry. Revalidate a genuine available old Parser artifact with repeated quote, no synthetic raw input: retain old artifact, accept Validator 2 and resume. Missing/schema-invalid raw schedules Parser; invalid corrections/source drift/lease conflict rejects. | `graph-ingest-reliability.test.ts` |
-| Resume vs regenerate | Compatible checkpoints reuse prior work; old Validator 1/old matcher algorithm and downstream checkpoints invalidate. Relations/provider/publication failure resumes safely. Resume keeps persisted release; explicit leased Regenerate may select Active Release only for unpublished terminal jobs. Published/revoked/concurrent changes reject. | `graph-ingest-reliability.test.ts`, `ingest-inspector-api.test.ts` |
+| Review and evidence | Invalid output/token exhaustion preserves diagnostic artifact/budget; no unsafe automatic review retry. Revalidate a genuine compatible Parser artifact with repeated quote, no synthetic raw input: retain the raw artifact and record the target validator's diagnostics. Incompatible old artifacts require Regenerate; invalid corrections/source drift/lease conflicts reject. | `graph-ingest-reliability.test.ts` |
+| Resume vs regenerate | Compatible checkpoints reuse prior work; incompatible Parser/validator/stage identities and dependent checkpoints cannot be reused. Relations/provider/publication failure resumes safely. Resume keeps persisted release; explicit leased Regenerate may select Active Release only for unpublished terminal jobs. Published/revoked/concurrent changes reject. | `graph-ingest-reliability.test.ts`, `ingest-inspector-api.test.ts` |
 | Publication/index retry | Graph/Wiki writes and completion record commit together. Completed job never recompiles/republishes on ordinary resume. Retry Embedding uses separate lease, bounded 25-second passes/32-object batches and fills only missing fingerprints; reconciliation completes large work. Check model/dimension/content identity and both Event/Wiki Identity readiness. | `canonical-wiki-knowledge.test.ts`, `graph-ingest-reliability.test.ts`, `llm-embedding-durable.test.ts` |
 
 Matcher is deterministic; deprecated registry role/config is retained for immutable release
@@ -50,6 +50,8 @@ candidates, accepted recoverable checkpoints, publication records and call count
 are removed. Review source retention policy before use; artifacts are sensitive source data.
 
 ## Canonical knowledge, retrieval, Dreaming and ACL
+
+- Apply the [Event summary readiness operation](../operations/event-summary-readiness.md) when target profile/coverage requires it. Verify Parser Events and event-bound State refs, normalized quote and attribute-level exclusions, and Event summary index coverage using `graph-event-first.test.ts` plus scoped live checks. Legacy summary backfill is not re-parsing.
 
 - Require all namespace gates in the indexed canonical operation; satisfied namespaces skip
   repair. Test initial ingest, semantic merge, one canonical context, alias/no-event/as-of

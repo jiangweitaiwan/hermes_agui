@@ -12,24 +12,33 @@ changes using existing entry points over new frameworks.
 - `examples/copilotkit/frontend/`: frontend. `examples/copilotkit/tests/`: Node/PG/browser contracts.
 - `tests/hermes_agui/`: Python application tests; `scripts/run_tests.sh` is the Python runner.
 - `deploy/gcp/`: images, runtime examples and additive SQL grants.
-- `docs/CODEX_DEPLOYMENT.md`: primary deployment runbook; root `CODEX_DEPLOYMENT.md` redirects there.
+- `docs/CODEX_DEPLOYMENT.md`: stable deployment entry point.
 
 ## Deployment and operational changes
 
-`docs/CODEX_DEPLOYMENT.md` is the sole formal runbook;
-`deploy/gcp/deployment.state.json` owns desired topology and contracts.
-When infra, config, secret references, migrations, service dependencies, build inputs or
-compatibility change, check/update the relevant current specifications in the same change.
-Derive SQL/build details from source instead of duplicating inventories. Replace obsolete
-rules in place, never append version deployment notes. Ordinary application changes without
-contract impact need no deployment-document update. Every deployment compares target Git,
-desired and live state and performs only necessary actions, preserving unmanaged settings/data.
-Reports under `docs/deployments/` are historical evidence only, never control inputs.
-Without explicit approval do not add a controller, journal, recovery state machine or
-orchestration framework.
-Before deploying, read that guide, verify target commit and live environment, and
-follow the documented procedure. Do not introduce deployment orchestration or recovery
-state machines without explicit approval. Never reset production data or perform
+Choose the workflow before editing or deploying:
+
+- **Deploy:** start at `docs/CODEX_DEPLOYMENT.md`, then the exact target's
+  `deploy/gcp/deployment.state.json` and its current `releaseNote`. Discover live state and
+  load only applicable operation runbooks; perform only proven differences. Do not edit
+  specs during a deployment to bypass drift or a gate.
+- **Implement:** if infra, config, secret references, migrations, service dependencies, build
+  inputs, compatibility or required readiness might change, follow
+  `docs/deployment/CHANGE_WORKFLOW.md` before making deployment-contract edits. Inspect the
+  latest applicable report(s) in `docs/deployments/`, compare with current desired/source,
+  then update the manifest and templates/contracts and add a standalone version note in
+  `docs/deployment/releases/` linked by `releaseNote` in the same change.
+- Do not edit `docs/CODEX_DEPLOYMENT.md` for ordinary releases or feature-specific deployment
+  guidance. It changes only when the reusable general procedure changes. Version rationale,
+  source compatibility differences and known pending gates belong in the release note.
+  Operation index entries are short applicability/probe/completion criteria plus a runbook
+  reference; detailed commands belong in reusable `docs/deployment/operations/` runbooks.
+  Ordinary app changes without contract impact need no deployment-document update.
+
+Reports are immutable historical evidence, not live state, execution instructions or
+authorization. Derive SQL/build/task details from target source and preserve unmanaged
+settings/data. Before deploying verify exact target commit and live environment. Do not
+introduce deployment orchestration or recovery state machines without explicit approval. Never reset production data or perform
 destructive infrastructure changes without explicit authorization.
 GitHub CI must not need production GCP credentials; CD runs through authorized Codex
 operations. The independent deployment passed Phase 3; the legacy deployment orchestrator is removed.
