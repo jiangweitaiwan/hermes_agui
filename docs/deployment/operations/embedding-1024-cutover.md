@@ -3,8 +3,9 @@
 ## Purpose and activation boundary
 
 Separate candidate verification from activation of the database-wide embedding space.
-The desired manifest marks this operation **candidate-disabled**. The source compatibility
-baseline is 2048; discover actual active identity/dimension rather than assuming it.
+The desired manifest preserves the existing active space. The reported deployment baseline
+is context, not live evidence. Discover and verify the actual active identity/dimension;
+if it disagrees with the expected contract, block affected promotion for owner resolution.
 No routine reconciliation may create a candidate service, change IAM or activate 1024
 without the corresponding explicit authorization. Passing candidate tests alone is not
 activation approval. The procedure below is available only within an approved scope.
@@ -13,7 +14,7 @@ activation approval. The procedure below is available only within an approved sc
 
 | Status | Read-only evidence / decision |
 |---|---|
-| SATISFIED | No activation requested: candidate is disabled, active space is preserved. Or an explicitly approved 1024 target already has matching serving digest/model identity, policy, columns/constraints/indexes, Active Release, both index identities and complete readiness. Skip initializer/publication/DDL, even if vectors now exist. |
+| SATISFIED | Verified existing approved active space agrees with current desired/source contract; no new activation requested. Or an explicitly approved target already has matching serving digest/model identity, policy, columns/constraints/indexes, Active Release, both index identities and complete readiness. Skip initializer/publication/DDL, even if vectors now exist. |
 | REQUIRED | Explicit activation target and approval exist, identity/schema differ, and **all** candidate, empty-space, recovery, configuration and drain preconditions below are proven. |
 | BLOCKED | Vectors/jobs or incompatible executions remain, draft conflicts, IAM/offline/benchmark failure, unsupported source state or missing authorization. Do not clear data or publish. |
 | UNKNOWN | Any missing probe/access, null identity, unverified model/image, serving split, incomplete namespace inventory or recovery evidence. No cutover/promotion. |

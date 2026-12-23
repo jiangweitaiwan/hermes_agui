@@ -1,5 +1,6 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
+  "releaseNote": "docs/deployment/releases/2026-12-24-event-first.md",
   "environment": {
     "project": "copilotkit-ag-ui",
     "region": "asia-east1",
@@ -15,7 +16,7 @@
     "unknownResources": "report-only",
     "secretPins": "preserve numeric live versions",
     "unresolvedDesired": "block relevant mutation; never infer activation from live inventory",
-    "operationDecision": "read-only discovery first; SATISFIED skips runbook/apply; REQUIRED loads runbook; BLOCKED or UNKNOWN stop dependent mutation/promotion"
+    "operationDecision": "read-only discovery first; SATISFIED skips apply; REQUIRED loads runbook; BLOCKED or UNKNOWN stop dependent mutation/promotion"
   },
   "images": {
     "host": {
@@ -46,7 +47,7 @@
     },
     "hermes-embedding": {
       "image": "embedding",
-      "activation": "candidate-disabled; separate explicit candidate infrastructure/IAM and activation approvals required",
+      "activation": "preserve-existing; new infrastructure/IAM or activation requires explicit approval",
       "serviceAccount": "dedicated embedding SA; no SQL/Secret Manager grants",
       "cpu": 4,
       "memory": "8Gi",
@@ -191,7 +192,7 @@
     "providerSecretContract": {
       "resource": "projects/copilotkit-ag-ui/secrets/hermes-llm-openrouter-api-key",
       "when": "managed OpenRouter approved in config",
-      "policy": "preserve resource; process TTL/version access is source-defined; never mount key value as public env"
+      "policy": "preserve resource; only authorized management Runtime needs secretVersionAdder, approved consumers need secretAccessor; no ambient key fallback; access/cache/version handling source-defined; never expose key values"
     },
     "entrypointContract": {
       "host": "preserve --bots-config mounted path; required config parsed by hermes_agui.host",
@@ -215,19 +216,19 @@
     "hostRuntimeContract": "source-defined",
     "preserveActiveRelease": true,
     "canonicalWikiKnowledge": "required projection-only reader/writer; source-ledger schema, current grants and every namespace readiness before promotion; preserve raw evidence",
-    "eventFirstMemory": "required Parser schema 2 / validator 3 / event-first-1 checkpoints and matching source-defined Host/Runtime task contract; Event summary profile event-summary-v1 with unchanged encoder identity; fence all graph consumers and verify every authorized private/shared namespace ready=eligible, missing=stale=0 before Retrieve promotion; preserve legacy summaries, pinned releases and raw evidence; no source reparse or DB reset",
+    "eventFirstMemory": "required source-defined Parser/validator/checkpoint and matching Host/Runtime task contracts; Event summary index profile event-summary-v1; all authorized namespaces ready before Retrieve promotion; preserve encoder identity, raw evidence and historical pins",
     "runtimeTools": "required signed run-bound catalog and task contract from target source; trusted allowedRuntimeTools and Host endpoint/audience; compatible Active Release and pinned work; conditional upgrade only on proven incompatibility",
     "selfHostedEmbedding": {
-      "activation": "candidate-disabled",
+      "activation": "preserve-existing",
       "targetDimension": 1024,
       "model": "BAAI/bge-m3",
       "manifest": "deploy/embedding/model-manifest.json",
       "identityPolicy": "derive immutable model revision/checksums and inference image from source manifest/build provenance; verify serving identity and policy before explicit activation",
-      "cutover": "conditional approved empty-space initialization only; matching active target skips cutover; details in indexed runbook"
+      "cutover": "new activation only with separate explicit approval and supported empty-space conversion"
     },
     "embeddingBaseline": {
-      "dimension": 2048,
-      "policy": "source compatibility baseline, not a claim of live state; discover actual active identity; preserve until explicit approved activation target"
+      "dimension": 1024,
+      "policy": "Preserve the previously deployed active space; expected baseline recorded in current release note, not proof of live state. Verify serving identity, config, schema and release; disagreement blocks dependent changes until resolved. No automatic activation, reinitialization or reversal."
     }
   },
   "frontend": {
@@ -246,7 +247,7 @@
       "exposure": "only explicit trusted allowedRuntimeTools; omission denies"
     },
     "selfHostedEmbedding": {
-      "activation": "candidate-disabled",
+      "activation": "preserve-existing",
       "operation": "embedding-1024-cutover"
     },
     "dreaming": {
@@ -256,35 +257,48 @@
     "managedOpenRouter": {
       "activation": "conditional",
       "policy": "explicit approved configuration only; preserve credential resource, separate IAM authorization and numeric pins"
+    },
+    "eventFirstMemory": {
+      "activation": "required",
+      "operation": "event-summary-readiness"
     }
   },
   "operations": [
     {
       "id": "canonical-wiki-repair",
-      "appliesWhen": "Target requires canonical knowledge and any required namespace readiness differs",
-      "probe": "Read source ledger/schema and effective canonical table privileges; for every namespace run knowledge-repair with apply:false, exhaust next cursors; compare valid=eligible and zero failed/deterministic/redirectedProjections/redirectedPages. Missing access or namespace inventory is UNKNOWN.",
+      "appliesWhen": "Required canonical knowledge projection or namespace readiness is not satisfied",
+      "probe": "Current schema/grants and complete per-namespace projection/page readiness",
       "phase": "after-schema-before-promotion",
       "dependencies": [],
       "runbook": "docs/deployment/operations/canonical-wiki-repair.md",
-      "completion": "Target schema/grants and all namespace readiness satisfied; empty eligible scope verified without repair"
+      "completion": "All required namespaces satisfy projection readiness; no failed, deterministic or redirected projections/pages"
     },
     {
       "id": "runtime-tools-upgrade",
-      "appliesWhen": "Target requires signed tools/task contract and live release or trusted consumer config is incompatible",
-      "probe": "Read active release fingerprints and verified snapshot via target verifySnapshot, inspect draft compatibility, pinned executions, receipt schema/privileges, trusted templates and Host URL/audience. CLI upgrade without --apply checks local candidate only, not live state.",
+      "appliesWhen": "Target task/release contract or trusted Runtime tool configuration is incompatible",
+      "probe": "Live Active/Draft compatibility, current receipts/grants, consumer contracts and incompatible pins",
       "phase": "fenced-before-consumer-promotion",
       "dependencies": [],
       "runbook": "docs/deployment/operations/runtime-tools-upgrade.md",
-      "completion": "Verified compatible Active Release/draft, matching Host/Runtime contracts, trusted config, receipts and drained incompatible pins; compatible release never republished"
+      "completion": "Compatible Active/Draft, matching consumers/trusted config, receipts and no incompatible active work"
     },
     {
       "id": "embedding-1024-cutover",
-      "appliesWhen": "Only when a separately explicit activation target and approval require a different active embedding space",
-      "probe": "Without activation approval skip candidate drift. Otherwise compare serving model/image and source manifest, schema/constraints/indexes, Active Release/policy and per-namespace index readiness; if not already complete run init-1024 without --apply and inspect database-wide vectors/jobs/fences plus IAM/offline/benchmark/recovery gates.",
+      "appliesWhen": "An explicitly authorized new embedding activation requires a different active space",
+      "probe": "Current approved model/image identity, active policy/schema, both index readiness and supported cutover prerequisites",
       "phase": "fenced-before-embedding-consumer-promotion",
       "dependencies": [],
       "runbook": "docs/deployment/operations/embedding-1024-cutover.md",
-      "completion": "Approved target identity, serving policy, schema, release and both indexes/readiness match; new cutover requires empty space, complete target skips initializer"
+      "completion": "Approved target model, policy, schema and release agree; both indexes ready; completed active target is preserved"
+    },
+    {
+      "id": "event-summary-readiness",
+      "appliesWhen": "Required Event summary profile or namespace readiness is not satisfied",
+      "probe": "Target task/checkpoint compatibility, serving consumer contracts, active encoder and complete namespace Event coverage",
+      "phase": "fenced-before-retrieve-promotion",
+      "dependencies": [],
+      "runbook": "docs/deployment/operations/event-summary-readiness.md",
+      "completion": "Every intended namespace has ready=eligible, missing=stale=failed=0 and all consumers share the target profile and compatible release"
     }
   ],
   "verification": {
