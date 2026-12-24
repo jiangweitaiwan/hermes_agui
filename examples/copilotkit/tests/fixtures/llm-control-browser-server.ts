@@ -68,7 +68,7 @@ const application=createApplication({}, {managedRun:managedRunPreparation(store)
     templates:[{id:"native",name:"Native",harness:"hermes",model:"legacy-ignored",provider:"legacy",llmManaged:true,skills:[],toolsets:["todo"]}]}});
 await application.ready;
 auth=application.management!.auth;
-const handle=controlApi(store,auth,{token:async()=>"local-playground-fixture",transport:async()=>Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:JSON.stringify({events:[],wikis:[],narratives:[]})}]}}]})});
+const handle=controlApi(store,auth,{token:async()=>"local-playground-fixture",transport:async()=>Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:JSON.stringify({evidence:[],events:[],wikis:[]})}]}}]})});
 const wiki=new PostgresWikiStore(url.href,new FilesystemGraphObjects(root));
 const queue=new PostgresDocumentIngestor(wiki);queue.useReleases(store);await queue.ready();
 async function syntheticJob(){
@@ -78,7 +78,7 @@ async function syntheticJob(){
   const client=new RegistryLLM(llm,"graph_parser",{token:async()=>"scripted-local-only",transport:async(input,init)=>{
     routes.push(String(input));
     const body=JSON.parse(String(init?.body));prompts.push(body.systemInstruction.parts[0].text);const data=JSON.parse(body.contents[0].parts[0].text);
-    const stage=data.narratives?"ingest-abstractor":"ingest-parser";
+    const stage="ingest-parser";
     const output=await model.json(stage,data,AbortSignal.timeout(2000));
     return Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:JSON.stringify(output)}]}}]});
   }},true);

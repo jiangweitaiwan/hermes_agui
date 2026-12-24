@@ -1,7 +1,7 @@
 import { test,expect } from "@playwright/test";
 test("provider key form, manual model and existing Vertex selectors",async({page})=>{
   const llm={version:1,providers:[{id:"vertex",driver:"vertex",capabilities:["chat","structured_output","embedding"]}],models:
-    ["agent_primary","graph_parser","graph_matcher","graph_relations","graph_query","graph_story","graph_embedding"].map(alias=>({alias,provider:"vertex",model:alias==="graph_embedding"?"gemini-embedding-001":"gemini-2.5-flash",timeoutMs:2000,retries:0,maxTokens:1024,fallback:[]}))};
+    ["agent_primary","graph_parser","graph_matcher","graph_query","graph_story","graph_embedding"].map(alias=>({alias,provider:"vertex",model:alias==="graph_embedding"?"gemini-embedding-001":"gemini-2.5-flash",timeoutMs:2000,retries:0,maxTokens:1024,fallback:[]}))};
   const openrouter={id:"openrouter",driver:"openai-compatible",baseUrl:"https://openrouter.ai/api/v1",keyEnv:"OPENROUTER_API_KEY",capabilities:["chat","structured_output"]};
   let configured=false,saved:any;
   await page.route("**/api/**",async route=>{

@@ -38,7 +38,7 @@ test("approved provider selection uses the existing compatible adapter without a
   const provider={id:"approved-compatible",driver:"openai-compatible" as const,baseUrl:"https://approved.example/v1",
     keyEnv:"LLM_CONTROL_FIXTURE_KEY",capabilities:["structured_output" as const]};
   policy.approved.providers.push(provider);policy.approved.models[2]={...policy.approved.models[2],provider:provider.id,model:"approved-chat"};
-  const config:any=structuredClone(llm);config.providers.push(provider);config.models[4]={...config.models[4],provider:provider.id,model:"approved-chat"};
+  const config:any=structuredClone(llm);config.providers.push(provider);config.models[3]={...config.models[3],provider:provider.id,model:"approved-chat"};
   const snapshot=candidate(config,policy);
   const previous=process.env.LLM_CONTROL_FIXTURE_KEY;process.env.LLM_CONTROL_FIXTURE_KEY="synthetic-only";
   const calls:string[]=[];
@@ -65,7 +65,8 @@ test("probe concurrency reserves capacity before an asynchronous draft read",asy
 
 test("legacy golden snapshot is rejected under strict contract and private connection destinations fail closed",async()=>{
   const {llm,policy}=controlFixture();
-  expect(()=>verifySnapshot(golden.snapshot,golden.releaseFingerprint,policy)).toThrow(/incompatible/);
+  const legacy={...golden.snapshot,codeTaskFingerprint:"0".repeat(64)};
+  expect(()=>verifySnapshot(legacy,hash(legacy),policy)).toThrow(/incompatible/);
   const current=candidate(llm,policy);
   expect(verifySnapshot(current,hash(current),policy).modelFingerprint).toBe(current.modelFingerprint);
   for(const ip of ["127.0.0.1","10.0.0.1","169.254.169.254","172.16.0.1","192.168.1.1","100.64.0.1","224.0.0.1","::1"])
@@ -82,7 +83,7 @@ test("managed candidate preserves embedding/model hashes and denies authority ex
   expect(verifySnapshot(snapshot, hash(snapshot), policy)).toEqual(snapshot);
   for (const mutate of [
     (value: any) => value.providers[0].project = "other-project",
-    (value: any) => value.models[6].version = "v2",
+    (value: any) => value.models[5].version = "v2",
     (value: any) => value.models[1].maxTokens = 100000,
     (value: any) => value.models[0].fallback = ["graph_query"],
     (value: any) => value.models[0].dimension = 3,
@@ -104,7 +105,7 @@ test("exact endpoint and secret reference approval rejects private endpoints and
 
 test("same execution retains its release through publication while concurrent new execution changes route", async () => {
   const { llm, policy } = controlFixture(), snapshot = candidate(llm, policy);
-  const second = structuredClone(llm); second.models[4].model = "gemini-2.5-pro";
+  const second = structuredClone(llm); second.models[3].model = "gemini-2.5-pro";
   const next = candidate(second, policy);
   const release = (snapshot: typeof next, id: string) => ({ release_id: id, snapshot, release_fingerprint: hash(snapshot), model_fingerprint: snapshot.modelFingerprint, task_fingerprint: snapshot.taskFingerprint });
   const routes: string[] = [];

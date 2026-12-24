@@ -223,7 +223,7 @@ export function IngestJobDetail({
               Revalidate Evidence
             </button>
             <button
-              disabled={busy || !actionable || !["parser", "relation_abstractor"].includes(artifact?.stage ?? "")}
+              disabled={busy || !actionable || !["parser", "graph_assembly"].includes(artifact?.stage ?? "")}
               onClick={() => void action("regenerate")}
             >
               Regenerate Stage

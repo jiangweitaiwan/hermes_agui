@@ -25,30 +25,23 @@ export class ProvenanceBrowser {
   private target(ns:Namespace) {
     const q=this.query,args:unknown[]=[namespaceKey(ns)];
     const bind=(v:unknown)=>{args.push(v);return `$${args.length}`;};
-    let member="",attribute="0=1",edge="0=1";
-    if(q.eventId) member=`m.event_id=${bind(q.eventId)}`;
-    if(q.subjectId) {
-      member=`EXISTS (SELECT 1 FROM graph_event_edge_evidence x JOIN graph_fact_edges xf ON xf.ns=x.ns AND xf.edge_id=x.edge_id
-        JOIN document_sources xd ON xd.ns=x.ns AND xd.id=x.source_id AND xd.version=x.source_version
-        WHERE x.ns=m.ns AND x.event_id=m.event_id AND NOT xd.deleted
-        AND xf.data${this.store.local ? " ->> '$.status'":"->>'status'"}<>'retracted'
-        AND (xf.from_subject_id=${bind(q.subjectId)} OR xf.to_subject_id=${bind(q.subjectId)}))`;
-      attribute=`a.subject_id=${bind(q.subjectId)}`;
-    }
-    if(q.edgeId) edge=`e.edge_id=${bind(q.edgeId)}`;
-    const select=member ? `SELECT m.source_id,m.source_version FROM graph_event_edge_evidence m
-      JOIN graph_fact_edges f ON f.ns=m.ns AND f.edge_id=m.edge_id
-      WHERE m.ns=$1 AND ${member} AND f.data${this.store.local ? " ->> '$.status'":"->>'status'"}<>'retracted'` :
-      `SELECT e.source_id,e.source_version FROM graph_edge_evidence e JOIN graph_fact_edges f ON f.ns=e.ns AND f.edge_id=e.edge_id
-       WHERE e.ns=$1 AND ${edge} AND f.data${this.store.local ? " ->> '$.status'":"->>'status'"}<>'retracted'`;
-    const attrNs=bind(namespaceKey(ns));
-    return {args,sql:`${select} UNION SELECT a.source_id,a.source_version FROM graph_subject_attribute_evidence a WHERE a.ns=${attrNs} AND ${attribute}`};
+    let sql:string;
+    if(q.edgeId)sql=`SELECT source_id,source_version FROM graph_fact_evidence WHERE ns=$1 AND edge_id=${bind(q.edgeId)}`;
+    else if(q.eventId)sql=`SELECT e.source_id,e.source_version FROM graph_event_evidence r JOIN graph_evidence e ON e.ns=r.ns AND e.evidence_id=r.evidence_id WHERE r.ns=$1 AND r.event_id=${bind(q.eventId)}`;
+    else if(q.subjectId){
+      const sid=bind(q.subjectId),sid2=bind(q.subjectId),sid3=bind(q.subjectId);
+      sql=`SELECT e.source_id,e.source_version FROM graph_event_subjects m JOIN graph_event_evidence r ON r.ns=m.ns AND r.event_id=m.event_id JOIN graph_evidence e ON e.ns=r.ns AND e.evidence_id=r.evidence_id WHERE m.ns=$1 AND m.subject_id=${sid} UNION SELECT source_id,source_version FROM graph_subject_attribute_evidence WHERE ns=$1 AND subject_id=${sid2} UNION SELECT source_id,source_version FROM graph_subject_state_evidence WHERE ns=$1 AND subject_id=${sid3}`;
+    }else sql="SELECT source_id,source_version FROM graph_evidence WHERE ns=$1 AND 0=1";
+    return {args,sql:`SELECT DISTINCT source_id,source_version FROM (${sql}) source_refs`};
   }
+
   async sources(binding:string):Promise<SourcesResult> {
     const cursor=pagination(this.query,binding),sources:SourceReference[]=[];
     let last=cursor.after,partial=false,scanned=0;
     for(const ns of this.namespaces) {
       if(!await this.store.enabled(ns))continue;
+      if(this.query.eventId&&!await this.store.readEvent(ns,this.query.eventId))continue;
+      if(this.query.edgeId&&!await this.store.read(ns,this.query.edgeId))continue;
       const target=this.target(ns),args=[...target.args];
       const bind=(v:unknown)=>{args.push(v);return `$${args.length}`;};
       const after=cursor.after.startsWith(ns.visibility+":")?cursor.after.slice(ns.visibility.length+1):"";
@@ -60,7 +53,7 @@ export class ProvenanceBrowser {
         FROM document_sources s JOIN (${target.sql}) chosen ON chosen.source_id=s.id AND chosen.source_version=s.version
         ${this.store.local ? "JOIN source_versions v ON v.ns=s.ns AND v.source=s.id AND v.version=s.version":""}
         LEFT JOIN ${this.store.local ? "session_origins":"graph_session_origins"} o ON o.ns=s.ns AND o.source=s.id
-        WHERE s.ns=${bind(namespaceKey(ns))} AND NOT s.deleted ${sourceAfter}
+        WHERE s.ns=${bind(namespaceKey(ns))} AND NOT s.deleted AND NOT EXISTS(SELECT 1 FROM document_sources newer WHERE newer.ns=s.ns AND newer.id=s.id AND newer.version>s.version) ${sourceAfter}
         ORDER BY s.id,s.version LIMIT 301`;
       const read=async()=>{
         const rows=await this.store.connection(db=>db.rows(sql,args));
@@ -94,30 +87,27 @@ export class ProvenanceBrowser {
       if(!await this.store.enabled(ns))continue;
       if(cursor.after && ns.visibility<cursor.after.split(":")[0])continue;
       const args:unknown[]=[namespaceKey(ns)],bind=(v:unknown)=>{args.push(v);return `$${args.length}`;};
-      const filter=this.query.subjectId ? `(f.from_subject_id=${bind(this.query.subjectId)} OR f.to_subject_id=${bind(this.query.subjectId)})`:
-        this.query.edgeId ? `f.edge_id=${bind(this.query.edgeId)}`:"1=1";
+      const filter=this.query.subjectId ? `EXISTS(SELECT 1 FROM graph_event_subjects m WHERE m.ns=ev.ns AND m.event_id=ev.event_id AND m.subject_id=${bind(this.query.subjectId)})`:
+        this.query.edgeId ? `EXISTS(SELECT 1 FROM graph_fact_edges f WHERE f.ns=ev.ns AND f.event_id=ev.event_id AND f.edge_id=${bind(this.query.edgeId)})`:
+        this.query.eventId ? `ev.event_id=${bind(this.query.eventId)}`:"1=1";
       const after=cursor.after.startsWith(ns.visibility+":")?cursor.after.slice(ns.visibility.length+1):"";
-      const sql=`SELECT DISTINCT ev.event_id,ev.data FROM graph_events ev JOIN graph_event_edge_evidence m ON m.ns=ev.ns AND m.event_id=ev.event_id
-        JOIN graph_fact_edges f ON f.ns=m.ns AND f.edge_id=m.edge_id
-        JOIN document_sources s ON s.ns=m.ns AND s.id=m.source_id AND s.version=m.source_version
-        WHERE ev.ns=$1 AND ${filter} AND f.data${this.store.local ? " ->> '$.status'":"->>'status'"}<>'retracted' AND NOT s.deleted AND ev.event_id>${bind(after)} ORDER BY ev.event_id LIMIT 301`;
+      const sql=`SELECT ev.event_id FROM graph_events ev WHERE ev.ns=$1 AND ${filter} AND ev.event_id>${bind(after)} ORDER BY ev.event_id LIMIT 301`;
       const read=async()=>{
         const candidates=await this.store.connection(db=>db.rows(sql,args));
-        if(!candidates.length)return [];
-        const owners=await this.store.connection(db=>db.rows(`SELECT DISTINCT m.event_id,${this.store.local ? "v.bot":"s.bot"} AS bot
-          FROM graph_event_edge_evidence m JOIN document_sources s ON s.ns=m.ns AND s.id=m.source_id AND s.version=m.source_version
-          ${this.store.local ? "JOIN source_versions v ON v.ns=s.ns AND v.source=s.id AND v.version=s.version":""}
-          WHERE m.ns=$1 AND NOT s.deleted AND m.event_id IN (${candidates.map((_,i)=>`$${i+2}`).join(",")}) LIMIT 10001`,
-          [namespaceKey(ns),...candidates.map(r=>r.event_id)]));
-        if(owners.length>10000)throw new BotError(503,"Event source budget exceeded");
-        return candidates.map(row=>({event_id:String(row.event_id),data:row.data,allowed:owners.some(o=>o.event_id===row.event_id && this.owner(ns,o.bot))}));
+        const rows=[];
+        for(const candidate of candidates){
+          const live=await this.store.readEvent(ns,String(candidate.event_id));if(!live)continue;
+          if(!live.membershipEvidence?.every(e=>this.owner(ns,e.source.botId)))continue;
+          rows.push({event_id:live.event.eventId,event:live.event,evidence:live.membershipEvidence.map(e=>e.evidence)});
+        }
+        return rows;
       };
       const rows=await this.remember(read);
       for(const row of rows) {
         if(scanned>=300 || events.length>=this.query.limit){partial=true;break;}
         scanned++;
         last=`${ns.visibility}:${row.event_id}`;
-        if(row.allowed)events.push({...EventSchema.parse(decode(row.data)),visibility:ns.visibility});
+        events.push({...row.event,evidence:row.evidence,visibility:ns.visibility});
       }
       if(partial)break;
     }

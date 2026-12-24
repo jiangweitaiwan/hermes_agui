@@ -1,3 +1,4 @@
+import {v6Fixture} from "./fixtures/v6-contract";
 import { afterEach, describe, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +9,7 @@ import { PostgresWikiStore } from "../server/graph/postgres-wiki-store";
 import { FilesystemGraphObjects } from "../server/graph/objects";
 import { DocumentIngestor } from "../server/graph/ingest-queue";
 import { PostgresDocumentIngestor } from "../server/graph/postgres-ingest-queue";
-import { WikiCompiler, compileV5, type CompilerLLM } from "../server/graph/compiler";
+import { WikiCompiler, compileGraph, type CompilerLLM } from "../server/graph/compiler";
 import { V2RetrievalStore } from "../server/graph/graph-retrieval-store";
 import { readCanonicalKnowledge, knowledgeSnapshot, runKnowledgeSteps, snapshotFingerprint, buildCanonicalKnowledge } from "../server/graph/canonical-wiki-knowledge";
 import { repairCanonicalKnowledge } from "../server/graph/canonical-wiki-repair";
@@ -32,7 +33,7 @@ const content2 = "FH means FeatureHub. Manages feature flags. 2026-12-17 v2.0.";
 const parser: CompilerLLM = { async json(stage, data: any) {
   if (stage !== "ingest-parser") throw new Error(`Unexpected task ${stage}`);
   const second = String(data.content).startsWith("FH");
-  return {events:[{ref:"observation",title:"Version observation",summary:second ? "2026-12-17 v2.0" : "2026-12-15 v2.1"}],wikis:[{ref:"w",name:second ? "FH" : "FeatureHub",type:"system",identity:second ? "FeatureHub alias" : "Feature Flag platform",aliases:second ? ["FeatureHub"] : [],quote:second ? "FH means FeatureHub" : "FeatureHub manages Feature Flags",attributes:second ? [{kind:"background",text:"Responsible for feature flags",quote:"Manages feature flags"}] : [{kind:"background",text:"Feature Flag management",quote:"FeatureHub manages Feature Flags"},{kind:"design",text:"Event-driven architecture",quote:"Event-driven architecture"}],states:[{property:"deployed_version",value:second ? "v2.0" : "v2.1",timeText:second ? "2026-12-17" : "2026-12-15",quote:second ? "2026-12-17 v2.0" : "2026-12-15 v2.1",certainty:"reported",narrativeRef:"n"}]}],narratives:[{ref:"n",eventRef:"observation",subjectRefs:["w"],text:second ? "2026-12-17 v2.0" : "2026-12-15 v2.1",quote:second ? "2026-12-17 v2.0" : "2026-12-15 v2.1",timeText:second ? "2026-12-17" : "2026-12-15"}]};
+  return v6Fixture({events:[{ref:"observation",title:"Version observation",summary:second ? "2026-12-17 v2.0" : "2026-12-15 v2.1"}],wikis:[{ref:"w",name:second ? "FH" : "FeatureHub",type:"system",identity:second ? "FeatureHub alias" : "Feature Flag platform",aliases:second ? ["FeatureHub"] : [],quote:second ? "FH means FeatureHub" : "FeatureHub manages Feature Flags",attributes:second ? [{kind:"background",text:"Responsible for feature flags",quote:"Manages feature flags"}] : [{kind:"background",text:"Feature Flag management",quote:"FeatureHub manages Feature Flags"},{kind:"design",text:"Event-driven architecture",quote:"Event-driven architecture"}],states:[{property:"deployed_version",value:second ? "v2.0" : "v2.1",timeText:second ? "2026-12-17" : "2026-12-15",quote:second ? "2026-12-17 v2.0" : "2026-12-15 v2.1",certainty:"reported",narrativeRef:"n"}]}],narratives:[{ref:"n",eventRef:"observation",subjectRefs:["w"],text:second ? "2026-12-17 v2.0" : "2026-12-15 v2.1",quote:second ? "2026-12-17 v2.0" : "2026-12-15 v2.1",timeText:second ? "2026-12-17" : "2026-12-15"}]},data);
 } };
 async function fixture(backend: string) {
   const root = mkdtempSync(join(tmpdir(),"canonical-knowledge-"));
@@ -159,8 +160,8 @@ for (const backend of ["sqlite","postgres"]) describe.skipIf(backend === "postgr
     await p.merger.commitMerge(f.ns,{...p.decision,status:"dry_run"},a.subject,b.subject,p.rewrite);
     expect((await readCanonicalKnowledge(f.store,f.ns,a.subject.subjectId))!.knowledge.memberIds).toHaveLength(1);
     const snapshot = (await readCanonicalKnowledge(f.store,f.ns,b.subject.subjectId))!.snapshot;
-    const changed = {...snapshot.states[0],value:"v3.0"};
-    await f.store.connection(db => db.rows(`UPDATE graph_subject_state_evidence SET data=$3 WHERE ns=$1 AND state_id=$2`,[f.nsKey,changed.stateId,JSON.stringify(changed)]));
+    const changed = {...snapshot.states[0],evidence:undefined,value:"v3.0"};
+    await f.store.connection(db => db.rows(`UPDATE graph_state_claims SET data=$3 WHERE ns=$1 AND state_id=$2`,[f.nsKey,changed.stateId,JSON.stringify(changed)]));
     await expect(p.merger.commitMerge(f.ns,p.decision,a.subject,b.subject,p.rewrite)).rejects.toThrow("CAS conflict");
     expect(await readCanonicalKnowledge(f.store,f.ns,b.subject.subjectId)).toBeUndefined();
     expect(await f.wiki.canonicalPage(f.ns,b.subject.wikiPageId)).toBeUndefined();
@@ -173,7 +174,7 @@ for (const backend of ["sqlite","postgres"]) describe.skipIf(backend === "postgr
     const f = await fixture(backend);
     const id = await f.queue.enqueue(f.ns,{title:"rollback",mime:"text/plain",content:content1,idempotencyKey:randomUUID()});
     const job = (await f.queue.claim(f.ns))!, source = await f.queue.source(job);
-    const publication = await compileV5(f.queue,parser,f.ns,source,signal());
+    const publication = await compileGraph(f.queue,parser,f.ns,source,signal());
     await expect(Promise.resolve().then(() => f.queue.publish(f.ns,job,publication,()=>{throw new Error("injected failure");}))).rejects.toThrow("injected failure");
     for (const table of ["graph_subjects","graph_canonical_wiki_knowledge","graph_subject_attribute_evidence"]) expect(await f.store.connection(db=>db.rows(`SELECT ns FROM ${table} WHERE ns=$1`,[f.nsKey]))).toEqual([]);
     expect(await f.wiki.active(f.nsKey,publication.subjects[0].wikiPageId)).toBeUndefined();

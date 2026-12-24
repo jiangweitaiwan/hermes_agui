@@ -1,3 +1,5 @@
+import {v6Fixture} from "./fixtures/v6-contract";
+const fixtureRelations=[{narrativeRef:"n1",fromRef:"alice",toRef:"fh",relationLabel:"deployed_version",description:"Alice 部署 FeatureHub v2.1",relationType:"action",certainty:"reported"},{narrativeRef:"n2",fromRef:"alice2",toRef:"fh2",relationLabel:"rolled_back",description:"Alice 回滾 FH 至 v2.0",relationType:"action",certainty:"reported"}];
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,7 +43,7 @@ describe("Part 1: Graph Memory V5 Wiki-first Ingest", () => {
         if (stage === "ingest-parser") {
           const content = String(data.content);
           if (content.includes("FeatureHub 採用事件驅動架構")) {
-            return {events:[{"ref":"ev_deploy","title":"今天 FeatureHub 部署 v2.1","summary":"今天 FeatureHub 部署 v2.1"}],
+            return v6Fixture({events:[{"ref":"ev_deploy","title":"今天 FeatureHub 部署 v2.1","summary":"今天 FeatureHub 部署 v2.1"}],
               wikis: [
                 {
                   ref: "fh",
@@ -85,10 +87,10 @@ describe("Part 1: Graph Memory V5 Wiki-first Ingest", () => {
                   quote: "今天 FeatureHub 部署 v2.1",
                 },
               ],
-            };
+            },data,fixtureRelations);
           }
           if (content.includes("發生服務中斷")) {
-            return {events:[{"ref":"ev_outage","title":"FeatureHub 今天發生服務中斷","summary":"FeatureHub 今天發生服務中斷"}],
+            return v6Fixture({events:[{"ref":"ev_outage","title":"FeatureHub 今天發生服務中斷","summary":"FeatureHub 今天發生服務中斷"}],
               wikis: [
                 {
                   ref: "fh",
@@ -109,10 +111,10 @@ describe("Part 1: Graph Memory V5 Wiki-first Ingest", () => {
                   quote: "FeatureHub 今天發生服務中斷",
                 },
               ],
-            };
+            },data,fixtureRelations);
           }
           if (content.includes("FeatureHub Cache")) {
-            return {events:[],
+            return v6Fixture({events:[],
               wikis: [
                 {
                   ref: "fh",
@@ -135,25 +137,11 @@ describe("Part 1: Graph Memory V5 Wiki-first Ingest", () => {
                 },
               ],
               narratives: [],
-            };
+            },data,fixtureRelations);
           }
-          return {events:[], wikis: [], narratives: [] };
+          return v6Fixture({events:[], wikis: [], narratives: [] },data,fixtureRelations);
         }
-        if (stage === "ingest-abstractor") {
-          return {
-            edges: [
-              {
-                narrativeRef: "n1",
-                fromRef: "alice",
-                toRef: "fh",
-                relationLabel: "deployed_version",
-                description: "Alice 部署 FeatureHub v2.1",
-                relationType: "action",
-                certainty: "reported",
-              },
-            ],
-          };
-        }
+
         throw new Error(`Unexpected stage ${stage}`);
       },
     };
@@ -169,7 +157,7 @@ describe("Part 1: Graph Memory V5 Wiki-first Ingest", () => {
     await compiler.runNext(ns);
     expect(queue.status(ns, j1).state).toBe("completed");
     expect(matcherScanCalls).toBe(0);
-    expect(calls).toEqual(["ingest-parser", "ingest-abstractor"]);
+    expect(calls).toEqual(["ingest-parser"]);
 
     // Verify states normalized (current_version -> deployed_version) & memberships & dreaming jobs
     const stateRows = store.db.prepare("SELECT * FROM graph_subject_state_evidence WHERE ns=?").all(nsKey) as any[];
@@ -219,7 +207,7 @@ describe("Part 1: Graph Memory V5 Wiki-first Ingest", () => {
     const selfEdgeLLM: CompilerLLM = {
       async json(stage) {
         if (stage === "ingest-parser") {
-          return {events:[{"ref":"e1","title":"Alice met Bob","summary":"Alice met Bob"}],
+          return v6Fixture({events:[{"ref":"e1","title":"Alice met Bob","summary":"Alice met Bob"}],
             wikis: [
               { ref: "a", name: "Alice", type: "person", quote: "Alice", attributes: [], states: [] },
               { ref: "b", name: "Bob", type: "person", quote: "Bob", attributes: [], states: [] },
@@ -227,7 +215,7 @@ describe("Part 1: Graph Memory V5 Wiki-first Ingest", () => {
             narratives: [
               { ref: "n1", eventRef: "e1", text: "Alice met Bob", subjectRefs: ["a", "b"], quote: "Alice met Bob" },
             ],
-          };
+          },{},fixtureRelations);
         }
         return {
           edges: [{
@@ -245,10 +233,10 @@ describe("Part 1: Graph Memory V5 Wiki-first Ingest", () => {
 
     const badQuoteLLM: CompilerLLM = {
       async json() {
-        return {events:[],
+        return v6Fixture({events:[],
           wikis: [{ ref: "a", name: "Alice", type: "person", quote: "NOT IN SOURCE", attributes: [], states: [] }],
           narratives: [],
-        };
+        },{},fixtureRelations);
       },
     };
     const compiler2 = new WikiCompiler(queue, badQuoteLLM, 30000);

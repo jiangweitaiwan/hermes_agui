@@ -465,10 +465,12 @@ export class EventExpander {
       const identityRefs = loaded.snapshot.identities.map(i => addSource(i.sourceId,i.version));
       const attrRefs = new Map<string,string[]>();
       for (const a of loaded.snapshot.attributes) attrRefs.set(a.attributeId,[...(attrRefs.get(a.attributeId) ?? []),addSource(a.evidence.sourceId,a.evidence.sourceVersion,a.evidence)]);
+      const stateEvidence=new Map<string,string[]>();
+      for(const state of loaded.snapshot.states)stateEvidence.set(state.stateId,[...(stateEvidence.get(state.stateId)??[]),addSource(state.evidence.sourceId,state.evidence.sourceVersion,state.evidence)]);
       const states: V4WikiState[] = resolveWikiStateView(loaded.snapshot.states.filter(st => k.stateRefs.includes(st.stateId)).map(claim => ({claim,canonicalSubjectId:k.subjectId})),toTemporalIntent(net.temporal)).map(row => ({
         ref:opaqueStateRef(s.namespace,row.claim.stateId),stateId:row.claim.stateId,subjectId:k.subjectId,subjectName:k.canonicalName,
         property:row.claim.property,value:row.claim.value,...(row.claim.scope ? {scope:row.claim.scope} : {}),time:row.claim.time,certainty:row.claim.certainty,view:row.view,namespace:s.namespace,isSeed,
-        evidenceRefs:[addSource(row.claim.evidence.sourceId,row.claim.evidence.sourceVersion,row.claim.evidence)],
+        evidenceRefs:[...new Set(stateEvidence.get(row.claim.stateId)??[])],
       }));
       const evidenceRefs = [...new Set([...identityRefs,...[...attrRefs.values()].flat(),...states.flatMap(st => st.evidenceRefs)])];
       const knowledge: NetSubjectKnowledge = {

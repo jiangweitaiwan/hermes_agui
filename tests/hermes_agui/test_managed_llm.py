@@ -93,7 +93,7 @@ def test_shared_golden_snapshot_and_host_contract(tmp_path):
     assert canonical_hash(snapshot) == fixture["releaseFingerprint"]
     assert validate_snapshot(snapshot, fixture["releaseFingerprint"], fixture["policy"]) == snapshot["llm"]
     changed = deepcopy(snapshot)
-    changed["tasks"]["v2-parser"]["prompt"] = "different instruction"
+    changed["tasks"]["ingest-parser"]["prompt"] = "different instruction"
     with pytest.raises(ValueError, match="contract"):
         validate_snapshot(changed, canonical_hash(changed), fixture["policy"])
     with pytest.raises(ValueError,match="agent_primary"):
@@ -175,11 +175,11 @@ def test_deployed_contract_rejects_legacy_release_without_yaml_expansion():
     fixture = json.loads((Path(__file__).parents[1] / "fixtures" / "llm-control-golden.json").read_text())
     policy = source_control_policy(fixture["policy"])
     assert policy["compatibleTaskFingerprints"] == []
-    assert policy["taskFingerprint"] != fixture["snapshot"]["codeTaskFingerprint"]
+    assert policy["taskFingerprint"] == fixture["snapshot"]["codeTaskFingerprint"]
+    legacy = deepcopy(fixture["snapshot"])
+    legacy["codeTaskFingerprint"] = "0" * 64
     with pytest.raises(ValueError, match="contract"):
-        validate_snapshot(fixture["snapshot"], fixture["releaseFingerprint"], policy)
-    current = deepcopy(fixture["snapshot"])
-    current["codeTaskFingerprint"] = policy["taskFingerprint"]
-    assert validate_snapshot(current, canonical_hash(current), policy) == current["llm"]
+        validate_snapshot(legacy, canonical_hash(legacy), policy)
+    assert validate_snapshot(fixture["snapshot"], fixture["releaseFingerprint"], policy) == fixture["snapshot"]["llm"]
     with pytest.raises(ValueError, match="policy"):
         source_control_policy({**fixture["policy"], "compatibleTaskFingerprints": ["0" * 64]})

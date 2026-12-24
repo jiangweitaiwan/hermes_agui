@@ -30,12 +30,11 @@ export interface TaskContract { readonly role:string; readonly schemaVersion:num
 export const taskRegistry: Readonly<Record<string, TaskContract>> = Object.freeze(Object.fromEntries(
   Object.entries({
     "ingest-parser": "graph_parser",
-    "ingest-abstractor": "graph_relations",
     "retrieve-parser": "graph_query",
     "retrieve-storyteller": "graph_story",
     "dreaming-verifier": "graph_matcher",
     "dreaming-rewriter": "graph_parser",
-  }).map(([id, role]) => [id, Object.freeze({ role, schemaVersion: id === "ingest-parser" ? 2 : 1, promptVersion: "1", validatorVersion: "3" })]),
+  }).map(([id, role]) => [id, Object.freeze({ role, schemaVersion: id === "ingest-parser" ? 6 : 1, promptVersion: "1", validatorVersion: "6" })]),
 ));
 export class ModelRegistry {
   readonly config:RegistrySettings;
@@ -44,7 +43,7 @@ export class ModelRegistry {
     this.config=RegistryConfig.parse(input);
     if(new Set(this.config.providers.map(p=>p.id)).size!==this.config.providers.length || new Set(this.config.models.map(m=>m.alias)).size!==this.config.models.length)throw new Error("Duplicate registry alias");
     for(const provider of this.config.providers)validateEndpoint(provider);
-    const roles=new Set(["agent_primary","graph_parser","graph_matcher","graph_relations","graph_query","graph_story","graph_embedding",...this.config.models.flatMap(m=>m.fallback)]);
+    const roles=new Set(["agent_primary","graph_parser","graph_matcher","graph_query","graph_story","graph_embedding",...this.config.models.flatMap(m=>m.fallback)]);
     for(const model of this.config.models)validateModel(this,model,roles);
     validateTaskContracts(taskRegistry);
     this.fingerprint=createHash("sha256").update(canonical(this.config)).digest("hex");

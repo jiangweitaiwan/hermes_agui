@@ -1,3 +1,4 @@
+import {v6Fixture} from "./fixtures/v6-contract";
 import {afterEach, expect, test, vi} from "vitest";
 import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
@@ -5,7 +6,7 @@ import {join} from "node:path";
 import {WikiStore} from "../server/graph/wiki-store";
 import {DocumentIngestor} from "../server/graph/ingest-queue";
 import {SessionIngestor} from "../server/graph/session-ingestor";
-import {WikiCompiler,compileV5} from "../server/graph/compiler";
+import {WikiCompiler,compileGraph} from "../server/graph/compiler";
 const ns={principal:"p",projectId:"p",botId:"b",visibility:"bot_private" as const};
 const cleanup:(()=>void)[]=[];
 afterEach(()=>{cleanup.splice(0).reverse().forEach(fn=>fn());vi.restoreAllMocks();});
@@ -27,7 +28,7 @@ test("brief preferences enter admission while blank, sensitive and unauthorized 
 });
 test("empty parser output completes atomically without downstream calls or publication artifacts",async()=>{
   const {queue}=fixture(),id=queue.enqueue(ns,{title:"hello",content:"Thanks!",mime:"text/plain",idempotencyKey:"one"});
-  const json=vi.fn().mockResolvedValue({events:[],wikis:[],narratives:[]});
+  const json=vi.fn().mockResolvedValue({evidence:[],events:[],wikis:[]});
   await new WikiCompiler(queue,{json},120000).processJob(ns,id);
   expect(queue.status(ns,id).state).toBe("completed");
   expect(json.mock.calls.map(c=>c[0])).toEqual(["ingest-parser"]);
@@ -45,8 +46,8 @@ test("invalid schema, invalid evidence and provider failures remain ingest failu
 test("attribute-only knowledge skips relation LLM while retaining Wiki publication",async()=>{
   const {queue}=fixture(),content="Cache uses TTL",id=queue.enqueue(ns,{title:"cache",content,mime:"text/plain",idempotencyKey:"one"});
   const source=queue.source(queue.claim(ns)!);
-  const json=vi.fn().mockResolvedValue({events:[],wikis:[{ref:"s",name:"Cache",type:"concept",identity:"Cache",quote:content,attributes:[{kind:"design",text:content,quote:content}],states:[]}],narratives:[]});
-  const publication=await compileV5(queue,{json},ns,source,AbortSignal.timeout(5000));
+  const json=vi.fn().mockResolvedValue(v6Fixture({events:[],wikis:[{ref:"s",name:"Cache",type:"concept",identity:"Cache",quote:content,attributes:[{kind:"design",text:content,quote:content}],states:[]}],narratives:[]}));
+  const publication=await compileGraph(queue,{json},ns,source,AbortSignal.timeout(5000));
   expect(json.mock.calls.map(c=>c[0])).toEqual(["ingest-parser"]);
   expect(publication.pages).toHaveLength(1);expect(publication.edges).toEqual([]);
 });

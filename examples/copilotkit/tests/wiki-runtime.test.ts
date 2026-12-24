@@ -1,3 +1,4 @@
+import {v6Fixture} from "./fixtures/v6-contract";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { createHmac } from "node:crypto";
@@ -62,10 +63,10 @@ test("document wiki attributes reach signed ordinary/delegated AG-UI runs withou
     const ns = { principal: "owner", projectId: "project", visibility: "bot_private" as const, botId: "a" };
     queue.enqueue(ns, { title: "Database policy", mime: "text/plain", content: "database reference confirmed", idempotencyKey: "doc" });
     await new WikiCompiler(queue, { async json(stage) {
-      if (stage === "ingest-parser") return {events:[],
+      if (stage === "ingest-parser") return v6Fixture({events:[],
         wikis: [{ ref: "db", name: "database", type: "concept", identity: "Database", aliases: [], quote: "database reference confirmed", attributes: [{ kind: "background", text: "database reference confirmed", quote: "database reference confirmed" }], states: [] }],
         narratives: [],
-      };
+      },{});
       return { edges: [] };
     } }).runNext(ns);
     const ordinary = await run("retrieval-run");

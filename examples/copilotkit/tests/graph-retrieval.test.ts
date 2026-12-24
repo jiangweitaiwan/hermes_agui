@@ -6,7 +6,7 @@ import { describe, expect, test } from "vitest";
 import { WikiStore, digest, namespaceKey } from "../server/graph/wiki-store";
 import { DocumentIngestor } from "../server/graph/ingest-queue";
 import { WikiGraphProvider, loadWiki } from "../server/graph/provider";
-import { writeV5GraphSqlite } from "../server/graph/graph-store";
+import { writeFixtureGraph as writeGraphSqlite } from "./fixtures/v6-publication";
 import { EventExpander } from "../server/graph/event-expander";
 import { QueryParser } from "../server/graph/query-parser";
 import { resolveQueryTime } from "../server/graph/query-temporal-resolver";
@@ -42,7 +42,7 @@ function buildRuntimeFixture() {
   const sHub: Subject = { subjectId: "s_hub", canonicalName: "FeatureHub", type: "system", wikiPageId: "wiki_s_hub", sectionKey: "sec_hub", identityKey: "system:featurehub", aliases: [] };
   const sAlice: Subject = { subjectId: "s_alice", canonicalName: "Alice", type: "person", wikiPageId: "wiki_s_alice", sectionKey: "sec_alice", identityKey: "person:alice", aliases: [] };
   const ev: MemoryEvent = {
-    eventId: "evt_cache", title: "快取異常", summary: "快取異常", narrative: "FeatureHub 快取異常由 Alice 回報",
+    eventId: "evt_cache", title: "快取異常", summary: "快取異常", subjectIds:[],evidenceRefs:[],facts:[],
     time: { timePrecision: "day", occurredFrom: "2026-11-10T00:00:00.000Z", confidence: "certain" },
   };
   const edge: FactEdge = {
@@ -54,8 +54,8 @@ function buildRuntimeFixture() {
     semanticHash: digest("edge_1"), attribution: "user_stated",
     evidence: [{ sourceId: srcId, sourceVersion: 1, quote: content, quoteHash: digest(content), position: 0, attribution: "user_stated" }],
   };
-  writeV5GraphSqlite(store.db, key, {
-    pages: [], compilerVersion: "v5",
+  writeGraphSqlite(store.db, key, {
+    pages: [], compilerVersion: "v6", evidence: [],
     subjects: [sHub, sAlice],
     events: [ev],
     edges: [edge],
@@ -207,7 +207,6 @@ describe("Direct retrieval: Storyteller, Event Story + Attributes, Revalidation 
         { alias: "agent_primary", provider: "p1", model: "m1", timeoutMs: 5000, maxTokens: 1024, retries: 0, fallback: [] },
         { alias: "graph_parser", provider: "p1", model: "m1", timeoutMs: 5000, maxTokens: 1024, retries: 0, fallback: [] },
         { alias: "graph_matcher", provider: "p1", model: "m1", timeoutMs: 5000, maxTokens: 1024, retries: 0, fallback: [] },
-        { alias: "graph_relations", provider: "p1", model: "m1", timeoutMs: 5000, maxTokens: 1024, retries: 0, fallback: [] },
         { alias: "graph_query", provider: "p1", model: "m1", timeoutMs: 5000, maxTokens: 1024, retries: 0, fallback: [] },
         { alias: "graph_story", provider: "p1", model: "m1", timeoutMs: 5000, maxTokens: 1024, retries: 0, fallback: [] },
         { alias: "graph_embedding", provider: "p1", model: "e1", dimension: 2048, version: "1", timeoutMs: 5000, maxTokens: 1024, retries: 0, fallback: [] },

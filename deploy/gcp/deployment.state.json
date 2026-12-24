@@ -1,6 +1,6 @@
 {
   "schemaVersion": 3,
-  "releaseNote": "docs/deployment/releases/2026-12-24-event-first.md",
+  "releaseNote": "docs/deployment/releases/2026-12-24-graph-memory-v6-part-1.md",
   "environment": {
     "project": "copilotkit-ag-ui",
     "region": "asia-east1",
@@ -89,7 +89,7 @@
     "hostLedger": "hermes_agui_host_migrations.host",
     "runtimeLedger": "hermes_agui_runtime_migrations.runtime",
     "grantsPolicy": "derive effective grants from target schema and current readers/writers; do not replay retired-table statements from historical grant files",
-    "unsupportedSources": "pending single-pipeline cleanup with legacy vectors/compiler rows/state or self-loop edges requires owner review; no automatic Graph reset or guessed migration history"
+    "unsupportedSources": "V6 migration 027 blocks populated V5 Graph memory and incompatible unfinished jobs; reviewed lossless conversion or controlled re-ingest required; preserve sources, jobs and pins; no automatic Graph reset or guessed provenance"
   },
   "configuration": {
     "defaultPolicy": "preserve",
@@ -299,6 +299,15 @@
       "dependencies": [],
       "runbook": "docs/deployment/operations/event-summary-readiness.md",
       "completion": "Every intended namespace has ready=eligible, missing=stale=failed=0 and all consumers share the target profile and compatible release"
+    },
+    {
+      "id": "graph-v6-migration",
+      "appliesWhen": "Target requires Runtime 027 or normalized V6 Event/Evidence semantics",
+      "probe": "Verified ledger/checksums, existing Graph data and incompatible pins, source backup and effective V6 grants",
+      "phase": "fenced-before-schema-and-consumer-promotion",
+      "dependencies": [],
+      "runbook": "docs/deployment/operations/graph-v6-migration.md",
+      "completion": "Runtime 027 and V6 grants verified; no unsupported V5 data/work converted implicitly; matching release and consumers pass readiness"
     }
   ],
   "verification": {

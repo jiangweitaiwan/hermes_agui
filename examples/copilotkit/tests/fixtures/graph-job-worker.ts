@@ -1,3 +1,4 @@
+import {v6Fixture} from "./v6-contract";
 import { PostgresWikiStore } from "../../server/graph/postgres-wiki-store";
 import { PostgresDocumentIngestor } from "../../server/graph/postgres-ingest-queue";
 import { FilesystemGraphObjects } from "../../server/graph/objects";
@@ -22,12 +23,12 @@ try {
       sources: [{ kind: "document", botId: ns.botId, sourceId: source.id, version: source.version, hash: source.hash, title: source.title }],
       created: new Date().toISOString(), updated: new Date().toISOString() })}---\nSTALE WORKER`;
     try {
-      await queue.publish(ns, job, { pages: [{ markdown, expectedRevision: current?.revision ?? null }], compilerVersion: "v5", subjects: [], events: [], edges: [], attributes: [] }, () => {});
+      await queue.publish(ns, job, { pages: [{ markdown, expectedRevision: current?.revision ?? null }], compilerVersion: "v6", evidence: [], subjects: [], events: [], edges: [], attributes: [] }, () => {});
       process.send!({ state: "published" });
     } catch { process.send!({ state: "fenced" }); }
   } else {
     await new WikiCompiler(queue, { async json(stage, data: any) {
-      if (stage === "ingest-parser") return {events:[], wikis: [{ ref: "db", name: "資料庫", type: "concept", identity: "資料庫", aliases: [], quote: data.content, attributes: [{ kind: "background", text: data.content, quote: data.content }], states: [] }], narratives: [] };
+      if (stage === "ingest-parser") return v6Fixture({events:[], wikis: [{ ref: "db", name: "資料庫", type: "concept", identity: "資料庫", aliases: [], quote: data.content, attributes: [{ kind: "background", text: data.content, quote: data.content }], states: [] }], narratives: [] },data);
       return { edges: [] };
     } }).processJob(ns, id);
     process.send!({ state: (await queue.status(ns, id)).state });

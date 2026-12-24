@@ -40,9 +40,13 @@ function orderRows(a: StateTemporalRow, b: StateTemporalRow): number {
  * - Preserves conflicts, unknown times, and assistant_unverified claims as "uncertain".
  */
 export function resolveWikiStateView(
-  claims: Array<{ claim: WikiStateClaim; canonicalSubjectId: string }>,
+  observations: Array<{ claim: WikiStateClaim; canonicalSubjectId: string }>,
   intent: TemporalIntent,
 ): StateTemporalRow[] {
+  // A hydrated claim may carry several Evidence rows. It is one observation, not a conflict.
+  const unverified=new Set(observations.filter(o=>o.claim.evidence.attribution==="assistant_unverified").map(o=>o.claim.stateId));
+  const claims=[...new Map(observations.map(o=>[`${o.canonicalSubjectId}:${o.claim.stateId}`,o])).values()];
+  const isComparable=(claim:WikiStateClaim)=>comparable(claim)&&!unverified.has(claim.stateId);
   const eligible = claims.filter(({ claim }) => {
     if (claim.status === "retracted") return false;
     if (intent.at && claim.time.occurredFrom && claim.time.occurredFrom > intent.at) return false;
@@ -63,7 +67,7 @@ export function resolveWikiStateView(
 
   if (intent.mode === "history") {
     return withSlot
-      .map(item => ({ ...item, view: comparable(item.claim) ? ("history" as const) : ("uncertain" as const) }))
+      .map(item => ({ ...item, view: isComparable(item.claim) ? ("history" as const) : ("uncertain" as const) }))
       .sort(orderRows);
   }
 
@@ -75,7 +79,7 @@ export function resolveWikiStateView(
 
   const out: StateTemporalRow[] = [];
   for (const group of bySlot.values()) {
-    const certain = group.filter(g => comparable(g.claim) && (!intent.at || claimEnd(g.claim) <= intent.at));
+    const certain = group.filter(g => isComparable(g.claim) && (!intent.at || claimEnd(g.claim) <= intent.at));
     // Frontier: claims not strictly superseded by another certain claim's occurredFrom > end(this)
     const frontier = certain.filter(g => !certain.some(other => other.claim.time.occurredFrom! > claimEnd(g.claim)));
     const uncertain = group.filter(g => !certain.includes(g));

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WikiStore, namespaceKey } from "../server/graph/wiki-store";
 import { DocumentIngestor } from "../server/graph/ingest-queue";
-import { WikiCompiler, compileV5 } from "../server/graph/compiler";
+import { WikiCompiler, compileGraph } from "../server/graph/compiler";
 import { validatePersistence } from "../server/llm/validation/persistence";
 import { validateIntegrity } from "../server/llm/validation/integrity";
 import { fixtureModel, meeting } from "./fixtures/graph-v2/model";
@@ -18,13 +18,13 @@ test("review retains source and normalized issues without automatic retry; never
   const f=fixture(),logs=vi.spyOn(console,"error").mockImplementation(()=>{});
   try{
     const base=fixtureModel(),id=f.add("review");
-    const llm={async json(stage:string,data:unknown,signal:AbortSignal){const value:any=await base.json(stage,data,signal);if(stage==="ingest-parser")value.wikis[0].quote="Missing source quote";return value;}};
+    const llm={async json(stage:string,data:unknown,signal:AbortSignal){const value:any=await base.json(stage,data,signal);if(stage==="ingest-parser")value.evidence[0].quote="Missing source quote";return value;}};
     const compiler=new WikiCompiler(f.queue,llm,120000);
     for(let attempt=1;attempt<=3;attempt++){
       f.store.db.prepare("UPDATE ingest_jobs SET available=0 WHERE id=?").run(id);
       await compiler.processJob(ns,id);
       const job=f.queue.status(ns,id),validation=JSON.parse(job.error!);
-      expect(validation).toMatchObject({verdict:"rejected",stage:"ingest-parser",validatorVersion:"3"});
+      expect(validation).toMatchObject({verdict:"rejected",stage:"ingest-parser",validatorVersion:"6"});
       expect(validation.issues.some((i:any)=>i.code==="SPAN_INVALID")).toBe(true);
       expect(job.state).toBe("failed");expect(job.attempt).toBe(1);
       expect(await f.queue.graphSubjects(ns)).toEqual([]);
@@ -43,8 +43,8 @@ test("persistence preflight rejects namespace/version mismatch and revoked in-fl
     const id=f.add("scope"),job=f.queue.claim(ns)!,source=f.queue.source(job);
     await expect(validatePersistence(f.queue,{...ns,botId:"b"},job,source)).rejects.toThrow("PERSISTENCE_CONFLICT");
     await expect(validatePersistence(f.queue,ns,job,{...source,version:source.version+1})).rejects.toThrow("PERSISTENCE_CONFLICT");
-    const publication=await compileV5(f.queue,fixtureModel(),ns,source,AbortSignal.timeout(5000));
-    const bad=structuredClone(publication);bad.edges[0].evidence[0].sourceVersion++;
+    const publication=await compileGraph(f.queue,fixtureModel(),ns,source,AbortSignal.timeout(5000));
+    const bad=structuredClone(publication);bad.evidence[0].sourceVersion++;
     expect(validateIntegrity(bad,source).verdict).toBe("rejected");
     const foreign=structuredClone(publication);foreign.edges[0].fromSubjectId="foreign-subject";
     expect(validateIntegrity(foreign,source).verdict).toBe("rejected");
@@ -65,9 +65,9 @@ test("foreign endpoints and subjects outside narrative are rejected",async()=>{
     for(const mode of ["cause","actor"]){
       const id=f.add(mode),base=fixtureModel();
       // Each case owns an independent source because completed source deduplication is intentional.
-      const model={async json(stage:string,data:unknown,signal:AbortSignal){const v:any=await base.json(stage,data,signal);if(stage==="ingest-abstractor"){
-        if(mode==="cause"){const p=v.edges.find((e:any)=>e.relationLabel==="caused_degradation");p.fromRef="foreign";}
-        else {const p=v.edges.find((e:any)=>e.relationLabel==="drafted");p.fromRef="bob";}
+      const model={async json(stage:string,data:unknown,signal:AbortSignal){const v:any=await base.json(stage,data,signal);if(stage==="ingest-parser"){
+        if(mode==="cause"){const p=v.events.flatMap((e:any)=>e.facts).find((e:any)=>e.relation==="caused_degradation");p.fromRef="foreign";}
+        else {const p=v.events.flatMap((e:any)=>e.facts).find((e:any)=>e.relation==="drafted");p.fromRef="bob";}
       }return v;}};
       await new WikiCompiler(f.queue,model,120000).processJob(ns,id);
       expect(JSON.parse(f.queue.status(ns,id).error!).verdict).toBe("rejected");

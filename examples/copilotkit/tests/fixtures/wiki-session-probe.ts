@@ -1,3 +1,4 @@
+import {v6Fixture} from "./v6-contract";
 /** Real Runtime → Hermes completion → durable session queue → compiler → new Hermes thread. */
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,11 +17,11 @@ provider.v4 = new EventExpander(provider.facts, queryParser);
 provider.v4Storyteller = new V4Storyteller();
 const app = createApplication({ hermes: { agentUrl: process.argv[2], token: "runtime-test-token",
   memory: { key: "runtime-only-key", principal: "local-owner", projectId: "alpha" } } }, {
-  graph: { provider, authorize: () => true }, evolution: { provider, pollMs: 60000, compiler: { async json(stage) {
-    if (stage === "ingest-parser") return {events:[],
+  graph: { provider, authorize: () => true }, evolution: { provider, pollMs: 60000, compiler: { async json(stage,data:any) {
+    if (stage === "ingest-parser") return v6Fixture({events:[],
       wikis: [{ ref: "pg", name: "PostgreSQL", type: "system", identity: "PostgreSQL", aliases: ["database"], quote: finding, attributes: [{ kind: "background", text: finding, quote: finding }], states: [] }],
       narratives: [],
-    };
+    },data);
     return { edges: [] };
   } } },
 });

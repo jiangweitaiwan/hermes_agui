@@ -1,12 +1,11 @@
 /** Historical snapshots are readable only by the upgrade tool, never by Runtime. */
-import { canonical, ModelRegistry } from "./config";
+import { canonical, RegistryConfig } from "./config";
 import { candidate, ControlError, hash, verifySnapshot } from "./control-contract";
 import { promptRegression } from "./prompt-regression";
 import type { ControlStore, Release } from "./control-store";
 
 const TASK_RENAME_MAP: Readonly<Record<string, string>> = Object.freeze({
   "v5-parser": "ingest-parser",
-  "v5-relations": "ingest-abstractor",
   "v3-query": "retrieve-parser",
   "v4-story": "retrieve-storyteller",
   "v5-verifier": "dreaming-verifier",
@@ -14,6 +13,7 @@ const TASK_RENAME_MAP: Readonly<Record<string, string>> = Object.freeze({
 });
 
 const RETIRED_TASKS = new Set([
+  "v5-relations", "ingest-abstractor",
   "v4-planner",
   "retrieve-planner",
   "analysis",
@@ -78,7 +78,7 @@ export function historical(row: Release) {
   if (!raw || hash(raw) !== row.release_fingerprint || raw.version !== 1 ||
       !["management-part-1", "management-part-2"].includes(raw.contract) ||
       hash(raw.tasks) !== raw.taskFingerprint || raw.taskFingerprint !== row.task_fingerprint ||
-      new ModelRegistry(raw.llm).fingerprint !== raw.modelFingerprint || raw.modelFingerprint !== row.model_fingerprint) {
+      hash(RegistryConfig.parse(raw.llm)) !== raw.modelFingerprint || raw.modelFingerprint !== row.model_fingerprint) {
     throw new ControlError(503, "Release integrity failure; restore verified data before upgrading");
   }
   const fields = ["version", "contract", "llm", "modelFingerprint", "taskFingerprint", "tasks",
@@ -88,6 +88,12 @@ export function historical(row: Release) {
     throw new ControlError(503, "Unknown historical release shape");
   }
   return raw;
+}
+
+function migrateRegistry(raw:unknown){
+ const config=RegistryConfig.parse(raw);
+ if(config.models.some(m=>m.alias!=="graph_relations"&&m.fallback.includes("graph_relations")))throw new ControlError(409,"Retired Abstractor route is used as a fallback; resolve explicitly before upgrade");
+ return {...config,models:config.models.filter(m=>m.alias!=="graph_relations")};
 }
 
 /** Runs during the fenced maintenance window. Insert + pointer + draft + audit are atomic.
@@ -106,16 +112,18 @@ export async function upgradeRelease(store: ControlStore, baseline: unknown) {
     }
     const raw = historical(prior);
     const activePromptMigration = migratePromptOverrides(raw.prompts ?? {});
-    const next = candidate(raw.llm, store.policy, activePromptMigration.prompts);
+    const next = candidate(migrateRegistry(raw.llm), store.policy, activePromptMigration.prompts);
     const draft = (await client.query(`SELECT * FROM hermes_agui_runtime.llm_drafts WHERE scope=$1`, [store.policy.scope])).rows[0];
     if (!draft) throw new ControlError(503, "Active release has no draft; restore verified state");
     if (hash(next) === prior.release_fingerprint) {
       verifySnapshot(raw, prior.release_fingerprint, store.policy);
       return { status: "CURRENT" as const, release_id: prior.release_id, removedKeys: [] as string[], migratedKeys: [] as Array<{ from: string; to: string }> };
     }
+    const pinned=await client.query("SELECT 1 FROM hermes_agui_runtime.graph_jobs WHERE state IN ('pending','running','needs_review','failed') LIMIT 1");
+    if(pinned.rowCount)throw new ControlError(409,"Drain incompatible pinned Graph jobs before upgrading the release; historical pins are immutable");
     // Preserve unpublished edits too; migrate renamed task keys, drop retired keys, fail-fast on conflict.
     const draftPromptMigration = migratePromptOverrides(draft.prompts ?? {});
-    const nextDraft = candidate(draft.config, store.policy, draftPromptMigration.prompts);
+    const nextDraft = candidate(migrateRegistry(draft.config), store.policy, draftPromptMigration.prompts);
     if (!promptRegression().passed) throw new ControlError(422, "Upgrade prompt safety regression failed");
     const id = `release-upgrade-${hash({ parent: prior.release_id, snapshot: next })}`;
     await store.insert(client, next, "system:deployment", "Release contract upgrade", prior.release_id, id);

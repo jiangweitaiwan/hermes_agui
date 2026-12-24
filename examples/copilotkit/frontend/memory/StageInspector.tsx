@@ -18,7 +18,7 @@ export function StageInspector({
   const [selected, setSelected] = useState<Record<string, Correction>>({});
   const [copyStatus, setCopyStatus] = useState("");
   const usage = artifact.metadata?.usage;
-  const deterministic = ["source_admission", "wiki_merge", "publication"].includes(artifact.stage);
+  const deterministic = ["source_admission", "graph_assembly", "wiki_renderer", "wiki_merge", "publication"].includes(artifact.stage);
 
   return (
     <section aria-label="Stage Inspector" className="panel">
@@ -63,7 +63,7 @@ export function StageInspector({
             </div>
           )}
           {artifact.status === "accepted" && artifact.validation?.diagnostics?.some(d => d.disposition !== "exact") && <p className="badge badge-warn">Accepted with warnings</p>}
-          {artifact.validation?.diagnostics && <p>Evidence: {artifact.validation.diagnostics.filter(d => d.disposition === "exact").length} exact / {artifact.validation.diagnostics.filter(d => d.disposition === "normalized").length} repaired / {artifact.validation.diagnostics.filter(d => d.disposition === "excluded").length} excluded</p>}
+          {artifact.validation?.diagnostics && <p>Evidence: {artifact.validation.diagnostics.filter(d => (d.category === "evidence" || !artifact.validation?.diagnostics?.some(x=>x.category === "evidence")) && d.disposition === "exact").length} exact / {artifact.validation.diagnostics.filter(d => (d.category === "evidence" || !artifact.validation?.diagnostics?.some(x=>x.category === "evidence")) && d.disposition === "normalized").length} repaired / {artifact.validation.diagnostics.filter(d => (d.category === "evidence" || !artifact.validation?.diagnostics?.some(x=>x.category === "evidence")) && d.disposition === "excluded").length} excluded</p>}
           <pre>{JSON.stringify(artifact.validation ?? "Unavailable", null, 2)}</pre>
           {artifact.validation?.issues.map((issue, i) => {
             const positions = issue.details?.candidatePositions;

@@ -1,3 +1,4 @@
+import {v6Fixture} from "./fixtures/v6-contract";
 import { afterEach,expect,test } from "vitest";
 import { mkdtempSync,rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,7 +17,7 @@ import { MemoryEvolution } from "../server/graph/evolution";
 import { WikiGraphProvider } from "../server/graph/provider";
 import { ProviderError } from "../server/llm/providers/http";
 import { fixtureModel,profile,meeting } from "./fixtures/graph-v2/model";
-import { validateV5ParserCandidate } from "../server/graph/ingest-parser";
+import { validateParserCandidate } from "../server/graph/ingest-parser";
 import { withStageArtifacts,ingestStage } from "../server/graph/stage-runtime";
 import { reserveGeneration,captureGeneration,CANDIDATE_BYTES } from "../server/llm/generation";
 import {ValidationError,result,issue} from "../server/llm/validation/pipeline";
@@ -32,15 +33,15 @@ async function fixture(pg=false,model:any=fixtureModel(),databaseUrl=url) {
  cleanup.push(async()=>{await evolution.close();await store.close();rmSync(root,{recursive:true,force:true});});
  return {queue,ns,add,evolution,store};
 }
-const repeated={events:[],wikis:[{ref:"a",name:"Alice",type:"person",identity:"Alice",aliases:[],quote:"Alice",attributes:[],states:[]}],narratives:[]};
+const repeated=v6Fixture({events:[],wikis:[{ref:"a",name:"Alice",type:"person",identity:"Alice",aliases:[],quote:"Alice",attributes:[],states:[]}],narratives:[]});
 // Simulate the historical validator verdict while retaining its complete provider output.
 async function legacyReview(){
  await captureGeneration(JSON.stringify(repeated),{provider:"fixture",model:"legacy-parser",durationMs:1});
- throw new ValidationError({...result("ingest-parser",[{...issue("ingest-parser","evidence","SEMANTIC_UNCERTAIN","needs_review"),path:"wikis[0].evidence",details:{candidatePositions:[0,6]}}]),validatorVersion:"1"});
+ throw new ValidationError({...result("ingest-parser",[{...issue("ingest-parser","evidence","SEMANTIC_UNCERTAIN","needs_review"),path:"evidence[0]",details:{candidatePositions:[0,6]}}]),validatorVersion:"1"});
 }
-const empty={events:[],wikis:[],narratives:[]};
+const empty={evidence:[],events:[],wikis:[]};
 function registry(retries=2,reasoning?:unknown) {
- return {version:1,providers:[{id:"openrouter",driver:"openai-compatible",baseUrl:"https://openrouter.ai/api/v1",keyEnv:"FIXTURE_KEY",capabilities:["structured_output"]}],models:["graph_parser","graph_matcher","graph_relations"].map(alias=>({alias,provider:"openrouter",model:"vendor/model",timeoutMs:3000,retries,maxTokens:32768,fallback:[],...(reasoning?{reasoning}:{})}))};
+ return {version:1,providers:[{id:"openrouter",driver:"openai-compatible",baseUrl:"https://openrouter.ai/api/v1",keyEnv:"FIXTURE_KEY",capabilities:["structured_output"]}],models:["graph_parser","graph_matcher"].map(alias=>({alias,provider:"openrouter",model:"vendor/model",timeoutMs:3000,retries,maxTokens:32768,fallback:[],...(reasoning?{reasoning}:{})}))};
 }
 for(const pg of [false,true]){
  const run=pg?test.skipIf(!url):test;
@@ -59,12 +60,12 @@ for(const pg of [false,true]){
   else f.queue.store.db.prepare("UPDATE ingest_jobs SET lease=0 WHERE id=?").run(id);
   expect(await f.queue.claim(f.ns)).toBeUndefined();
   let artifacts=await f.queue.artifacts.list(id);const original=artifacts.find(a=>a.stage==="parser")!;
-  expect(original.rawOutput).toContain('"Alice"');expect(original.validation?.issues[0]).toMatchObject({code:"SEMANTIC_UNCERTAIN",path:"wikis[0].evidence",details:{candidatePositions:[0,6]}});
+  expect(original.rawOutput).toContain('"Alice"');expect(original.validation?.issues[0]).toMatchObject({code:"SEMANTIC_UNCERTAIN",path:"evidence[0]",details:{candidatePositions:[0,6]}});
   await expect(ingestAction(f.evolution,f.ns,id,"resume",{expectedSourceVersion:1},"owner")).rejects.toThrow("Revalidate");
   expect((await f.queue.status(f.ns,id)).state).toBe("needs_review");
-  await expect(ingestAction(f.evolution,f.ns,id,"revalidate",{expectedSourceVersion:1,artifactId:original.id,corrections:[{path:"wikis[0].evidence",startOffset:1,endOffset:6}]},"owner")).rejects.toThrow("Evidence");
+  await expect(ingestAction(f.evolution,f.ns,id,"revalidate",{expectedSourceVersion:1,artifactId:original.id,corrections:[{path:"evidence[0]",startOffset:1,endOffset:6}]},"owner")).rejects.toThrow("Evidence");
   expect((await f.queue.artifacts.get(id,original.id))?.status).toBe("needs_review");
-  await ingestAction(f.evolution,f.ns,id,"revalidate",{expectedSourceVersion:1,artifactId:original.id,corrections:[{path:"wikis[0].evidence",startOffset:6,endOffset:11}]},"owner");
+  await ingestAction(f.evolution,f.ns,id,"revalidate",{expectedSourceVersion:1,artifactId:original.id,corrections:[{path:"evidence[0]",startOffset:6,endOffset:11}]},"owner");
   expect(parserCalls).toBe(1);
   artifacts=await f.queue.artifacts.list(id);const corrected=artifacts.filter(a=>a.stage==="parser").at(-1)!;
   expect(corrected.status).toBe("accepted");expect(corrected.operation).toMatchObject({actor:"owner",originalArtifactId:original.id});
@@ -85,10 +86,11 @@ for(const pg of [false,true]){
   await f.evolution.worker.processJob(f.ns,id);expect(calls).toBe(2);
   const history=(await f.queue.artifacts.list(id)).filter(a=>a.stage==="parser");expect(history).toHaveLength(2);expect(history[0].rawOutput).toBe(raw);expect(history[0].status).toBe("superseded");
  });
- run(`${label}: relation failure resumes compatible Parser checkpoint; duplicate dispatch cannot republish`,async()=>{
+ run(`${label}: renderer failure resumes compatible Parser checkpoint; duplicate dispatch cannot republish`,async()=>{
   const base=fixtureModel();let fail=false,parserCalls=0;
-  const model={async json(stage:string,data:unknown,signal:AbortSignal){if(stage==="ingest-parser")parserCalls++;if(stage==="ingest-abstractor"&&fail)throw new ProviderError("http",401);return base.json(stage,data,signal);}};
+  const model={async json(stage:string,data:unknown,signal:AbortSignal){if(stage==="ingest-parser")parserCalls++;return base.json(stage,data,signal);}};
   const f=await fixture(pg,model),seed=await f.add(profile);await f.evolution.worker.processJob(f.ns,seed);
+  const originalCurrent=f.queue.current.bind(f.queue);f.queue.current=async(ns,page)=>{if(fail)throw new ProviderError("http",401);return originalCurrent(ns,page);};
   const id=await f.add(meeting);fail=true;await f.evolution.worker.processJob(f.ns,id);
   expect((await f.queue.status(f.ns,id)).state).toBe("failed");const before=parserCalls;
   fail=false;await ingestAction(f.evolution,f.ns,id,"resume",{expectedSourceVersion:1},"owner");await f.evolution.worker.processJob(f.ns,id);
@@ -136,9 +138,9 @@ test("token/reasoning contract accepts 32768/65536, rejects unsupported mappings
 });
 test("revalidation accepts repeated and normalized identity but rejects invalid corrections",async()=>{
  const source={id:randomUUID(),ns:"n",version:1,hash:"h",title:"t",content:"Alice Alice",deleted:0};
- expect((await validateV5ParserCandidate(repeated,source)).wikis[0].position).toBe(0);
- expect((await validateV5ParserCandidate({...repeated,wikis:[{...repeated.wikis[0],name:"Normalized"}]},source,{"wikis[0].evidence":6})).wikis[0].position).toBe(6);
- await expect(validateV5ParserCandidate(repeated,source,{"wikis[0].evidence":1})).rejects.toThrow("SPAN_INVALID");
+ expect((await validateParserCandidate(repeated,source)).evidence[0].position).toBe(0);
+ expect((await validateParserCandidate({...repeated,wikis:[{...repeated.wikis[0],name:"Normalized"}]},source,{"evidence[0]":6})).evidence[0].position).toBe(6);
+ await expect(validateParserCandidate(repeated,source,{"evidence[0]":1})).rejects.toThrow("SPAN_INVALID");
 });
 test.skipIf(!url)("PG: embedding retry only fills missing vectors after publication and never calls compiler again",async()=>{
  const {EventVectorIndex,eventEmbeddingText}=await import("../server/graph/event-embedding"),{namespaceKey,digest}=await import("../server/graph/wiki-store");
@@ -159,11 +161,11 @@ test.skipIf(!url)("PG: embedding retry only fills missing vectors after publicat
  await queue.store.pool.query("UPDATE hermes_agui_runtime.graph_event_embeddings SET content_hash=repeat('0',64) WHERE ns=$1 AND event_id=$2 AND model=$3",[namespaceKey(f.ns),rows[0].event_id,index.key]);
  await f.evolution.retryEmbedding(f.ns,id);expect(batches).toEqual([rows.length,rows.length,1]);expect(compilerCalls).toBe(before);
 });
-test("checkpoint compatibility invalidates graph-dependent relation_abstractor and changed upstream without reusing unsafe data",async()=>{
+test("checkpoint compatibility invalidates graph-dependent graph_assembly and changed upstream without reusing unsafe data",async()=>{
  const f=await fixture(),id=await f.add("source"),job=(await f.queue.claim(f.ns))!,source=await f.queue.source(job);let parser=0,rel=0;
  const execute=(revision:string,input=source)=>withStageArtifacts(f.queue.artifacts,job,"config",async()=>{
   await ingestStage("parser",input,{},async()=>({calls:++parser}));
-  return ingestStage("relation_abstractor",input,{graphRevision:revision},async()=>({calls:++rel}));
+  return ingestStage("graph_assembly",input,{graphRevision:revision},async()=>({calls:++rel}));
  });
  await execute("r1");await execute("r1");expect([parser,rel]).toEqual([1,1]);
  await execute("r2");expect([parser,rel]).toEqual([1,2]);
@@ -219,7 +221,7 @@ test("Legacy raw Revalidate without corrections creates accepted candidate witho
  await ingestAction(f.evolution,f.ns,id,"revalidate",{expectedSourceVersion:1,artifactId:first.id},"owner");
  expect(calls).toBe(1);expect((await f.queue.status(f.ns,id)).state).toBe("pending");
  const attempts=(await f.queue.artifacts.list(id)).filter(a=>a.stage==="parser");expect(attempts.map(a=>a.status)).toEqual(["superseded","accepted"]);
- expect((attempts[1].normalizedOutput as any).wikis[0].position).toBe(0);
+ expect((attempts[1].normalizedOutput as any).evidence[0].position).toBe(0);
 });
 for(const pg of [false,true])test.skipIf(pg&&!url)(`${pg?"PG":"SQLite"}: failed Publication is inspectable and Resume retains upstream checkpoints`,async()=>{
  let parser=0;const base=fixtureModel(),f=await fixture(pg,{async json(stage:string,data:unknown,signal:AbortSignal){if(stage==="ingest-parser")parser++;return base.json(stage,data,signal);}}),id=await f.add(profile);
@@ -243,15 +245,15 @@ test("version 1 checkpoints invalidate parser and relations together",async()=>{
  const oldParser=await f.queue.artifacts.start(job,{stage:"parser",sourceHash:source.hash,sourceVersion:source.version,upstreamArtifactIds:[],validatorVersion:"1",
   identity:digest(canonical({stage:"parser",sourceHash:source.hash,sourceVersion:source.version,input:{},upstream:[],configHash:"config",promptHash:digest(systemPrompt("ingest-parser")),schema:"1",validator:"1",ns:job.ns}))});
  oldParser.status="accepted";oldParser.checkpoint={legacy:true};await f.queue.artifacts.update(job,oldParser);
- const oldRel=await f.queue.artifacts.start(job,{stage:"relation_abstractor",identity:"legacy-policy",sourceHash:source.hash,sourceVersion:source.version,upstreamArtifactIds:[oldParser.id],validatorVersion:"1"});
+ const oldRel=await f.queue.artifacts.start(job,{stage:"graph_assembly",identity:"legacy-policy",sourceHash:source.hash,sourceVersion:source.version,upstreamArtifactIds:[oldParser.id],validatorVersion:"1"});
  oldRel.status="accepted";oldRel.checkpoint={legacy:true};await f.queue.artifacts.update(job,oldRel);
  const calls:string[]=[];
  const execute=()=>withStageArtifacts(f.queue.artifacts,job,"config",async()=>{
-  for(const stage of ["parser","relation_abstractor"] as const)await ingestStage(stage,source,{},async()=>{calls.push(stage);return {current:true};});
+  for(const stage of ["parser","graph_assembly"] as const)await ingestStage(stage,source,{},async()=>{calls.push(stage);return {current:true};});
  });
- await execute();await execute();expect(calls).toEqual(["parser","relation_abstractor"]);
+ await execute();await execute();expect(calls).toEqual(["parser","graph_assembly"]);
  const artifacts=await f.queue.artifacts.list(id);
- expect(artifacts.filter(a=>a.validatorVersion==="3")).toHaveLength(2);
+ expect(artifacts.filter(a=>a.validatorVersion==="6")).toHaveLength(2);
  expect((await f.queue.artifacts.get(id,oldParser.id))?.checkpoint).toEqual({legacy:true});
 });
 

@@ -81,7 +81,7 @@ def validate_snapshot(snapshot, expected_hash, policy):
             or canonical_hash(snapshot["tasks"]) != snapshot["taskFingerprint"]):
         raise ValueError("Incompatible release contract")
     registry = parse_registry(snapshot["llm"])
-    roles = {"agent_primary", "graph_parser", "graph_matcher", "graph_relations", "graph_query", "graph_story", "graph_embedding"}
+    roles = {"agent_primary", "graph_parser", "graph_matcher", "graph_query", "graph_story", "graph_embedding"}
     if not roles.issubset({model.alias for model in registry.models}):
         raise ValueError("Missing release role")
     approved = parse_registry(policy["approved"])

@@ -6,7 +6,7 @@ import { describe, expect, test } from "vitest";
 import { WikiStore, digest, namespaceKey } from "../server/graph/wiki-store";
 import { DocumentIngestor } from "../server/graph/ingest-queue";
 import { WikiGraphProvider } from "../server/graph/provider";
-import { writeV5GraphSqlite } from "../server/graph/graph-store";
+import { writeFixtureGraph as writeGraphSqlite } from "./fixtures/v6-publication";
 import { EventVectorIndex, eventEmbeddingText } from "../server/graph/event-embedding";
 import { KeywordMatcher } from "../server/graph/keyword-matcher";
 import { EventExpander } from "../server/graph/event-expander";
@@ -110,11 +110,11 @@ describe("Part 1: Event embedding, readiness, backfill idempotency, revocation",
         eventId: "evt_1",
         title: "FeatureHub 快取異常",
         summary: "FeatureHub 快取異常",
-        narrative: "FeatureHub 快取異常由 Alice 回報",
+        subjectIds:[],evidenceRefs:[],facts:[],
         time: { timePrecision: "day", occurredFrom: "2026-11-10T00:00:00.000Z", confidence: "certain" },
       };
       const edge = mkEdge("edge_1", "evt_1", "sub_hub", "sub_alice", "Alice 回報 FeatureHub 快取異常", src, "FeatureHub 快取異常由 Alice 回報");
-      writeV5GraphSqlite(f.store.db, namespaceKey(ns), { pages: [], compilerVersion: "v5", subjects: [sHub, sAlice], events: [ev], edges: [edge], attributes: [] }, src);
+      writeGraphSqlite(f.store.db, namespaceKey(ns), { pages: [], compilerVersion: "v6", evidence: [], subjects: [sHub, sAlice], events: [ev], edges: [edge], attributes: [] }, src);
 
       const embedCalls: string[][] = [];
       const encoder: Encoder = {
@@ -168,9 +168,9 @@ describe("Part 2: KeywordMatcher (no Subject Embedding, no LLM)", () => {
       const sShared = mkSubject("sub_shared", "FeatureHub Shared", "system");
       const sRevoked = mkSubject("sub_revoked", "RevokedService", "system");
 
-      writeV5GraphSqlite(f.store.db, namespaceKey(ns), { pages: [], compilerVersion: "v5", subjects: [sHub, sHubExt, sSearch, sAi], events: [], edges: [], attributes: [] }, src1);
-      writeV5GraphSqlite(f.store.db, namespaceKey(sharedNs), { pages: [], compilerVersion: "v5", subjects: [sShared], events: [], edges: [], attributes: [] }, src2);
-      writeV5GraphSqlite(f.store.db, namespaceKey(ns), { pages: [], compilerVersion: "v5", subjects: [sRevoked], events: [], edges: [], attributes: [] }, srcRevoked);
+      writeGraphSqlite(f.store.db, namespaceKey(ns), { pages: [], compilerVersion: "v6", evidence: [], subjects: [sHub, sHubExt, sSearch, sAi], events: [], edges: [], attributes: [] }, src1);
+      writeGraphSqlite(f.store.db, namespaceKey(sharedNs), { pages: [], compilerVersion: "v6", evidence: [], subjects: [sShared], events: [], edges: [], attributes: [] }, src2);
+      writeGraphSqlite(f.store.db, namespaceKey(ns), { pages: [], compilerVersion: "v6", evidence: [], subjects: [sRevoked], events: [], edges: [], attributes: [] }, srcRevoked);
       new DocumentIngestor(f.store).revoke(ns, srcRevoked.id);
 
       const provider = new WikiGraphProvider(f.store, 5000);
@@ -245,7 +245,7 @@ describe("Part 3: §14.1 Spreading Fixture & EventExpander invariants", () => {
       eventId: id,
       title: `Event ${id}`,
       summary: `Event ${id}`,
-      narrative: `Event ${id} narrative`,
+      subjectIds:[],evidenceRefs:[],facts:[],
       time: { timePrecision: "day", occurredFrom: "2026-11-10T00:00:00.000Z", confidence: "certain" },
     }));
     const edges: FactEdge[] = [
@@ -259,7 +259,7 @@ describe("Part 3: §14.1 Spreading Fixture & EventExpander invariants", () => {
       mkEdge("e6_1", "E6", "s_bob", "s_recovery", "Bob verified Recovery", src, "E6: Bob—Recovery"),
       mkEdge("e7_1", "E7", "s_unrel_proj", "s_unrel_inc", "UnrelatedProject had UnrelatedIncident", src, "E7: UnrelatedProject—UnrelatedIncident"),
     ];
-    writeV5GraphSqlite(f.store.db, namespaceKey(ns), { pages: [], compilerVersion: "v5", subjects, events, edges, attributes: [] }, src);
+    writeGraphSqlite(f.store.db, namespaceKey(ns), { pages: [], compilerVersion: "v6", evidence: [], subjects, events, edges, attributes: [] }, src);
 
     // Publish Wiki page for FeatureHub so Wiki lookup is also exercised
     f.store.import(ns, [{
@@ -355,15 +355,15 @@ describe("Part 3: §14.1 Spreading Fixture & EventExpander invariants", () => {
       const sV2 = mkSubject("s_v2", "v2", "value");
 
       const evOldState: MemoryEvent = {
-        eventId: "ev_v1", title: "Alpha v1", summary: "Alpha v1", narrative: "Alpha v1 deployed",
+        eventId: "ev_v1", title: "Alpha v1", summary: "Alpha v1", subjectIds:[],evidenceRefs:[],facts:[],
         time: { timePrecision: "day", occurredFrom: "2026-11-01T00:00:00.000Z", confidence: "certain" },
       };
       const evNewState: MemoryEvent = {
-        eventId: "ev_v2", title: "Alpha v2", summary: "Alpha v2", narrative: "Alpha v2 deployed",
+        eventId: "ev_v2", title: "Alpha v2", summary: "Alpha v2", subjectIds:[],evidenceRefs:[],facts:[],
         time: { timePrecision: "day", occurredFrom: "2026-11-12T00:00:00.000Z", confidence: "certain" },
       };
       const evCycle: MemoryEvent = {
-        eventId: "ev_cycle", title: "Cycle", summary: "Cycle", narrative: "Alpha Beta cycle",
+        eventId: "ev_cycle", title: "Cycle", summary: "Cycle", subjectIds:[],evidenceRefs:[],facts:[],
         time: { timePrecision: "day", occurredFrom: "2026-11-05T00:00:00.000Z", confidence: "certain" },
       };
       const edges: FactEdge[] = [
@@ -376,9 +376,9 @@ describe("Part 3: §14.1 Spreading Fixture & EventExpander invariants", () => {
         mkEdge("e_ab", "ev_cycle", "s_alpha", "s_beta", "Alpha to Beta", src, "cycle with Beta"),
         mkEdge("e_ba", "ev_cycle", "s_beta", "s_alpha", "Beta to Alpha", src, "cycle with Beta"),
       ];
-      writeV5GraphSqlite(f.store.db, namespaceKey(ns), {
+      writeGraphSqlite(f.store.db, namespaceKey(ns), {
         pages: [],
-        compilerVersion: "v5",
+        compilerVersion: "v6", evidence: [],
         subjects: [sAlpha, sBeta, sV1, sV2],
         events: [evOldState, evNewState, evCycle],
         edges,
@@ -457,21 +457,23 @@ test("bounded keyset backfill reaches missing vectors beyond 4096 ready events a
  const f=setupFixtureStore();
  try {
   const src=mkSource(f.store,ns,"FeatureHub observed stable"),subject=mkSubject("hub","FeatureHub");
-  const event:MemoryEvent={eventId:"page_00000",title:"Observation",summary:"FeatureHub observed stable",narrative:"Detailed evidence stays out of embedding",time:{timePrecision:"unknown",confidence:"uncertain"}};
+  const event:MemoryEvent={eventId:"page_00000",title:"Observation",summary:"FeatureHub observed stable",subjectIds:[],evidenceRefs:[],facts:[],time:{timePrecision:"unknown",confidence:"uncertain"}};
   const evidence={sourceId:src.id,sourceVersion:1,quote:src.content,quoteHash:digest(src.content),position:0,attribution:"document_reported" as const};
-  writeV5GraphSqlite(f.store.db,namespaceKey(ns),{pages:[],compilerVersion:"v5",subjects:[subject],events:[event],edges:[],attributes:[],memberships:[{eventId:event.eventId,subjectId:subject.subjectId,narrativeText:src.content,time:event.time,evidence}]},src);
+  writeGraphSqlite(f.store.db,namespaceKey(ns),{pages:[],compilerVersion:"v6",evidence:[],subjects:[subject],events:[event],edges:[],attributes:[],memberships:[{eventId:event.eventId,subjectId:subject.subjectId,narrativeText:src.content,time:event.time,evidence}]},src);
   const batches:string[][]=[];
   const provider=new WikiGraphProvider(f.store,5000,{encoder:{model:"fixture",dimension:3,version:"1",fingerprint:"same-encoder",embed:async texts=>{batches.push(texts);return texts.map(()=>[1,0,0]);}}});
   const index=provider.eventVectors!,key=namespaceKey(ns),db=f.store.db;
   const addEvent=db.prepare("INSERT OR IGNORE INTO graph_events VALUES(?,?,?)");
-  const addMember=db.prepare("INSERT OR IGNORE INTO graph_event_memberships VALUES(?,?,?,?,?,?,?)");
+  const addMember=db.prepare("INSERT OR IGNORE INTO graph_event_subjects VALUES(?,?,?)");
+  const addEvidence=db.prepare("INSERT OR IGNORE INTO graph_event_evidence VALUES(?,?,?)");
   const addVector=db.prepare("INSERT INTO graph_event_embeddings VALUES(?,?,?,?,?,?,?)");
   db.exec("BEGIN");
   try {
    for(let i=0;i<4100;i++){
     const current={...event,eventId:`page_${String(i).padStart(5,"0")}`};
     addEvent.run(key,current.eventId,JSON.stringify(current));
-    addMember.run(key,current.eventId,subject.subjectId,src.id,1,evidence.quoteHash,JSON.stringify({eventId:current.eventId,subjectId:subject.subjectId,narrativeText:src.content,time:current.time,evidence}));
+    addMember.run(key,current.eventId,subject.subjectId);
+    addEvidence.run(key,current.eventId,event.evidenceRefs[0]);
     addVector.run(key,current.eventId,i<4096?index.key:JSON.stringify(["same-encoder","event-narrative-v4"]),3,"[1,0,0]",digest(eventEmbeddingText(current)),new Date().toISOString());
    }
    db.exec("COMMIT");

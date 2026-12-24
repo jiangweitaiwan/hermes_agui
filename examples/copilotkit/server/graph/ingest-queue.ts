@@ -1,10 +1,11 @@
+import { validateSessionMessages } from "./session-messages";
 import { invalidateSourceKnowledge, repairCanonicalKnowledgeSqlite } from "./canonical-wiki-repair";
 import { runKnowledgeStepsSqlite } from "./canonical-wiki-knowledge";
 import { publicationArtifact } from "./publication-artifact";
 import { SqliteStageArtifactStore } from "./sqlite-stage-artifact-store";
-import { eventMembershipBackfill, v2SqliteSchema } from "./graph-sqlite-schema";
+import { graphSqliteSchema } from "./graph-sqlite-schema";
 import { readSubjects, readAttributes, sqliteGraphConnection } from "./graph-store";
-import { writeV5GraphSqlite } from "./graph-store";
+import { writeGraphSqlite } from "./graph-store";
 import type { GraphPublication } from "./graph-types";
 import type { IngestStore, IngestOrigin } from "./ingest-store";
 import { parsePage, terms } from "./markdown";
@@ -23,7 +24,7 @@ export interface Job {
   id: string; ns: string; source: string; version: number; state: string; attempt: number;
   token: string | null; lease: number; available: number; error: string | null;
 }
-export interface RawSource { id: string; ns: string; version: number; hash: string; title: string; content: string; deleted: number; botId?: string; provenance?: Provenance; classification?: string; referenceTime?: import("./temporal-resolver").ReferenceTime; evidence?: { user: string; confirmed: boolean; assistants: string[] } }
+export interface RawSource { id: string; ns: string; version: number; hash: string; title: string; content: string; deleted: number; botId?: string; provenance?: Provenance; classification?: string; referenceTime?: import("./temporal-resolver").ReferenceTime; evidence?: { user: string; confirmed: boolean; assistants: string[]; messages?: import("./session-messages").SessionMessage[] } }
 
 /** Only server-resolved namespaces enter this service. No browser/LLM scope is accepted. */
 export class DocumentIngestor implements IngestStore {
@@ -49,9 +50,15 @@ export class DocumentIngestor implements IngestStore {
       CREATE TABLE IF NOT EXISTS ingest_keys (ns TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL,
       job TEXT NOT NULL REFERENCES ingest_jobs(id), PRIMARY KEY(ns,key));`);
     store.transaction(()=>{
-      const membership=store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_event_edge_evidence'").get();
-      store.db.exec(v2SqliteSchema);
-      if(!membership)store.db.exec(eventMembershipBackfill);
+      const old=store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_edge_evidence'").get();
+      if(old){
+        for(const table of ["graph_subjects","graph_events","graph_fact_edges","graph_edge_evidence","graph_event_memberships","graph_subject_attribute_evidence","graph_subject_state_evidence"]){
+          const exists=store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table);
+          if(exists&&store.db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get())throw new Error("V6 migration blocked: existing Graph data requires a reviewed lossless conversion or controlled re-ingest; data preserved");
+        }
+        for(const table of ["graph_event_edge_evidence","graph_fact_tokens","graph_edge_evidence","graph_event_memberships","graph_subject_attribute_evidence","graph_subject_state_evidence","graph_fact_edges"])store.db.exec(`DROP TABLE IF EXISTS ${table}`);
+      }
+      store.db.exec(graphSqliteSchema);
     });
   }
   graphSubjects(ns: Namespace) { return readSubjects(sqliteGraphConnection(this.store.db),namespaceKey(ns)); }
@@ -60,16 +67,22 @@ export class DocumentIngestor implements IngestStore {
     if (origin) SessionSourceSchema.parse(origin.provenance);
     const ns = namespaceKey(NamespaceSchema.parse(namespace));
     const input = UploadSchema.parse(value);
+    if (origin?.evidence?.messages) validateSessionMessages(input.content, origin.evidence.messages);
     const requestKey = origin ? input.idempotencyKey : `document:${namespace.botId}:${input.idempotencyKey}`;
     if (Buffer.byteLength(input.content) > 1048576 || input.content.includes("\0")) throw new Error("Invalid document size/text");
     const hash = digest(input.content);
     const fingerprint = digest(JSON.stringify([input.sourceId ?? null, hash, input.title, input.mime, origin ? {...origin,referenceTime:undefined} : null]));
+    // Accept redelivery of pre-boundary completions without rewriting their immutable source.
+    const legacyFingerprint = origin?.evidence?.messages ? digest(JSON.stringify([
+      input.sourceId ?? null, hash, input.title, input.mime,
+      { ...origin, referenceTime: undefined, evidence: { user: origin.evidence.user, confirmed: origin.evidence.confirmed, assistants: origin.evidence.assistants } },
+    ])) : fingerprint;
     let affectedKnowledge: string[] = [];
     const result = this.store.transaction(() => {
       this.store.db.prepare("INSERT OR IGNORE INTO namespaces VALUES (?,?)").run(ns,JSON.stringify(namespace));
       const prior = this.store.db.prepare("SELECT * FROM ingest_keys WHERE ns=? AND key=?").get(ns, requestKey);
       if (prior) {
-        if (prior.fingerprint !== fingerprint) throw new Error("Idempotency conflict");
+        if (prior.fingerprint !== fingerprint && prior.fingerprint !== legacyFingerprint) throw new Error("Idempotency conflict");
         // A lost delivery acknowledgement must not reopen a revoked session source.
         const job = this.status(namespace, String(prior.job));
         if (!origin) this.source(job);
@@ -128,7 +141,7 @@ export class DocumentIngestor implements IngestStore {
     const inputs = publication.pages;
     const complete = () => {
       check();
-      writeV5GraphSqlite(this.store.db, job.ns, publication, this.source(job));
+      writeGraphSqlite(this.store.db, job.ns, publication, this.source(job));
       for (const input of inputs) for (const source of parsePage(input.markdown).sources) {
         if (!this.store.sourceValid(namespaceKey(ns), source)) throw new Error("Revoked provenance");
       }
@@ -184,6 +197,7 @@ export class DocumentIngestor implements IngestStore {
     const source = this.store.db.prepare("SELECT * FROM document_sources WHERE ns=? AND id=? AND version=? AND deleted=0")
       .get(job.ns, job.source, job.version);
     if (!source) throw new Error("Source revoked");
+    if(digest(String(source.content))!==source.hash)throw new Error("Source corrupt");
     const origin = this.store.db.prepare("SELECT * FROM session_origins WHERE ns=? AND source=?").get(job.ns, job.source);
     const owners = this.store.db.prepare("SELECT bot FROM source_owners WHERE ns=? AND source=? ORDER BY bot").all(job.ns, job.source);
     const versionOwner = this.store.db.prepare("SELECT bot FROM source_versions WHERE ns=? AND source=? AND version=?").get(job.ns, job.source, job.version);
@@ -286,7 +300,7 @@ export class DocumentIngestor implements IngestStore {
       affectedKnowledge = runKnowledgeStepsSqlite(this.store.db,invalidateSourceKnowledge(key,sourceId,true));
       this.store.db.prepare("UPDATE ingest_jobs SET state='cancelled',token=NULL WHERE ns=? AND source=?").run(key, sourceId);
       this.store.db.prepare(`DELETE FROM graph_event_embeddings WHERE ns=? AND event_id IN
-        (SELECT event_id FROM graph_event_edge_evidence WHERE ns=? AND source_id=?
+        (SELECT event_id FROM graph_event_fact_evidence WHERE ns=? AND source_id=?
          UNION SELECT event_id FROM graph_event_memberships WHERE ns=? AND source_id=?)`).run(key,key,sourceId,key,sourceId);
       const affectedSubjects = this.store.db.prepare(`SELECT DISTINCT s.wiki_page_id, s.subject_id FROM graph_subjects s
         WHERE s.ns=? AND (

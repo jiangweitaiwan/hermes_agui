@@ -1,3 +1,4 @@
+import {v6Fixture} from "./v6-contract";
 /** Actual document compiler → wiki provider → Runtime → native Hermes acceptance, with mock LLM. */
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,10 +17,10 @@ const queue = new DocumentIngestor(store);
 const ns = { principal: "local-owner", projectId: "alpha", botId: "hermes", visibility: "bot_private" as const };
 queue.enqueue(ns, { title: "Database policy", mime: "text/plain", content: "Project Alpha 使用 PostgreSQL", idempotencyKey: "acceptance" });
 await new WikiCompiler(queue, { async json(stage) {
-  if (stage === "ingest-parser") return {events:[],
+  if (stage === "ingest-parser") return v6Fixture({events:[],
     wikis: [{ ref: "alpha", name: "Project Alpha", type: "system", identity: "Project Alpha", aliases: ["Database"], quote: "Project Alpha 使用 PostgreSQL", attributes: [{ kind: "background", text: "Project Alpha 使用 PostgreSQL", quote: "Project Alpha 使用 PostgreSQL" }], states: [] }],
     narratives: [],
-  };
+  },{});
   return { edges: [] };
 } }).runNext(ns);
 const provider = new WikiGraphProvider(store);

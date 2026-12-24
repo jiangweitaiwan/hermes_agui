@@ -1,3 +1,5 @@
+import {SessionIngestor} from "../../server/graph/session-ingestor";
+import {v6Fixture} from "./v6-contract";
 /** Real Application/API/SQLite, with the explicitly mocked Part 1 fixture models; no Python Host needed for read-only browsing. */
 import {createServer} from "node:http";
 import {mkdtempSync,realpathSync,rmSync} from "node:fs";
@@ -19,7 +21,7 @@ const app=createApplication({a:{agentUrl:"http://127.0.0.1:18765/agent",token:"f
 await app.ready;
 const queue=new DocumentIngestor(store);
 {
- const id=queue.enqueue(ns,{title:"meeting",content:meeting,mime:"text/plain",idempotencyKey:"meeting"},{provenance:{botId:"a",threadId:"meeting",runId:"meeting"},classification:"user-stated",referenceTime:{instant:"2026-11-03T08:00:00.000Z",timezone:"Asia/Taipei"},evidence:{user:meeting,confirmed:false,assistants:[]}});
+ const id=new SessionIngestor(queue).enqueue({namespace:ns,threadId:"meeting",runId:"meeting",messageId:"meeting-user",user:meeting,assistants:[{id:"meeting-assistant",text:"已整理會議紀錄。"}],referenceTime:{instant:"2026-11-03T08:00:00.000Z",timezone:"Asia/Taipei"}})!;
  await new WikiCompiler(queue,fixtureModel(),120000).processJob(ns,id);
 }
 if(process.env.INGEST_INSPECTOR_TEST==="1"){
@@ -28,15 +30,15 @@ if(process.env.INGEST_INSPECTOR_TEST==="1"){
  const {ValidationError,result,issue}=await import("../../server/llm/validation/pipeline");
  const review=queue.enqueue(ns,{title:"Ambiguous.md",content:"Alice Alice",mime:"text/plain",idempotencyKey:"inspector-review"});
  await new WikiCompiler(queue,{async json(){
-  const raw={events:[],wikis:[{ref:"a",name:"Alice",type:"person",identity:"Alice",aliases:[],quote:"Alice",attributes:[],states:[]}],narratives:[]};
+  const raw=v6Fixture({events:[],wikis:[{ref:"a",name:"Alice",type:"person",identity:"Alice",aliases:[],quote:"Alice",attributes:[],states:[]}],narratives:[]});
   await captureGeneration(JSON.stringify(raw),{provider:"fixture",model:"legacy-parser",durationMs:1});
-  throw new ValidationError({...result("ingest-parser",[{...issue("ingest-parser","evidence","SEMANTIC_UNCERTAIN","needs_review"),path:"wikis[0].evidence",details:{candidatePositions:[0,6],quote:"Alice"}}]),validatorVersion:"1"});
+  throw new ValidationError({...result("ingest-parser",[{...issue("ingest-parser","evidence","SEMANTIC_UNCERTAIN","needs_review"),path:"evidence[0]",details:{candidatePositions:[0,6],quote:"Alice"}}]),validatorVersion:"1"});
  }},120000).processJob(ns,review);
  const truncated=queue.enqueue(ns,{title:"Truncated.md",content:"Source",mime:"text/plain",idempotencyKey:"inspector-truncated"});
  await new WikiCompiler(queue,{async json(){await captureGeneration('{"wikis":[',{provider:"fixture",model:"fixture",finishReason:"length",requestedMaxTokens:8192,durationMs:10,usage:{inputTokens:100,outputTokens:8192,reasoningTokens:7200,visibleOutputTokens:992,totalTokens:8292}});return {};}},120000).processJob(ns,truncated);
  const warnings=queue.enqueue(ns,{title:"Warnings.md",content:"FeatureHub uses TTL",mime:"text/plain",idempotencyKey:"inspector-warnings"});
  await new WikiCompiler(queue,{async json(){
-  const raw={events:[],wikis:[{ref:"fh",name:"FeatureHub",type:"system",quote:"FeatureHub",attributes:[{kind:"design",text:"uses TTL",quote:"FeatureHub uses TTL"},{kind:"design",text:"unsupported",quote:"missing original quote"}],states:[]}],narratives:[]};
+  const raw=v6Fixture({events:[],wikis:[{ref:"fh",name:"FeatureHub",type:"system",quote:"FeatureHub",attributes:[{kind:"design",text:"uses TTL",quote:"FeatureHub uses TTL"},{kind:"design",text:"unsupported",quote:"missing original quote"}],states:[]}],narratives:[]});
   await captureGeneration(JSON.stringify(raw),{provider:"fixture",model:"event-first-parser",durationMs:1});return raw;
  }},120000).processJob(ns,warnings);
  queue.enqueue(ns,{title:"Legacy.md",content:"Legacy",mime:"text/plain",idempotencyKey:"inspector-legacy"});

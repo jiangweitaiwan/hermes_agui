@@ -196,7 +196,7 @@ export function EdgeDetailPanel({
                 {edge.evidence.map((v, i) => (
                   <li key={`${v.sourceId}:${v.sourceVersion}:${v.quoteHash}:${i}`}>
                     <blockquote>{v.quote}</blockquote>
-                    Source {v.sourceId} v{v.sourceVersion} · position {v.position} · {v.attribution}
+                    {v.messageId ? `Message ${v.messageId} · ` : ""}Source {v.sourceId} v{v.sourceVersion} · position {v.position} · {v.attribution}
                   </li>
                 ))}
               </ul>

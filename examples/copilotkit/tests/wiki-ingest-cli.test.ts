@@ -1,3 +1,4 @@
+import {v6Fixture} from "./fixtures/v6-contract";
 import { WikiStore } from "../server/graph/wiki-store";
 import { DocumentIngestor } from "../server/graph/ingest-queue";
 import { SessionIngestor } from "../server/graph/session-ingestor";
@@ -16,11 +17,18 @@ test("trusted CLI ingests, compiles, reports, revokes and rebuilds with mock HTT
   const server = createServer(async (req, res) => {
     let text = ""; for await (const chunk of req) text += chunk;
     const body = JSON.parse(text); seen.push(body);
+    // The shared session repeats the database name in both roles. Cite the full,
+    // unambiguous original assistant statement rather than selecting an arbitrary role.
+    const data=JSON.parse(body.messages[1].content);
+    const source = (data.content??data.messages?.map((m:any)=>m.content).join("\n")) as string;
+    const quote = source.includes("Research finding:")
+      ? "Research finding: database PostgreSQL provides durable transaction recovery."
+      : "database PostgreSQL";
     const result = {events:[],
-      wikis: [{ ref: "db", name: "Database", type: "concept", identity: "Database", aliases: [], quote: "database PostgreSQL", attributes: [{ kind: "background", text: "database PostgreSQL", quote: "database PostgreSQL" }], states: [] }],
+      wikis: [{ ref: "db", name: "Database", type: "concept", identity: "Database", aliases: [], quote, attributes: [{ kind: "background", text: "database PostgreSQL", quote }], states: [] }],
       narratives: [],
     };
-    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }));
+    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(v6Fixture(result,data)) } }] }));
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   const address = server.address(); if (!address || typeof address === "string") throw new Error("port");

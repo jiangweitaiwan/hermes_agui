@@ -1,7 +1,8 @@
+import { validateSessionMessages } from "./session-messages";
 import { publicationArtifact } from "./publication-artifact";
 import { PostgresStageArtifactStore } from "./postgres-stage-artifact-store";
 import { readSubjects, readAttributes, postgresGraphConnection } from "./graph-store";
-import { writeV5Graph } from "./graph-store";
+import { writeGraph } from "./graph-store";
 import type { GraphPublication } from "./graph-types";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
@@ -56,9 +57,15 @@ export class PostgresDocumentIngestor implements IngestStore {
     const ns = NamespaceSchema.parse(namespace), key = namespaceKey(ns), input = UploadSchema.parse(value);
     if (origin && SessionSourceSchema.parse(origin.provenance).botId !== ns.botId) throw new Error("Source outside owning scope");
     if (Buffer.byteLength(input.content) > 1048576 || input.content.includes("\0")) throw new Error("Invalid document size/text");
+    if (origin?.evidence?.messages) validateSessionMessages(input.content, origin.evidence.messages);
     const requestKey = origin ? input.idempotencyKey : `document:${ns.botId}:${input.idempotencyKey}`;
     const hash = digest(input.content);
     const fingerprint = digest(JSON.stringify([input.sourceId ?? null, hash, input.title, input.mime, origin ? {...origin,referenceTime:undefined} : null]));
+    // Accept redelivery of pre-boundary completions without rewriting their immutable source.
+    const legacyFingerprint = origin?.evidence?.messages ? digest(JSON.stringify([
+      input.sourceId ?? null, hash, input.title, input.mime,
+      { ...origin, referenceTime: undefined, evidence: { user: origin.evidence.user, confirmed: origin.evidence.confirmed, assistants: origin.evidence.assistants } },
+    ])) : fingerprint;
     const object = await this.store.objects.create(`sources/${key}/${randomUUID()}.md`, Buffer.from(input.content));
     const originalNs = origin && ns.visibility === "project_shared"
       ? { ...ns, visibility: "bot_private" as const, botId: origin.provenance.botId } : undefined;
@@ -73,7 +80,7 @@ export class PostgresDocumentIngestor implements IngestStore {
       const { rows: prior } = await client.query<{ fingerprint: string; job: string }>(
         `SELECT fingerprint,job FROM ${schema}.graph_ingest_keys WHERE ns=$1 AND key=$2`, [key, requestKey]);
       if (prior[0]) {
-        if (prior[0].fingerprint !== fingerprint) throw new Error("Idempotency conflict");
+        if (prior[0].fingerprint !== fingerprint && prior[0].fingerprint !== legacyFingerprint) throw new Error("Idempotency conflict");
         if (!origin) {
           const valid = await client.query(`SELECT 1 FROM ${schema}.graph_jobs j JOIN ${schema}.graph_sources s
             ON s.ns=j.ns AND s.id=j.source AND s.version=j.version WHERE j.id=$1 AND NOT s.deleted`, [prior[0].job]);
@@ -192,7 +199,7 @@ export class PostgresDocumentIngestor implements IngestStore {
     const complete = async (client: PoolClient) => {
       check();
       await this.checkPublicationPin(client, job);
-      await writeV5Graph(postgresGraphConnection(client), job.ns, publication, raw);
+      await writeGraph(postgresGraphConnection(client), job.ns, publication, raw);
       const source = await client.query<{ bot: string }>(`SELECT bot FROM ${schema}.graph_sources WHERE ns=$1 AND id=$2 AND version=$3`, [job.ns, job.source, job.version]);
       await this.store.authorizePublication?.(client, ns, source.rows.map(row => row.bot));
       const result = await client.query(`UPDATE ${schema}.graph_jobs j SET state='completed',token=NULL,lease=NULL,error=NULL,publication=jsonb_build_object('jobId',id,'sourceVersion',version,'status','published','publishedAt',clock_timestamp())

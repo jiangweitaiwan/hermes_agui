@@ -20,7 +20,7 @@ const schema = z.object({
 export type BrowserQuery = z.infer<typeof schema>;
 export function parseQuery(url: URL, endpoint: string): BrowserQuery {
   const allowed: Record<string, string[]> = {
-    events: ["scope","limit","cursor","subjectId","edgeId"],
+    events: ["scope","limit","cursor","subjectId","edgeId","eventId"],
     sources: ["scope","limit","cursor","subjectId","edgeId","eventId"],
     facts: ["scope","limit","cursor","q","view","subjectId","edgeId","eventId","pageId","evidenceStart"],
     pages: ["scope", "limit", "cursor", "type", "verification", "q"],
@@ -36,7 +36,7 @@ export function parseQuery(url: URL, endpoint: string): BrowserQuery {
   const parsed = schema.safeParse(values);
   if (!parsed.success) throw new BotError(400, "Invalid query");
   const q = parsed.data;
-  if (endpoint === "events" && q.subjectId && q.edgeId) throw new BotError(400,"One event target required");
+  if (endpoint === "events" && [q.subjectId,q.edgeId,q.eventId].filter(Boolean).length > 1) throw new BotError(400,"One event target required");
   if (endpoint === "sources" && [q.subjectId,q.edgeId,q.eventId].filter(Boolean).length !== 1) throw new BotError(400,"One source target required");
   if (endpoint === "search" && !q.q) throw new BotError(400, "Query required");
   if (q.visibility && !q.pageId) throw new BotError(400, "Focus requires pageId");

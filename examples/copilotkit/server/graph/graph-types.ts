@@ -25,6 +25,8 @@ export const SubjectSchema = z.object({
 }).strict();
 
 export const EvidenceSchema = z.object({
+  evidenceId: id.optional(),
+  messageId: z.string().min(1).max(200).optional(),
   sourceId: z.string().uuid(),
   sourceVersion: z.number().int().positive(),
   quote: text,
@@ -33,25 +35,28 @@ export const EvidenceSchema = z.object({
   attribution: z.enum(["user_stated", "assistant_unverified", "document_reported"]),
 }).strict();
 
-/** summary: Parser Event description used for indexing; narrative: detailed constituent facts for context. */
+export const EventFactSchema = z.object({
+  factRef: id, fromSubjectId:id, toSubjectId:id, relation:z.string().trim().min(1).max(80), text,
+  relationType:z.enum(["action","association"]).optional(), time:TimeSchema,
+  certainty:z.enum(["reported","inferred","disputed"]), status:z.enum(["active","disputed","retracted"]).default("active"),
+  evidenceRefs:z.array(id).min(1).max(96),
+}).strict();
 export const EventSchema = z.object({
-  eventId: id,
-  title: text,
-  summary: text,
-  time: TimeSchema,
-  narrative: z.string().trim().min(1).max(8000).optional(),
+  eventId:id,title:text,summary:z.string().trim().min(1).max(8000),time:TimeSchema,
+  subjectIds:z.array(id).min(1).max(12),evidenceRefs:z.array(id).min(1).max(384),facts:z.array(EventFactSchema).max(96),
 }).strict();
 
 export const EdgeSchema = z.object({
   edgeId: id,
+  factRef: id.optional(),
   eventId: id.optional(),
   fromSubjectId: id,
   toSubjectId: id,
-  relation: z.enum(["reported_issue", "caused_degradation", "rolled_back", "restored", "drafted", "delivered_to", "deployed_version", "related_to"]),
+  relation: z.string().trim().min(1).max(80),
   relationType: z.enum(["action", "state", "association"]).optional(),
   relationLabel: z.string().trim().min(1).max(80).optional(),
   description: text,
-  factKind: z.enum(["event", "state"]),
+  factKind: z.enum(["event", "state"]).default("event"),
   stateSlotKey: z.string().min(1).max(512).optional(),
   time: TimeSchema,
   observedAt: z.string().datetime().optional(),
@@ -72,6 +77,7 @@ export const AttributeSchema = z.object({
   kind: z.enum(["background", "role", "expertise", "interest", "design", "component_property"]),
   text,
   evidence: EvidenceSchema,
+  evidenceRefs: z.array(id).min(1).max(96).optional(),
 }).strict();
 
 export const WikiStateClaimSchema = z.object({
@@ -87,15 +93,10 @@ export const WikiStateClaimSchema = z.object({
   eventId: id.optional(),
   recordedAt: z.string().datetime(),
   evidence: EvidenceSchema,
+  evidenceRefs: z.array(id).min(1).max(96).optional(),
 }).strict();
 
-export const EventMembershipSchema = z.object({
-  eventId: id,
-  subjectId: id,
-  narrativeText: z.string().trim().min(1).max(2000),
-  time: TimeSchema,
-  evidence: EvidenceSchema,
-}).strict();
+export const EventMembershipSchema = z.object({ eventId:id, subjectId:id }).strict();
 
 export const SubjectRedirectSchema = z.object({
   subjectId: id,
@@ -170,7 +171,8 @@ export type DreamingJob = z.infer<typeof DreamingJobSchema>;
 export interface GraphPublication extends GraphData {
   pages: import("./ingest-store").Publication[];
   knowledge?: import("./canonical-wiki-knowledge").CanonicalWikiKnowledge[];
-  compilerVersion: "v5";
+  compilerVersion: "v6";
+  evidence: Evidence[];
   states?: WikiStateClaim[];
   memberships?: EventMembership[];
 }

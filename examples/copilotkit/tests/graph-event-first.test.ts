@@ -1,9 +1,9 @@
+import {deployment,deploymentText} from "./fixtures/v6";
 import { expect, test } from "vitest";
 import { randomUUID } from "node:crypto";
 import { resolveQuote } from "../server/graph/quote-resolver";
-import { validateV5ParserCandidate } from "../server/graph/ingest-parser";
-import { assembleV5Events } from "../server/graph/relation-abstractor";
-import { compileV5 } from "../server/graph/compiler";
+import { validateParserCandidate } from "../server/graph/ingest-parser";
+import { compileGraph } from "../server/graph/compiler";
 import { eventEmbeddingText, eventNarrative } from "../server/graph/event-embedding";
 import { withStageArtifacts, ingestStage } from "../server/graph/stage-runtime";
 import { SubjectSchema } from "../server/graph/graph-types";
@@ -40,96 +40,48 @@ test.each([
 test("session normalization never crosses attribution boundaries", () => {
  expect(resolveQuote({ ...source("Alice\n  deployed"), provenance: {} } as RawSource, "Alice deployed")).toBeUndefined();
 });
-test("synthetic Agentic UI: 2 wikis / 10 attributes retain six, expose four exclusions at original indices", async () => {
- const raw = { events: [], wikis: [wiki(), { ...wiki("Agentic UI"), ref: "ui" }].map(w => ({ ...w, attributes: Array.from({length:5}, (_,i) => ({kind:"design",text:`design ${i}`,quote:i<3 ? w.quote : `missing ${i}`})) })), narratives: [] };
- const src = source("FeatureHub and Agentic UI");let artifact: StageArtifact | undefined;
- const artifacts = { list: async () => [], start: async (_:unknown,input:any) => artifact = { ...input,id:randomUUID(),jobId:randomUUID(),attempt:1,status:"running",rawOutput:null,startedAt:new Date().toISOString() }, update: async (_:unknown,a:StageArtifact) => {artifact = structuredClone(a);} } as unknown as StageArtifactStore;
- const parsed = await withStageArtifacts(artifacts, { id:randomUUID(),ns:"test" } as Job,"fixture", () => ingestStage("parser",src,{},() => validateV5ParserCandidate(raw,src)));
- expect(parsed.wikis).toHaveLength(2);expect(parsed.wikis.flatMap(w => w.attributes)).toHaveLength(6);
- expect(artifact?.validation?.verdict).toBe("accepted");
- expect(artifact?.validation?.diagnostics?.filter(d => d.disposition === "excluded").map(d=>d.path)).toEqual(["wikis[0].attributes[3].evidence","wikis[0].attributes[4].evidence","wikis[1].attributes[3].evidence","wikis[1].attributes[4].evidence"]);
- expect(artifact?.normalizedOutput).toEqual(parsed);expect(artifact?.checkpoint).toEqual(parsed);
+function claimFixture(){
+ const raw=deployment();raw.events=[];raw.wikis.forEach(w=>w.states=[]);
+ for(const [i,w] of raw.wikis.entries())w.attributes=Array.from({length:5},(_,j)=>{
+  if(j<3)return {kind:"design",text:`property ${i}-${j}`,evidenceRefs:w.evidenceRefs};
+  const ref=`missing_${i}_${j}`;raw.evidence.push({ref,quote:`missing property ${i}-${j}`});return {kind:"design",text:`unsupported ${j}`,evidenceRefs:[ref]};
+ });
+ return raw;
+}
+test("claim-level missing quotes exclude four claims without hiding invalid structural refs",async()=>{
+ const raw=claimFixture(),src=source(deploymentText);
+ const parsed=await validateParserCandidate(raw,src);expect(parsed.wikis.flatMap(w=>w.attributes)).toHaveLength(6);
+ const bad=claimFixture();bad.wikis[0].parentRef="foreign";await expect(validateParserCandidate(bad,src)).rejects.toThrow("REF_INVALID");
 });
-test("synthetic presentation failures repair all four attributes to original slices", async () => {
- const src = source("**FeatureHub** uses TTL\n\nAgentic UI：穩定。");
- const raw = { events: [], wikis: [wiki(), {...wiki("Agentic UI"),ref:"ui"}].map(w=>({...w,attributes:Array.from({length:5},(_,i)=>({kind:"design",text:"design",quote:i<3?w.quote:w.ref==="fh"?"FeatureHub uses TTL":"Agentic UI:穩定."}))})),narratives:[] };
- expect((await validateV5ParserCandidate(raw,src)).wikis.flatMap(w=>w.attributes)).toHaveLength(10);
+test("Event summary is independent of fact order; own fact times preserve chronology",async()=>{
+ const raw=deployment();raw.events[0].summary="Alice completed deployment, preserving a full incident description beyond the first fact.";
+ const pub=await compileGraph({current:async()=>undefined} as unknown as IngestStore,{json:async()=>raw},{principal:"u",projectId:"p",botId:"b",visibility:"bot_private"},source(deploymentText),new AbortController().signal);
+ expect(pub.events[0].summary).toBe(raw.events[0].summary);expect(eventNarrative(pub.events[0])).toContain(raw.events[0].facts[0].text);
+ expect(eventEmbeddingText(pub.events[0])).toContain(raw.events[0].summary);
+ expect(eventEmbeddingText(pub.events[0])).not.toContain(raw.events[0].facts[0].text+"\n");
 });
-test("invalid original refs/times cannot be hidden by exclusion; old schema requires regeneration", async () => {
- const raw = incident();raw.wikis[0].states[0].quote="missing";raw.wikis[0].states[0].narrativeRef="foreign";
- await expect(validateV5ParserCandidate(raw,rawIncident())).rejects.toThrow("REF_INVALID");
- const orphan=incident();orphan.events.push({ref:"orphan",title:"orphan",summary:"orphan"});
- await expect(validateV5ParserCandidate(orphan,rawIncident())).rejects.toThrow("REF_INVALID");
- const unsupported=incident();unsupported.narratives[0].timeText="2099/01/01";
- await expect(validateV5ParserCandidate(unsupported,rawIncident())).rejects.toThrow("TEMPORAL_INVALID");
- const missingRoot=incident();missingRoot.wikis[0].quote="missing";
- await expect(validateV5ParserCandidate(missingRoot,rawIncident())).rejects.toThrow("SPAN_INVALID");
- const old=incident();delete (old as any).events;await expect(validateV5ParserCandidate(old,rawIncident())).rejects.toThrow();
+test("parallel same-day Event Facts and state observations retain independent deterministic IDs",async()=>{
+ const raw=deployment();raw.events.push({...raw.events[0],ref:"e2",facts:raw.events[0].facts.map(f=>({...f,ref:"f2"}))});raw.wikis[1].states.push({...raw.wikis[1].states[0],eventRef:"e2"});
+ const src=source(deploymentText),ns={principal:"u",projectId:"p",botId:"b",visibility:"bot_private" as const},queue={current:async()=>undefined} as unknown as IngestStore;
+ const first=await compileGraph(queue,{json:async()=>raw},ns,src,new AbortController().signal),second=await compileGraph(queue,{json:async()=>raw},ns,src,new AbortController().signal);
+ expect(first.events).toHaveLength(2);expect(first.edges).toHaveLength(2);expect(new Set(first.edges.map(e=>e.edgeId)).size).toBe(2);expect(first.evidence).toHaveLength(2);
+ expect(second.events.map(e=>e.eventId)).toEqual(first.events.map(e=>e.eventId));expect(second.states?.map(s=>s.stateId)).toEqual(first.states?.map(s=>s.stateId));
 });
-test("summary/time independent of narrative order; full narrative remains context", async () => {
- const src=rawIncident(),raw=incident(),parsed=await validateV5ParserCandidate(raw,src);
- const subject=SubjectSchema.parse({subjectId:"fh",canonicalName:"FeatureHub",type:"system",wikiPageId:"p",sectionKey:"fh",identityKey:"fh",aliases:[]});
- const a=assembleV5Events(parsed,new Map([["fh",subject]]),src,undefined), b=assembleV5Events({...parsed,narratives:[...parsed.narratives].reverse()},new Map([["fh",subject]]),src,undefined);
- expect(a.events[0].summary).toBe(raw.events[0].summary);expect(b.events[0].time).toEqual(a.events[0].time);
- expect(a.events[0].time).toMatchObject({occurredFrom:"2026-12-20T00:00:00.000Z",occurredTo:"2026-12-21T00:00:00.000Z",confidence:"uncertain"});
- expect(eventNarrative(a.events[0])).toContain(raw.narratives[1].text);
- expect(eventEmbeddingText(a.events[0])).toContain(raw.events[0].summary);
- expect(eventEmbeddingText({...a.events[0],narrative:"SECRET NARRATIVE"})).not.toContain("SECRET NARRATIVE");
+test("unknown time remains unknown; explicit contradictory state times reject",async()=>{
+ const raw=deployment();raw.events[0].timeText=undefined;raw.wikis[1].states[0].timeText=undefined;
+ const queue={current:async()=>undefined} as unknown as IngestStore,ns={principal:"u",projectId:"p",botId:"b",visibility:"bot_private" as const};
+ const pub=await compileGraph(queue,{json:async()=>raw},ns,source(deploymentText),new AbortController().signal);expect(pub.states?.[0].time.occurredFrom).toBeUndefined();
+ const bad=deployment();bad.evidence[1].quote+=" Prior observation 2026-12-10.";bad.wikis[1].states[0].timeText="2026-12-10";
+ await expect(compileGraph(queue,{json:async()=>bad},ns,source(deploymentText+" Prior observation 2026-12-10."),new AbortController().signal)).rejects.toThrow("TEMPORAL_INVALID");
 });
-test("single-subject event skips Abstractor; states preserve separate observation dates and event IDs", async () => {
- const calls:string[]=[];
- const publication=await compileV5({current:async()=>undefined} as unknown as IngestStore,{json:async(stage)=>{calls.push(stage);return incident();}},{principal:"u",projectId:"p",botId:"b",visibility:"bot_private"},rawIncident(),new AbortController().signal);
- expect(calls).toEqual(["ingest-parser"]);expect(publication.events).toHaveLength(1);expect(publication.edges).toHaveLength(0);
- expect(publication.states?.map(s=>s.time.occurredFrom)).toEqual(["2026-12-20T00:00:00.000Z","2026-12-21T00:00:00.000Z"]);
- expect(publication.states?.every(s=>s.eventId===publication.events[0].eventId)).toBe(true);
-});
-
-test("parallel same-day occurrences retain distinct events, state history and edges; same-event duplicates dedup", async () => {
- const raw=incident();raw.events.push({...raw.events[0],ref:"e2"});
- raw.narratives[1]={...raw.narratives[0],ref:"n2",eventRef:"e2"};
- raw.wikis[0].states[1]={...raw.wikis[0].states[0],narrativeRef:"n2"};
- raw.wikis.push({...wiki("Alice"),ref:"alice",name:"Alice",states:[]});
- raw.narratives.forEach(n=>n.subjectRefs.push("alice"));
- const calls:string[]=[];
- const pub=await compileV5({current:async()=>undefined} as unknown as IngestStore,{json:async(stage)=>{
-  calls.push(stage);if(stage==="ingest-parser")return raw;
-  const edge=(narrativeRef:string)=>({narrativeRef,fromRef:"alice",toRef:"fh",relationType:"action",relationLabel:"observed",description:"Alice observed FeatureHub v2.1 latency",certainty:"reported"});
-  return {edges:[edge("n1"),edge("n1"),edge("n2")]};
- }},{principal:"u",projectId:"p",botId:"b",visibility:"bot_private"},rawIncident(),new AbortController().signal);
- expect(calls).toEqual(["ingest-parser","ingest-abstractor"]);
- expect(pub.events).toHaveLength(2);expect(pub.edges).toHaveLength(2);
- expect(new Set(pub.edges.map(e=>e.eventId)).size).toBe(2);
- expect(new Set(pub.states?.map(s=>s.stateId)).size).toBe(2);
-});
-test("unknown observation time stays unknown, independent of recordedAt",async()=>{
- const raw=incident();raw.events=raw.events.slice(0,1);raw.narratives=raw.narratives.slice(0,1);raw.narratives[0].timeText="";
- raw.narratives[0].quote="FeatureHub v2.1";raw.wikis[0].states=raw.wikis[0].states.slice(0,1);
- const pub=await compileV5({current:async()=>undefined} as unknown as IngestStore,{json:async()=>raw},{principal:"u",projectId:"p",botId:"b",visibility:"bot_private"},source("FeatureHub v2.1"),new AbortController().signal);
- expect(pub.states?.[0].time).toMatchObject({timePrecision:"unknown",confidence:"uncertain"});
- expect(pub.states?.[0].time.occurredFrom).toBeUndefined();expect(pub.states?.[0].eventId).toBe(pub.events[0].eventId);
-});
-test("explicit supported state time outside complete known event bounds is rejected",async()=>{
- const raw=incident();raw.narratives=raw.narratives.slice(0,1);raw.wikis[0].states=raw.wikis[0].states.slice(0,1);
- raw.narratives[0].quote="2026/12/20 FeatureHub v2.1; prior 2026/12/10 observation";
- Object.assign(raw.wikis[0].states[0],{timeText:"2026/12/10"});
- await expect(compileV5({current:async()=>undefined} as unknown as IngestStore,{json:async()=>raw},{principal:"u",projectId:"p",botId:"b",visibility:"bot_private"},source(raw.narratives[0].quote),new AbortController().signal)).rejects.toThrow("TEMPORAL_INVALID");
-});
-
-test("accepted claim filtering persists only exact original spans into SQLite and retains immutable raw artifact",async()=>{
+test("claim filtering preserves provider raw candidate and shared original Evidence exactly once",async()=>{
  const {mkdtempSync,rmSync}=await import("node:fs"),{tmpdir}=await import("node:os"),{join}=await import("node:path");
- const {WikiStore}=await import("../server/graph/wiki-store"),{DocumentIngestor}=await import("../server/graph/ingest-queue"),{WikiCompiler}=await import("../server/graph/compiler"),{captureGeneration}=await import("../server/llm/generation");
- const root=mkdtempSync(join(tmpdir(),"event-first-evidence-")),store=new WikiStore(root),queue=new DocumentIngestor(store);
- const ns={principal:"owner",projectId:"test",botId:"b",visibility:"bot_private" as const};
- const content="**FeatureHub** uses TTL; Agentic UI uses components";
- const raw={events:[],wikis:[wiki(),{...wiki("Agentic UI"),ref:"ui",name:"Agentic UI"}].map(w=>({...w,attributes:Array.from({length:5},(_,i)=>({kind:"design",text:`grounded property ${i}`,quote:i<3?w.quote:"missing property"}))})),narratives:[]};
- try {
-  const job=queue.enqueue(ns,{title:"Synthetic Agentic UI",content,mime:"text/markdown",idempotencyKey:randomUUID()});
-  await new WikiCompiler(queue,{json:async()=>{await captureGeneration(JSON.stringify(raw),{provider:"fixture",model:"synthetic",durationMs:1});return raw;}}).processJob(ns,job);
-  expect(queue.status(ns,job).state).toBe("completed");
-  expect(await queue.graphSubjects(ns)).toHaveLength(2);
-  const rows=store.db.prepare("SELECT data FROM graph_subject_attribute_evidence").all();expect(rows).toHaveLength(6);
-  for(const row of rows){const ev=JSON.parse(String(row.data)).evidence;expect(ev.position).toBeGreaterThanOrEqual(0);expect(content.slice(ev.position,ev.position+ev.quote.length)).toBe(ev.quote);}
-  const parser=(await queue.artifacts.list(job)).find(a=>a.stage==="parser")!;
-  expect(parser.rawOutput).toBe(JSON.stringify(raw));expect(parser.validation?.evidenceCounts?.attribute).toEqual({exact:6,normalized:0,excluded:4});
+ const {WikiStore}=await import("../server/graph/wiki-store"),{DocumentIngestor}=await import("../server/graph/ingest-queue"),{WikiCompiler}=await import("../server/graph/compiler");
+ const root=mkdtempSync(join(tmpdir(),"v6-claim-filter-")),store=new WikiStore(root),queue=new DocumentIngestor(store),ns={principal:"p",projectId:"p",botId:"b",visibility:"bot_private" as const};
+ try{
+  const raw=claimFixture(),job=queue.enqueue(ns,{title:"Claims",content:deploymentText,mime:"text/plain",idempotencyKey:"claims"});
+  await new WikiCompiler(queue,{json:async()=>raw}).processJob(ns,job);expect(queue.status(ns,job).state).toBe("completed");
+  expect(store.db.prepare("SELECT count(*) AS n FROM graph_attribute_claims").get()!.n).toBe(6);expect(store.db.prepare("SELECT count(*) AS n FROM graph_evidence").get()!.n).toBe(2);
+  const artifact=(await queue.artifacts.list(job)).find(a=>a.stage==="parser")!;expect(artifact.rawOutput).toBe(JSON.stringify(raw));expect(artifact.validation?.diagnostics?.filter(d=>d.category==="attribute"&&d.disposition==="excluded")).toHaveLength(4);
  }finally{store.close();rmSync(root,{recursive:true,force:true});}
 });

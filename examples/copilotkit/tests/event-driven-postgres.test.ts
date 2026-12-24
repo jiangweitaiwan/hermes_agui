@@ -35,8 +35,11 @@ test.skipIf(!source||!python).each([false,true])("Host postcommit drives both ta
   const queue=new PostgresDocumentIngestor(store);
   const ns={projectId:"project",principal:randomUUID(),botId:"bot",visibility:"bot_private" as const};
   const model:CompilerLLM={async json(stage,value:any){
-    if(stage==="ingest-parser")return {events:[],wikis:[{ref:"db",name:"資料庫",type:"concept",identity:"資料庫",aliases:[],quote:value.content,attributes:[{kind:"background",text:value.content,quote:value.content}],states:[]}],narratives:[]};
-    return {edges:[]};
+    expect(stage).toBe("ingest-parser");
+    const message=value.messages.find((m:any)=>m.role==="user");
+    return {evidence:[{ref:"q",messageId:message.messageId,quote:message.content}],events:[],
+      wikis:[{ref:"db",name:"資料庫",type:"concept",identity:"資料庫",aliases:[],evidenceRefs:["q"],
+        attributes:[{kind:"background",text:message.content,evidenceRefs:["q"]}],states:[]}]};
   }};
   process.env.EVENT_WORKER_TOKEN="worker-fixture-"+"c".repeat(32);
   const tasks=new CloudTasksDelivery(store.pool,TasksSchema.parse({project:"local-project",location:"asia-east1",queue:"graph",workerUrl:"https://worker.run.app",serviceAccount:"dispatch@local-project.iam.gserviceaccount.com",tokenEnv:"EVENT_WORKER_TOKEN"}));

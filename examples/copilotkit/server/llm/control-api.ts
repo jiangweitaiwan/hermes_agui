@@ -5,7 +5,7 @@ import type { ClientDependencies } from "./client";
 import { migrationStatus, planMigration } from "./embedding-migration";
 import { playground } from "./playground";
 import { candidate } from "./control-contract";
-import { schemaView } from "./prompt-contract";
+import { schemaView, PromptEdits } from "./prompt-contract";
 import { baselineSystemPrompt } from "./prompts/registry";
 import { z } from "zod";
 import type { BotAuthentication } from "../bots/auth";
@@ -51,7 +51,7 @@ async function readControl(store:ControlStore,path:string,url:URL){
     const proposed=candidate(draft.config,store.policy,draft.prompts??{});
     if(!Object.hasOwn(proposed.tasks,task))throw new ControlError(404,"Unknown prompt task");
     return {task,revision:draft.revision,active:active.snapshot.tasks[task]??null,draft:proposed.tasks[task],
-      editable:task.startsWith("v2-")||task.startsWith("v3-")||task==="agent_primary",
+      editable:Object.hasOwn(PromptEdits.shape,task),
       protectedText:task==="agent_primary"?"Native role → tools/skills/memory/history → subordinate deployment instruction slot. Runtime session prompts are private.":baselineSystemPrompt(task)};
   }
   const reader=readers.get(path);

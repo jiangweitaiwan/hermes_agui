@@ -41,7 +41,7 @@ export class PostgresWikiStore implements RetrievalStore {
     // Readiness checks schema/grants, not relationships between stored rows.
     // A large LIMIT 0 join can exhaust the statement budget during planning.
     const probes = {
-      graph_event_edge_evidence: "ns,event_id,edge_id,source_id,source_version,quote_hash",
+      graph_event_fact_evidence: "ns,event_id,edge_id,source_id,source_version,quote_hash",
       graph_event_embeddings: "ns,event_id,model",
       graph_wiki_identity_embeddings: "ns,subject_id,model",
       graph_fact_tokens: "ns,edge_id,token",
@@ -172,7 +172,7 @@ export class PostgresWikiStore implements RetrievalStore {
       (SELECT count(*)::integer FROM ${schema}.graph_edges) AS edges,
       (SELECT count(*)::integer FROM ${schema}.graph_subjects) AS subjects,
       (SELECT count(*)::integer FROM ${schema}.graph_fact_edges) AS fact_edges,
-      (SELECT count(*)::integer FROM ${schema}.graph_edge_evidence) AS edge_evidence`);
+      (SELECT count(*)::integer FROM ${schema}.graph_fact_evidence) AS edge_evidence`);
     return { schema: 1, ...rows[0] };
   }
 

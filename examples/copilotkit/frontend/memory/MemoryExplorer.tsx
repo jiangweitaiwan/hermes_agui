@@ -478,7 +478,7 @@ function MemorySession({ bot, scope, query, type, verification }: SessionProps) 
       eventId: eventFocusId,
       visibility: eventFocusVisibility,
       title: eventFocusId,
-      summary: "",
+      summary: "", evidenceRefs: [], facts: [], subjectIds: [],
       time: { timePrecision: "unknown", confidence: "uncertain" },
     };
     const controller = new AbortController();
@@ -495,7 +495,7 @@ function MemorySession({ bot, scope, query, type, verification }: SessionProps) 
       pagesLoaded: 0,
     });
 
-    void loadEventNetwork(nextCursor => {
+    void Promise.all([loadEventNetwork(nextCursor => {
       const params = new URLSearchParams({
         scope: eventFocusVisibility,
         eventId: eventFocusId,
@@ -504,12 +504,13 @@ function MemorySession({ bot, scope, query, type, verification }: SessionProps) 
       });
       if (nextCursor) params.set("cursor", nextCursor);
       return graph<FactsResult>(bot, "facts", params, controller.signal);
-    })
-      .then(loaded => {
+    }), graph<import("../api/graph").EventsResult>(bot,"events",new URLSearchParams({scope:eventFocusVisibility,eventId:eventFocusId,limit:"1"}),controller.signal)])
+      .then(([loaded,details]) => {
         if (!active || invalidated.current) return;
+        const currentEvent=details.events[0];if(!currentEvent)throw new Error("Event unavailable or revoked");
         setEventFocusState({
           key,
-          event: targetEvent,
+          event: currentEvent,
           graph: buildEventFocusGraph(loaded.graph),
           edges: loaded.edges,
           loading: false,
@@ -823,7 +824,7 @@ function MemorySession({ bot, scope, query, type, verification }: SessionProps) 
       : "時間未知";
     l3Graph = data?.graph ?? EMPTY_FOCUS_GRAPH;
     l3Title = ev?.title || focus.eventId;
-    l3Subtitle = `${timeText} · ${focus.visibility} · 已載入 ${data?.pagesLoaded ?? 0} 頁（事件標題與摘要取自首個建立邊的敘事，僅供導航參考）`;
+    l3Subtitle = `${timeText} · ${focus.visibility} · 已載入 ${data?.pagesLoaded ?? 0} 頁（事件標題與摘要取自已驗證的 Event 記錄）`;
     l3Loading = Boolean(!data || data.loading);
     l3Error = data?.error ?? "";
     l3Partial = Boolean(data?.partial);
@@ -1040,15 +1041,16 @@ function MemorySession({ bot, scope, query, type, verification }: SessionProps) 
 
           {selection.kind === "event" && (
             <article aria-label="Event Detail">
-              <h3>Event Detail：{selection.event?.title ?? activeEventData?.event.title ?? selection.eventId}</h3>
-              <p>{selection.event?.summary ?? activeEventData?.event.summary ?? ""}</p>
+              <h3>Event Detail：{activeEventData?.event.title ?? selection.event?.title ?? selection.eventId}</h3>
+              <p>{activeEventData?.event.summary ?? selection.event?.summary ?? ""}</p>
               <p>
-                時間：{(selection.event ?? activeEventData?.event)?.time.occurredFrom ?? "時間未知"}
-                {(selection.event ?? activeEventData?.event)?.time.occurredTo
-                  ? ` — ${(selection.event ?? activeEventData?.event)?.time.occurredTo}`
+                時間：{(activeEventData?.event ?? selection.event)?.time.occurredFrom ?? "時間未知"}
+                {(activeEventData?.event ?? selection.event)?.time.occurredTo
+                  ? ` — ${(activeEventData?.event ?? selection.event)?.time.occurredTo}`
                   : ""}{" "}
                 · {selection.visibility}
               </p>
+              {(activeEventData?.event.evidence??[]).map(e=><blockquote key={e.evidenceId??`${e.sourceId}:${e.position}`}><p>{e.quote}</p><small>{e.messageId?`Message ${e.messageId} · `:""}{e.attribution} · Source {e.sourceId} v{e.sourceVersion} · UTF-16 {e.position}</small></blockquote>)}
               {activeEventData && (
                 <p>
                   已載入 {activeEventData.graph.nodes.length} 個 Subjects、{activeEventData.graph.edges.length} 條有效成員邊
@@ -1059,7 +1061,7 @@ function MemorySession({ bot, scope, query, type, verification }: SessionProps) 
                 selectionKey={eventKey(selection.visibility, selection.eventId)}
                 title="Raw Data, Members & Sources"
                 data={{
-                  event: selection.event ?? activeEventData?.event ?? { eventId: selection.eventId, visibility: selection.visibility },
+                  event: activeEventData?.event ?? selection.event ?? { eventId: selection.eventId, visibility: selection.visibility },
                   members: activeEventData?.edges ?? [],
                   pagesLoaded: activeEventData?.pagesLoaded ?? 0,
                   partial: Boolean(activeEventData?.partial),

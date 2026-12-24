@@ -46,7 +46,7 @@ export class CloudTasksDelivery {
           WHERE gm.ns=j.ns AND gm.source_id=j.source AND gm.source_version=j.version AND NOT s.deleted
             AND NOT EXISTS (SELECT 1 FROM hermes_agui_runtime.graph_event_embeddings v
               WHERE v.ns=gm.ns AND v.event_id=gm.event_id AND v.model=$1))
-        OR EXISTS (SELECT 1 FROM hermes_agui_runtime.graph_event_edge_evidence ge
+        OR EXISTS (SELECT 1 FROM hermes_agui_runtime.graph_event_fact_evidence ge
           JOIN hermes_agui_runtime.graph_sources s ON s.ns=ge.ns AND s.id=ge.source_id AND s.version=ge.source_version
           WHERE ge.ns=j.ns AND ge.source_id=j.source AND ge.source_version=j.version AND NOT s.deleted
             AND NOT EXISTS (SELECT 1 FROM hermes_agui_runtime.graph_event_embeddings v

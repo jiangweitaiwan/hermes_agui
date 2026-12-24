@@ -137,15 +137,6 @@
         "fallback": []
       },
       {
-        "alias": "graph_relations",
-        "provider": "vertex",
-        "model": "gemini-3.8-flash",
-        "timeoutMs": 120000,
-        "retries": 1,
-        "maxTokens": 4096,
-        "fallback": []
-      },
-      {
         "alias": "graph_query",
         "provider": "vertex",
         "model": "gemini-3.8-flash",
@@ -233,15 +224,6 @@
           "provider": "vertex",
           "model": "gemini-3.8-flash",
           "timeoutMs": 60000,
-          "retries": 1,
-          "maxTokens": 4096,
-          "fallback": []
-        },
-        {
-          "alias": "graph_relations",
-          "provider": "vertex",
-          "model": "gemini-3.8-flash",
-          "timeoutMs": 120000,
           "retries": 1,
           "maxTokens": 4096,
           "fallback": []

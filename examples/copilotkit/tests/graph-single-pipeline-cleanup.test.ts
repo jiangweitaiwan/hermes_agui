@@ -1,3 +1,4 @@
+import {v6Fixture} from "./fixtures/v6-contract";
 import { afterEach, describe, expect, test } from "vitest";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -70,7 +71,7 @@ describe("Graph Memory Single Pipeline Cleanup MVP", () => {
     const compilerLLM: CompilerLLM = {
       async json(stage) {
         if (stage === "ingest-parser") {
-          return {events:[],
+          return v6Fixture({events:[],
             wikis: [{
               ref: "w1",
               name: "Orion",
@@ -82,7 +83,7 @@ describe("Graph Memory Single Pipeline Cleanup MVP", () => {
               states: [],
             }],
             narratives: [],
-          };
+          },{});
         }
         throw new Error(`Unexpected stage ${stage}`);
       },
@@ -142,7 +143,7 @@ describe("Graph Memory Single Pipeline Cleanup MVP", () => {
     const compilerLLM: CompilerLLM = {
       async json(stage) {
         if (stage === "ingest-parser") {
-          return {events:[{"ref":"e1","title":"Alice restarted Gateway","summary":"Alice restarted Gateway"}],
+          return v6Fixture({events:[{"ref":"e1","title":"Alice restarted Gateway","summary":"Alice restarted Gateway"}],
             wikis: [
               { ref: "a", name: "Alice", type: "person", quote: "Alice restarted Gateway.", attributes: [], states: [] },
               { ref: "g", name: "Gateway", type: "system", quote: "Alice restarted Gateway.", attributes: [], states: [] },
@@ -154,7 +155,7 @@ describe("Graph Memory Single Pipeline Cleanup MVP", () => {
               subjectRefs: ["a", "g"],
               eventRef: "e1",
             }],
-          };
+          },{});
         }
         return {
           edges: [{
@@ -202,7 +203,7 @@ describe("Graph Memory Single Pipeline Cleanup MVP", () => {
     expect(taskIds).toEqual([
       "dreaming-rewriter",
       "dreaming-verifier",
-      "ingest-abstractor",
+
       "ingest-parser",
       "retrieve-parser",
       "retrieve-storyteller",

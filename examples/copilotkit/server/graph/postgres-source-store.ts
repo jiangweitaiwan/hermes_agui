@@ -1,3 +1,4 @@
+import { validateSessionMessages } from "./session-messages";
 import { V2RetrievalStore } from "./graph-retrieval-store";
 import { invalidateSourceKnowledge, repairCanonicalKnowledge } from "./canonical-wiki-repair";
 import { runKnowledgeSteps } from "./canonical-wiki-knowledge";
@@ -49,6 +50,7 @@ export class PostgresSourceStore implements SourceStore {
   /** Object upload precedes this short transaction. The caller may enqueue a job on the same client. */
   async publish(client: PoolClient, namespace: Namespace, input: SourceInput, object: GraphObject, origin?: SourceOrigin, documentOnly = false) {
     const ns = namespaceKey(namespace);
+    if (origin?.evidence?.messages) validateSessionMessages(input.content, origin.evidence.messages);
     if (documentOnly) await this.wiki.authorizePublication?.(client, namespace, [namespace.botId]);
     const duplicate = !input.sourceId && !origin ? await client.query<{ id: string }>(`SELECT s.id FROM ${schema}.graph_sources s
       WHERE ns=$1 AND hash=$2 AND title=$3 AND bot=$4 AND NOT deleted AND NOT EXISTS (

@@ -32,13 +32,6 @@ llm:
       provider: vertex
       retries: 1
       timeoutMs: 30000
-    - alias: graph_relations
-      fallback: []
-      maxTokens: 4096
-      model: gemini-2.5-flash
-      provider: vertex
-      retries: 1
-      timeoutMs: 30000
     - alias: graph_query
       fallback: []
       maxTokens: 2048
@@ -129,13 +122,6 @@ llmControl:
         maxTokens: 4096
         fallback: []
       - alias: graph_matcher
-        provider: vertex
-        model: gemini-2.5-flash
-        timeoutMs: 30000
-        retries: 1
-        maxTokens: 4096
-        fallback: []
-      - alias: graph_relations
         provider: vertex
         model: gemini-2.5-flash
         timeoutMs: 30000

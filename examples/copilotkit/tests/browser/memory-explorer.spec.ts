@@ -65,8 +65,9 @@ test('native run publishes durable compiled knowledge to the real explorer', asy
   }).toPass({ timeout: 60000 });
   await page.getByRole('list', { name: 'Wiki pages', exact: true }).getByRole('button', { name: /Learned Alpha/ }).click();
   await expect(page.getByRole('article', { name: 'Wiki Viewer' })).toContainText('PostgreSQL write ahead logging');
-  await expect(page.getByRole('article', { name: 'Wiki Viewer' })).toContainText('thread');
-  await page.getByRole('article', { name: 'Wiki Viewer' }).getByRole('button', { name: /A private/ }).click();
+  await page.getByRole('region', { name: 'Raw Data', exact: true }).locator('summary').click();
+  await expect(page.getByRole('region', { name: 'Provenance', exact: true })).toContainText('thread');
+  await page.getByRole('list', { name: 'Wiki pages', exact: true }).getByRole('button', { name: /A private/ }).click();
   await expect(page.getByRole('article', { name: 'Wiki Viewer' })).toContainText('A private');
   await page.getByRole('list', { name: 'Wiki pages', exact: true }).getByRole('button', { name: /Learned Alpha/ }).click();
   await page.getByRole('button', { name: 'Load neighbors', exact: true }).click();
@@ -200,7 +201,9 @@ test('Explorer V2 (A01-A04, A07, A08, A10): three-layer Wiki/Event focus, contex
     } else if (p.endsWith('/events')) {
       const subjectId = url.searchParams.get('subjectId');
       const edgeId = url.searchParams.get('edgeId');
-      if (edgeId === 'edge_a1_b1_1') {
+      if (url.searchParams.get('eventId')) {
+        await route.fulfill({ json: { events: [eventE1, eventE2].filter(e => e.eventId === url.searchParams.get('eventId')), nextCursor: null, partial: false } });
+      } else if (edgeId === 'edge_a1_b1_1') {
         await route.fulfill({ json: { events: [eventE1, eventE2], nextCursor: null, partial: false } });
       } else if (subjectId === 'a1' || subjectId === 'a2') {
         await route.fulfill({ json: { events: [eventE1], nextCursor: null, partial: false } });
@@ -257,7 +260,7 @@ test('Explorer V2 (A01-A04, A07, A08, A10): three-layer Wiki/Event focus, contex
   await expect(l3Transform).toHaveAttribute('transform', zoomedL3Transform!);
   expect(wikiAFactsFetches).toBe(1);
 
-  await focusGraph.locator('[data-edge-id="edge_a1_b1_1"] path').first().click({ force: true });
+  await focusGraph.locator('[data-edge-id="edge_a1_b1_1"]').dispatchEvent('click');
   const edgeDetail = detail.getByRole('article', { name: 'Fact Edge Detail' });
   await expect(edgeDetail).toContainText('A1 向 B1 回報延遲');
   await expect(focusGraph).toHaveAttribute('data-focus-kind', 'wiki');
@@ -289,7 +292,7 @@ test('Explorer V2 (A01-A04, A07, A08, A10): three-layer Wiki/Event focus, contex
   await expect(l1Transform).toHaveAttribute('transform', zoomedL1Transform!);
 
   // A04: Inside Event Focus, clicking shared edge edge_a1_b1_1 updates L2 WITHOUT auto-switching L3; Back restores Wiki A Focus
-  await focusGraph.locator('[data-edge-id="edge_a1_b1_1"] path').first().click({ force: true });
+  await focusGraph.locator('[data-edge-id="edge_a1_b1_1"]').dispatchEvent('click');
   await expect(detail.getByRole('article', { name: 'Fact Edge Detail' })).toContainText('A1 向 B1 回報延遲');
   await expect(focusGraph).toHaveAttribute('data-focus-kind', 'event');
   await focusGraph.getByRole('button', { name: 'Back to previous focus', exact: true }).click();
@@ -350,7 +353,8 @@ test('Explorer V2 (A05, A12): L1 Edge event resolution (0/1/N/partial/error) and
       }
     } else if (p.endsWith('/events')) {
       const edgeId = url.searchParams.get('edgeId');
-      if (edgeId === 'edge_zero') await route.fulfill({ json: { events: [], nextCursor: null, partial: false } });
+      if (url.searchParams.get('eventId')) await route.fulfill({ json: { events: [ev1, ev2].filter(e => e.eventId === url.searchParams.get('eventId')), nextCursor: null, partial: false } });
+      else if (edgeId === 'edge_zero') await route.fulfill({ json: { events: [], nextCursor: null, partial: false } });
       else if (edgeId === 'edge_one') await route.fulfill({ json: { events: [ev1], nextCursor: null, partial: false } });
       else if (edgeId === 'edge_many') await route.fulfill({ json: { events: [ev1, ev2], nextCursor: null, partial: false } });
       else if (edgeId === 'edge_partial') await route.fulfill({ json: { events: [ev1], nextCursor: 'more', partial: true } });

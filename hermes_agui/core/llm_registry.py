@@ -153,7 +153,7 @@ def parse_registry(raw):
             raise ValueError("Duplicate alias")
         for provider in providers.values():
             _validate_provider(provider)
-        roles = {"agent_primary", "graph_parser", "graph_matcher", "graph_relations", "graph_query", "graph_story", "graph_embedding"}
+        roles = {"agent_primary", "graph_parser", "graph_matcher", "graph_query", "graph_story", "graph_embedding"}
         roles.update(target for model in models.values() for target in model.fallback)
         for model in models.values():
             _validate_model(model, providers, models, roles)

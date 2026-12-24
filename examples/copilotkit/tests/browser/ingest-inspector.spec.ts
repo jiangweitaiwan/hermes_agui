@@ -12,7 +12,7 @@ test("Inspector browses raw/usage/history and revalidates historical evidence th
  await page.request.post("/api/testing/ingest/tick");
  await expect(page.getByRole("button",{name:/parser · accepted/})).toBeVisible();
  await page.getByRole("button",{name:/parser · accepted/}).click();await expect(page.getByText(/Checkpoint reused/).first()).toBeVisible();
- await page.getByRole("button",{name:/wiki merge · accepted/}).click();
+ await page.getByRole("button",{name:/wiki renderer · accepted/}).click();
  await page.getByRole("tab",{name:"Token Usage",exact:true}).click();await expect(page.getByText("Not applicable · deterministic stage",{exact:true})).toBeVisible();
  await page.getByRole("button",{name:/parser · accepted/}).click();
  await expect(page.getByLabel("Historical Attempt").locator("option")).toHaveCount(2);

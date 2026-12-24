@@ -5,7 +5,7 @@ import { baselineSystemPrompt as systemPrompt } from "./prompts/registry";
 import { promptManifest, PromptEdits } from "./prompt-contract";
 import { schemas, outputSchema } from "./schema/registry";
 
-export const roles = ["agent_primary", "graph_parser", "graph_matcher", "graph_relations", "graph_query", "graph_story", "graph_embedding"] as const;
+export const roles = ["agent_primary", "graph_parser", "graph_matcher",  "graph_query", "graph_story", "graph_embedding"] as const;
 export const ControlSettings = z.object({
   mode: z.enum(["static", "managed"]).default("static"),
   scope: z.literal("deployment"),

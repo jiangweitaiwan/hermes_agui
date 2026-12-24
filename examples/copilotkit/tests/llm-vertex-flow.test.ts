@@ -15,7 +15,7 @@ import {WikiGraphProvider} from "../server/graph/provider";
 import {EventExpander} from "../server/graph/event-expander";
 import {V4Storyteller} from "../server/memory/storyteller";
 import {fixtureModel,meeting} from "./fixtures/graph-v2/model";
-const config=()=>({version:1,providers:[{id:"google",driver:"vertex",project:"hermes-test",location:"us-central1",auth:"adc",capabilities:["chat","structured_output","embedding"]}],models:["graph_parser","graph_matcher","graph_relations","graph_query","graph_story","graph_embedding"].map(alias=>({alias,provider:"google",model:alias==="graph_embedding"?"gemini-embedding-001":"gemini-2.5-flash",timeoutMs:2000,retries:0,maxTokens:4096,fallback:[],...(alias==="graph_embedding"?{dimension:3,version:"v1"}:{})}))});
+const config=()=>({version:1,providers:[{id:"google",driver:"vertex",project:"hermes-test",location:"us-central1",auth:"adc",capabilities:["chat","structured_output","embedding"]}],models:["graph_parser","graph_matcher","graph_query","graph_story","graph_embedding"].map(alias=>({alias,provider:"google",model:alias==="graph_embedding"?"gemini-embedding-001":"gemini-2.5-flash",timeoutMs:2000,retries:0,maxTokens:4096,fallback:[],...(alias==="graph_embedding"?{dimension:3,version:"v1"}:{})}))});
 test("Vertex mock HTTP → session ingest → real worker/evidence persistence → isolated embedding → query/story + outage fallbacks",async()=>{
  const root=mkdtempSync(join(realpathSync(tmpdir()),"vertex-flow-")),store=new WikiStore(root),queue=new DocumentIngestor(store);
  const ns={principal:"owner",projectId:"test",botId:"assistant",visibility:"bot_private" as const};
@@ -28,7 +28,7 @@ test("Vertex mock HTTP → session ingest → real worker/evidence persistence �
    const body=JSON.parse(text);res.setHeader("Content-Type","application/json");
    if(req.url?.endsWith(":predict")){calls.push("embedding");res.end(JSON.stringify({predictions:[{embeddings:{values:[1,2,3],statistics:{truncated:false}}}]}));return;}
    const data=JSON.parse(body.contents[0].parts[0].text);
-   const stage=data.events?"retrieve-storyteller":data.message?"retrieve-parser":data.narratives?"ingest-abstractor":"ingest-parser";
+   const stage=data.events?"retrieve-storyteller":data.message?"retrieve-parser":"ingest-parser";
    calls.push(stage);
    const output=stage==="retrieve-parser"
      ? {subjects:[{ref:"bob",name:"Bob"}],narratives:[{ref:"n1",text:"Bob",subjectRefs:["bob"],intent:"find_event",time:{kind:"unspecified"}}],temporal:{kind:"history"}}
@@ -60,7 +60,8 @@ test("Vertex mock HTTP → session ingest → real worker/evidence persistence �
   const teller=new V4Storyteller(new RegistryLLM(config(),"graph_story",deps));expect((await teller.tell("Bob",result.net,AbortSignal.timeout(5000))).status).toBe("model");
   outage=true;expect((await parser.parse("Bob",AbortSignal.timeout(5000))).status).toBe("fallback");expect((await teller.tell("Bob",result.net,AbortSignal.timeout(5000))).status).toBe("deterministic_fallback");
   expect((await provider.facts.subjects(ns,"Bob")).length).toBeGreaterThan(0);
-  expect(calls).toEqual(expect.arrayContaining(["ingest-parser","ingest-abstractor","retrieve-parser","retrieve-storyteller","embedding"]));
+  expect(calls.filter(s=>s==="ingest-parser")).toHaveLength(1);
+  expect(calls).toEqual(expect.arrayContaining(["ingest-parser","retrieve-parser","retrieve-storyteller","embedding"]));
  }finally{store.close();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));rmSync(root,{recursive:true,force:true});}
 },90000);
 const live=process.env.AGUI_VERTEX_SMOKE_CONFIG;

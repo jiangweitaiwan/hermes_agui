@@ -1,3 +1,5 @@
+import {v6Fixture} from "./fixtures/v6-contract";
+const fixtureRelations=[{narrativeRef:"n1",fromRef:"alice",toRef:"fh",relationLabel:"deployed_version",description:"Alice 部署 FeatureHub v2.1",relationType:"action",certainty:"reported"},{narrativeRef:"n2",fromRef:"alice2",toRef:"fh2",relationLabel:"rolled_back",description:"Alice 回滾 FH 至 v2.0",relationType:"action",certainty:"reported"}];
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -82,7 +84,7 @@ describe("Part 4 & §8.1 E2E: V5 Ingest -> Dreaming -> Canonical Merge -> V4 Ret
           const c = String(data.content);
           // S1 (12/15)
           if (c.includes("事件驅動架構")) {
-            return {events:[{"ref":"ev_deploy","title":"2026-12-15 FeatureHub 部署 v2.1","summary":"2026-12-15 FeatureHub 部署 v2.1"}],
+            return v6Fixture({events:[{"ref":"ev_deploy","title":"2026-12-15 FeatureHub 部署 v2.1","summary":"2026-12-15 FeatureHub 部署 v2.1"}],
               wikis: [
                 {
                   ref: "fh", name: "FeatureHub", type: "system", identity: "FeatureHub system",
@@ -99,11 +101,11 @@ describe("Part 4 & §8.1 E2E: V5 Ingest -> Dreaming -> Canonical Merge -> V4 Ret
               narratives: [
                 { ref: "n1", eventRef: "ev_deploy", text: "2026-12-15 FeatureHub 部署 v2.1", subjectRefs: ["fh", "alice"], timeText: "2026-12-15", quote: "2026-12-15 FeatureHub 部署 v2.1" },
               ],
-            };
+            },data,fixtureRelations);
           }
           // S2 (12/17)
           if (c.includes("回滾至 v2.0")) {
-            return {events:[{"ref":"ev_rollback","title":"2026-12-17 Alice 將 FH 回滾至 v2.0","summary":"2026-12-17 Alice 將 FH 回滾至 v2.0"}],
+            return v6Fixture({events:[{"ref":"ev_rollback","title":"2026-12-17 Alice 將 FH 回滾至 v2.0","summary":"2026-12-17 Alice 將 FH 回滾至 v2.0"}],
               wikis: [
                 {
                   ref: "fh2", name: "FH", type: "system", identity: "FeatureHub 系統的簡稱", aliases: ["FeatureHub"],
@@ -119,55 +121,46 @@ describe("Part 4 & §8.1 E2E: V5 Ingest -> Dreaming -> Canonical Merge -> V4 Ret
               narratives: [
                 { ref: "n2", eventRef: "ev_rollback", text: "2026-12-17 Alice 將 FH 回滾至 v2.0", subjectRefs: ["alice2", "fh2"], timeText: "2026-12-17", quote: "2026-12-17 Alice 將 FH 回滾至 v2.0" },
               ],
-            };
+            },data,fixtureRelations);
           }
           // S3 (12/18): 0-edge single-subject event
           if (c.includes("發生服務中斷")) {
-            return {events:[{"ref":"ev_outage","title":"2026-12-18 FeatureHub 發生服務中斷","summary":"2026-12-18 FeatureHub 發生服務中斷"}],
+            return v6Fixture({events:[{"ref":"ev_outage","title":"2026-12-18 FeatureHub 發生服務中斷","summary":"2026-12-18 FeatureHub 發生服務中斷"}],
               wikis: [{ ref: "fh3", name: "FeatureHub", type: "system", quote: "FeatureHub", attributes: [], states: [] }],
               narratives: [{ ref: "n3", eventRef: "ev_outage", text: "2026-12-18 FeatureHub 發生服務中斷", subjectRefs: ["fh3"], timeText: "2026-12-18", quote: "2026-12-18 FeatureHub 發生服務中斷" }],
-            };
+            },data,fixtureRelations);
           }
           // S4: Component with parentRef (independent Wiki)
           if (c.includes("FeatureHub Cache")) {
-            return {events:[],
+            return v6Fixture({events:[],
               wikis: [
                 { ref: "fh4", name: "FeatureHub", type: "system", quote: "FeatureHub", attributes: [], states: [] },
                 { ref: "cache", name: "FeatureHub Cache", type: "component", parentRef: "fh4", quote: "FeatureHub Cache 使用 Redis", attributes: [{ kind: "component_property", text: "FeatureHub Cache 使用 Redis", quote: "FeatureHub Cache 使用 Redis" }], states: [] },
               ],
               narratives: [],
-            };
+            },data,fixtureRelations);
           }
           // S5: Planned deployment -> Narrative only, NO established state!
           if (c.includes("計畫明天部署 v2.2")) {
-            return {events:[{"ref":"ev_plan","title":"FeatureHub 計畫明天部署 v2.2","summary":"FeatureHub 計畫明天部署 v2.2"}],
+            return v6Fixture({events:[{"ref":"ev_plan","title":"FeatureHub 計畫明天部署 v2.2","summary":"FeatureHub 計畫明天部署 v2.2"}],
               wikis: [{ ref: "fh5", name: "FeatureHub", type: "system", quote: "FeatureHub", attributes: [], states: [] }],
               narratives: [{ ref: "n5", eventRef: "ev_plan", text: "FeatureHub 計畫明天部署 v2.2", subjectRefs: ["fh5"], quote: "FeatureHub 計畫明天部署 v2.2" }],
-            };
+            },data,fixtureRelations);
           }
           // S6: Staging scope state
           if (c.includes("staging 目前版本 v3.0")) {
-            return {events:[{ref:"staging",title:"Staging observation",summary:"2026-12-18 FeatureHub staging 目前版本 v3.0"}],
+            return v6Fixture({events:[{ref:"staging",title:"Staging observation",summary:"2026-12-18 FeatureHub staging 目前版本 v3.0"}],
               wikis: [{
                 ref: "fh6", name: "FeatureHub", type: "system", quote: "FeatureHub staging 目前版本 v3.0",
                 attributes: [],
                 states: [{ property: "deployed_version", value: "v3.0", scope: "staging", timeText: "2026-12-18", quote: "FeatureHub staging 目前版本 v3.0", certainty: "reported", narrativeRef: "staging_n" }],
               }],
               narratives: [{ref:"staging_n",eventRef:"staging",subjectRefs:["fh6"],text:"2026-12-18 FeatureHub staging 目前版本 v3.0",quote:"2026-12-18 FeatureHub staging 目前版本 v3.0",timeText:"2026-12-18"}],
-            };
+            },data,fixtureRelations);
           }
-          return {events:[], wikis: [], narratives: [] };
+          return v6Fixture({events:[], wikis: [], narratives: [] },data,fixtureRelations);
         }
-        if (stage === "ingest-abstractor") {
-          const n = data.narratives[0];
-          if (n?.ref === "n1") {
-            return { edges: [{ narrativeRef: "n1", fromRef: "alice", toRef: "fh", relationLabel: "deployed_version", description: "Alice 部署 FeatureHub v2.1", relationType: "action", certainty: "reported" }] };
-          }
-          if (n?.ref === "n2") {
-            return { edges: [{ narrativeRef: "n2", fromRef: "alice2", toRef: "fh2", relationLabel: "rolled_back", description: "Alice 回滾 FH 至 v2.0", relationType: "action", certainty: "reported" }] };
-          }
-          return { edges: [] };
-        }
+
         if (stage === "dreaming-verifier") {
           const ln = String(data.left.name);
           const rn = String(data.right.name);

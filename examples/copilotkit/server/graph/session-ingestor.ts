@@ -1,3 +1,4 @@
+import { renderSessionMessages } from "./session-messages";
 import type { RunAgentInput } from "@ag-ui/core";
 import type { RuntimeSettings } from "../runtime";
 import type { IngestStore } from "./ingest-store";
@@ -32,12 +33,14 @@ export class SessionIngestor<Q extends IngestStore = DocumentIngestor> {
     if (!user.trim() || !answer.trim()) return this.skip("skipped_empty");
     if (sensitive(user + "\n" + answer)) return this.skip("skipped_sensitive");
     const confirmed = /(?:\bI (?:confirm|decide|choose)\b|我確認|我決定|決定採用)/i.test(user);
-    const content = `${confirmed ? "User-confirmed decision" : "User-stated request"} (not independently verified), message ${value.messageId}:\n${user}\n\n` +
-      assistants.map(a => `Assistant-unverified finding, message ${a.id}:\n${a.text}`).join("\n\n");
+    const { content, messages } = renderSessionMessages([
+      { messageId: value.messageId, role: "user", content: user },
+      ...assistants.map(a => ({ messageId: a.id, role: "assistant" as const, content: a.text })),
+    ], { userConfirmed: confirmed });
     const provenance = { botId: ns.botId, threadId: value.threadId, runId: value.runId };
     const key = `session:${digest(JSON.stringify(provenance))}`;
     const id = this.queue.enqueue(ns, { title: `Session ${digest(key).slice(0, 24)}`, content, mime: "text/plain", idempotencyKey: key },
-        { provenance, ...(value.referenceTime ? {referenceTime:value.referenceTime} : {}), classification: "user-stated / assistant-unverified", knowledgeHash: digest(JSON.stringify([user.trim(), answer.trim()])), evidence: { user, confirmed, assistants: assistants.map(a => a.text) } });
+        { provenance, ...(value.referenceTime ? {referenceTime:value.referenceTime} : {}), classification: "user-stated / assistant-unverified", knowledgeHash: digest(JSON.stringify([user.trim(), answer.trim()])), evidence: { user, confirmed, assistants: assistants.map(a => a.text), messages } });
     this.metrics.accepted++; return id as ReturnType<Q["enqueue"]>;
   }
   private skip(reason: "skipped_empty" | "skipped_sensitive" | "skipped_unauthorized"): undefined { this.metrics.skipped++; this.metrics[reason]++; return undefined; }

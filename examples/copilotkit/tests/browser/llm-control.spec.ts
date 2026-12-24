@@ -39,6 +39,7 @@ test("prompt editor, schema, playground and release persist through real API rel
   await page.request.post("/api/bot-session",{data:{token:"local-browser-prompt-only"}});
   await page.goto("/tests/fixtures/llm-control-browser.html");
   await page.getByRole("button",{name:"Prompts",exact:true}).click();
+  await expect(page.getByRole("option",{name:"ingest-abstractor",exact:true})).toHaveCount(0);
   await page.getByLabel("Editable task guidance").fill("Browser prompt candidate");
   await page.getByRole("button",{name:"儲存 Prompt 草稿",exact:true}).click();
   await expect(page.getByLabel("Editable task guidance")).toHaveValue("Browser prompt candidate");
@@ -58,7 +59,7 @@ test("prompt editor, schema, playground and release persist through real API rel
   await page.getByRole("dialog").getByRole("button",{name:"確認",exact:true}).click();
   await expect(page.getByText("後端已確認操作成功。",{exact:true})).toBeVisible();
   const active=await (await page.request.get("/api/admin/llm/tasks")).json();
-  expect(active.active.snapshot.tasks["v2-parser"].prompt).toContain("Browser prompt candidate");
+  expect(active.active.snapshot.tasks["ingest-parser"].prompt).toContain("Browser prompt candidate");
   const job=await (await page.request.post("/api/testing/jobs")).json();
   expect(job.job.state).toBe("completed");expect(job.prompts[0]).toContain("Browser prompt candidate");
   await page.getByRole("button",{name:"Embedding Migration",exact:true}).click();

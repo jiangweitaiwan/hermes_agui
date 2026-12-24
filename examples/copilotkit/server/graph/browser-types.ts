@@ -42,4 +42,4 @@ export interface SourceReference {
   availability:"available"|"unavailable"; openThreadId?:string;
 }
 export interface SourcesResult { sources:SourceReference[]; nextCursor:string|null; partial:boolean }
-export interface EventsResult { events:(import("./graph-types").MemoryEvent & {visibility:Visibility})[]; nextCursor:string|null; partial:boolean }
+export interface EventsResult { events:(import("./graph-types").MemoryEvent & {visibility:Visibility;evidence?:import("./graph-types").Evidence[]})[]; nextCursor:string|null; partial:boolean }

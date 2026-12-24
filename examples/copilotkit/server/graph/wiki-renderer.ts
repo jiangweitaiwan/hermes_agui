@@ -11,7 +11,7 @@ export function sourceProvenance(source: RawSource, ns: Namespace): Page["source
   return source.provenance ?? { kind: "document", botId: source.botId ?? ns.botId, sourceId: source.id, version: source.version, hash: source.hash, title: source.title };
 }
 
-export interface V5WikiRenderOptions {
+export interface WikiRenderOptions {
   knowledgeRevision?: string;
   summary?: string;
   rewrittenAttributes?: Array<{ kind: Attribute["kind"]; text: string }>;
@@ -20,17 +20,17 @@ export interface V5WikiRenderOptions {
 }
 
 /**
- * Deterministic V5 Wiki renderer: one independent Wiki page per canonical Subject.
+ * Deterministic Wiki renderer: one independent Wiki page per canonical Subject.
  * Renders Identity, Attributes, and States (history + known effective time/scope).
  * Initial ingest requires no Rewriter LLM; Dreaming merge may pass validated rewritten summary/attributes.
  */
-export function renderV5Wiki(
+export function renderWiki(
   subject: Subject,
   attributes: Attribute[],
   states: WikiStateClaim[],
   sources: Page["sources"],
   current?: { page: Page; revision: string },
-  options: V5WikiRenderOptions = {},
+  options: WikiRenderOptions = {},
 ): Publication | undefined {
   const title = options.canonicalName ?? subject.canonicalName;
   const aliases = [...new Set([...(options.aliases ?? subject.aliases)].filter(a => a && a !== title))].sort();
@@ -89,7 +89,7 @@ export function renderV5Wiki(
 
   const now = new Date().toISOString();
   const uniqueSources = [...new Map(sources.map(s => [JSON.stringify(s), s])).values()];
-  if (!uniqueSources.length) throw new Error("Missing V5 Wiki provenance");
+  if (!uniqueSources.length) throw new Error("Missing Wiki provenance");
 
   const metadata = {
     id: subject.wikiPageId,
@@ -110,7 +110,7 @@ export function renderV5Wiki(
 /** Human view of the authoritative projection; State evidence remains immutable. */
 export function renderCanonicalWiki(knowledge: CanonicalWikiKnowledge, subject: Subject, states: WikiStateClaim[], sources: Page["sources"], current?: {page: Page; revision: string}) {
   if (sources.length > 20) throw new Error("Canonical Wiki provenance budget exceeded");
-  return renderV5Wiki({...subject, identity: knowledge.identity}, [], states.filter(s => knowledge.stateRefs.includes(s.stateId)), sources, current, {
+  return renderWiki({...subject, identity: knowledge.identity}, [], states.filter(s => knowledge.stateRefs.includes(s.stateId)), sources, current, {
     knowledgeRevision: knowledge.revision, canonicalName: knowledge.canonicalName, aliases: knowledge.aliases, summary: knowledge.summary,
     rewrittenAttributes: knowledge.attributes.map(a => ({kind:a.kind,text:a.text})),
   });

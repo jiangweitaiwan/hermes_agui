@@ -204,7 +204,7 @@ test("real API requires deployment-admin, rejects cross scope/CSRF/secrets and r
   try{await expect(unavailable.active()).rejects.toThrow();}finally{await unavailable.close();}
 });
 
-test("publication between parser and relations cannot change a running job's route",async()=>{
+test("publication during Parser execution cannot change the pinned job route",async()=>{
   const old=await store.active();
   const own={...ns,botId:"inflight"};
   let entered!:()=>void,resume!:()=>void;
@@ -212,7 +212,7 @@ test("publication between parser and relations cannot change a running job's rou
   const routes:string[]=[];const model=fixtureModel();let paused=false;
   const llmClient=new RegistryLLM(llm,"graph_parser",{token:async()=>"local-fixture",transport:async(input,init)=>{
     routes.push(String(input));const wire=JSON.parse(String(init?.body)),data=JSON.parse(wire.contents[0].parts[0].text);
-    const stage=data.narratives?"ingest-abstractor":"ingest-parser";
+    const stage="ingest-parser";
     if(stage==="ingest-parser" && !paused){paused=true;entered();await gate;}
     const output=await model.json(stage,data,AbortSignal.timeout(2000));
     return Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:JSON.stringify(output)}]}}]});
@@ -229,7 +229,7 @@ test("publication between parser and relations cannot change a running job's rou
   }finally{resume();}
   await running;
   expect((await queue.status(own,id)).state).toBe("completed");
-  expect(routes.length).toBeGreaterThanOrEqual(2);expect(routes.every(route=>route.includes("gemini-2.5-flash"))).toBe(true);
+  expect(routes).toHaveLength(1);expect(routes.every(route=>route.includes("gemini-2.5-flash"))).toBe(true);
   expect((await queue.releaseForJob(await queue.status(own,id)))!.release_id).toBe(old.release_id);
   routes.length=0;
   const newNs={...own,botId:"next-inflight"};

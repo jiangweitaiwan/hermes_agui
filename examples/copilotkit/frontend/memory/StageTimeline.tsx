@@ -1,7 +1,7 @@
 import type { StageArtifact } from "../api/ingest";
 import { formatDuration, statusTone } from "./ingest-format";
 
-const stages = ["source_admission", "parser", "relation_abstractor", "wiki_merge", "publication", "embedding"];
+const stages = ["source_admission", "parser", "graph_assembly", "wiki_renderer", "publication", "embedding"];
 
 export function StageTimeline({
   artifacts,
@@ -13,7 +13,7 @@ export function StageTimeline({
   return (
     <ol aria-label="Stage Timeline" className="stage-timeline">
       {stages.map(stage => {
-        const a = artifacts.filter(item => item.stage === stage).at(-1);
+        const a = artifacts.filter(item => item.stage === stage || (stage === "wiki_renderer" && String(item.stage) === "wiki_merge")).at(-1);
         const duration = a?.finishedAt ? formatDuration(Date.parse(a.finishedAt) - Date.parse(a.startedAt)) : "Running";
         return (
           <li key={stage} className="stage-step">
@@ -41,6 +41,7 @@ export function StageTimeline({
           </li>
         );
       })}
+      {artifacts.filter(a=>String(a.stage)==="relation_abstractor").slice(-1).map(a=><li key={a.id} className="stage-step"><button onClick={()=>onSelect(a)}>Historical relation abstractor · {a.status}</button></li>)}
     </ol>
   );
 }

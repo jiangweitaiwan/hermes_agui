@@ -127,7 +127,7 @@ export function EventGraphView({
       </div>
       <p>{event.summary}</p>
       <p>
-        時間：{timeText} · {event.visibility} · {graph.nodes.length} Subject nodes / {graph.edges.length} member edges（已載入 {pagesLoaded} 頁；事件標題與摘要取自首個建立邊的敘事，僅供導航參考）
+        時間：{timeText} · {event.visibility} · {graph.nodes.length} Subject nodes / {graph.edges.length} member edges（已載入 {pagesLoaded} 頁；事件標題與摘要取自已驗證的 Event 記錄）
       </p>
       {loading && <p role="status">Loading event subgraph…</p>}
       {error && <p role="alert">{error}</p>}

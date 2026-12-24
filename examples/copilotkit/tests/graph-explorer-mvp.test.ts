@@ -9,8 +9,8 @@ import { extractWikiSection } from "../frontend/memory/SubjectDetailPanel";
 import { buildEdgeFocusGraph, buildEventFocusGraph, buildWikiFocusGraph, mergeWikiFactsPage } from "../frontend/memory/wiki-focus-graph";
 import { WikiStore, namespaceKey } from "../server/graph/wiki-store";
 import { DocumentIngestor } from "../server/graph/ingest-queue";
-import { compileV5 } from "../server/graph/compiler";
-import { writeV5GraphSqlite } from "../server/graph/graph-store";
+import { compileGraph } from "../server/graph/compiler";
+import { writeFixtureGraph as writeGraphSqlite } from "./fixtures/v6-publication";
 import { V2RetrievalStore } from "../server/graph/graph-retrieval-store";
 import { V2Browser } from "../server/graph/graph-browser";
 import { parseQuery } from "../server/graph/browser-query";
@@ -189,8 +189,8 @@ test("V2Browser eventId query paginates with advancing cursor and excludes non-m
       },
     );
     const mSource = queue.source(queue.status(ns, mJob));
-    const mPub = await compileV5(queue, fixtureModel(), ns, mSource, new AbortController().signal);
-    writeV5GraphSqlite(store.db, namespaceKey(ns), mPub, mSource);
+    const mPub = await compileGraph(queue, fixtureModel(), ns, mSource, new AbortController().signal);
+    writeGraphSqlite(store.db, namespaceKey(ns), mPub, mSource);
 
     const retrieval = new V2RetrievalStore(store);
 

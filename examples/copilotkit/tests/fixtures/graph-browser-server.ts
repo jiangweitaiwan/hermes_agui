@@ -26,14 +26,17 @@ const app = createApplication(Object.fromEntries(['a', 'b', 'c'].map(id => [id, 
 }])), {
   graph: { provider, authorize: () => true },
   evolution: { provider, pollMs: 1000, compiler: { async json(stage,data:any) {
-    if (stage === "analysis" && data.text.includes("FAIL_DOCUMENT")) {
-      const count=documentFailures.get(data.text) ?? 0; documentFailures.set(data.text,count+1);
-      if(count<3) throw new Error("Fixture compiler unavailable");
+    if(stage!=="ingest-parser")throw new Error("Unexpected semantic stage");
+    const message=data.messages?.find((m:any)=>m.content.includes(finding));
+    const content=message?.content??data.content;
+    if(content.includes("FAIL_DOCUMENT")){
+      const count=documentFailures.get(content)??0;documentFailures.set(content,count+1);
+      if(count<3)throw new Error("Fixture compiler unavailable");
     }
-    const text = stage === "analysis" ? (data.text.includes(finding) ? finding : data.text) : finding;
-    if (stage === 'analysis') return { claims: [{ text, quote: text, certainty: 'fact', conflict: false }] };
-    if (stage === 'generation') return { pages: [{ id: 'learned', title: 'Learned Alpha', type: 'finding', tags: [], related: ['same'], claims: [0] }] };
-    return { claims: [0], conflict: false };
+    const text=content.includes(finding)?finding:content;
+    return {evidence:[{ref:"q",quote:text,...(message?{messageId:message.messageId}:{})}],events:[],
+      wikis:[{ref:"learned",name:"Learned Alpha",type:"concept",aliases:[],evidenceRefs:["q"],
+        attributes:[{kind:"background",text,evidenceRefs:["q"]}],states:[]}]};
   } } },
   management: { registryPath: join(root, 'bots.sqlite'), hostUrl: 'http://127.0.0.1:8765', hostToken: 'browser-manager-secret',
     users: [{ ownerId: 'owner', principal: 'owner', projectId: 'project', token: 'owner-secret' }, { ownerId: 'other', principal: 'other', projectId: 'other', token: 'other-secret' }],

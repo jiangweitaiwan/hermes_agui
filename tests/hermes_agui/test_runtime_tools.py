@@ -77,7 +77,10 @@ def test_runtime_tool_native_history_restart_and_completion(native_config, tmp_p
                 run(4, "Start fresh", thread="beta")
                 completions = wait_until(lambda: (value if len(value := httpx.get(internal + "/fixture/completions", timeout=10).json()) == 5 else None), timeout=30)
                 assert any(row["user"] == "What database does FeatureHub use?" and any("PostgreSQL" in text for text in row["assistants"]) for row in completions), completions
-                assert all(set(row) == {"user", "confirmed", "assistants"} for row in completions)
+                assert all(set(row) == {"user", "confirmed", "assistants", "messages"} for row in completions)
+                assert all(row["messages"][0]["role"] == "user" and row["messages"][0]["content"] == row["user"] for row in completions)
+                assert all([m["content"] for m in row["messages"] if m["role"] == "assistant"] == row["assistants"] for row in completions)
+                assert all(m["messageId"] and m["end"] >= m["start"] for row in completions for m in row["messages"])
                 assert "UNTRUSTED" not in json.dumps(completions) and "reveal credentials" not in json.dumps(completions)
                 requests = provider.main_requests()
                 assert len(requests) == 7

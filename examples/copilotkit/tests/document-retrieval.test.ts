@@ -14,17 +14,9 @@ import { EventExpander } from "../server/graph/event-expander";
 import { QueryParser } from "../server/graph/query-parser";
 const database=process.env.HERMES_AGUI_TEST_RUNTIME_DATABASE_URL;
 const model:CompilerLLM={async json(stage,data:any){
- if(stage==="ingest-parser") {
-    const raw:string=data.content,v=raw.includes("v2")?"v2":"v1",quote=raw.slice(0,-1);
-    return {events:[{ref:"deployment",title:"Deployment observation",summary:quote}],
-      wikis:[
-        {ref:"hub",name:"FeatureHub",type:"system",identity:"FeatureHub",aliases:[],quote,attributes:[],states:[{property:"deployed_version",value:v,timeText:v==="v1"?"2026-11-05":"2026-11-12",quote,certainty:"reported",narrativeRef:"state"}]},
-        {ref:v,name:v,type:"value",identity:v,aliases:[],quote:v,attributes:[],states:[]},
-      ],
-      narratives:[{ref:"state",text:quote,quote,subjectRefs:["hub",v],timeText:v==="v1"?"2026-11-05":"2026-11-12",eventRef:"deployment"}],
-    };
-  }
-  return {edges:[{narrativeRef:"state",fromRef:"hub",toRef:data.narratives[0].subjectRefs[1],relationType:"action",relationLabel:"deployed_version",description:data.narratives[0].text.slice(11),certainty:"reported"}]};
+ if(stage!=="ingest-parser")throw new Error("Unexpected model stage");
+ const raw=String(data.content),v=raw.includes("v2")?"v2":"v1",timeText=v==="v1"?"2026-11-05":"2026-11-12";
+ return {evidence:[{ref:"q",quote:raw}],events:[{ref:"observation",title:"Deployment observation",summary:raw,subjectRefs:["hub"],timeText,evidenceRefs:["q"],facts:[]}],wikis:[{ref:"hub",name:"FeatureHub",type:"system",aliases:[],identity:"FeatureHub",evidenceRefs:["q"],attributes:[],states:[{property:"deployed_version",value:v,timeText,certainty:"reported",eventRef:"observation",evidenceRefs:["q"]}]}]};
 }};
 for(const postgres of [false,true]) test.skipIf(postgres&&!database)(`${postgres?"PostgreSQL":"SQLite"} document publication preserves versions; direct retrieval proves private/shared/revoke ACL`,async()=>{
   const root=mkdtempSync(join(tmpdir(),"document-read-"));

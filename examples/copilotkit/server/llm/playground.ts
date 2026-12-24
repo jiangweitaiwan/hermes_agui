@@ -4,8 +4,8 @@ import { candidate, hash, ControlError, type Snapshot } from "./control-contract
 import type { ControlStore, Release } from "./control-store";
 import { RegistryLLM, type ClientDependencies } from "./client";
 import { withRelease } from "./execution-release";
-import { parseV5Source } from "../graph/ingest-parser";
-import { assembleV5Events, abstractV5Relations } from "../graph/relation-abstractor";
+import { parseSource } from "../graph/ingest-parser";
+import { assembleGraph } from "../graph/graph-assembler";
 import { QueryParser } from "../graph/query-parser";
 import { V4Storyteller } from "../memory/storyteller";
 import { verifyWikiPair } from "../graph/dreaming-verifier";
@@ -15,7 +15,7 @@ import type { Subject } from "../graph/graph-types";
 import { failure, result, issue } from "./validation/pipeline";
 import type { ExecutionRecord } from "./observability";
 export const PlaygroundInput=z.object({draftRevision:z.number().int().positive(),
-  mode:z.enum(["ingest-parser","ingest-abstractor","retrieve-parser","retrieve-storyteller","dreaming-verifier","dreaming-rewriter","ingest","retrieval"]),
+  mode:z.enum(["ingest-parser","retrieve-parser","retrieve-storyteller","dreaming-verifier","dreaming-rewriter","ingest","retrieval"]),
   input:z.string().min(1).max(4000),vendorEgressAcknowledged:z.literal(true)}).strict();
 function release(snapshot:Snapshot):Release{return {snapshot,release_id:`playground-${hash(snapshot)}`,release_fingerprint:hash(snapshot),model_fingerprint:snapshot.modelFingerprint,task_fingerprint:snapshot.taskFingerprint};}
 /** No store, queue, tools or publication capability is supplied to this runner. */
@@ -27,7 +27,7 @@ export async function playgroundSnapshot(snapshot:Snapshot,input:z.infer<typeof 
   return withRelease(release(snapshot),async()=>{
     const client=new RegistryLLM(config,"graph_parser",{...deps,observe:r=>records.push(r)});
     const llm={json:async(stage:string,data:unknown,s:AbortSignal)=>{const output=await client.json(stage,data,s);if(Buffer.byteLength(JSON.stringify(output))>65536){throw new ControlError(422,"Playground output budget");}raw.push({stage,output});return output;}};
-    const source={id:"synthetic",ns:"playground",version:1,hash:"synthetic",title:"Synthetic input",content:input.input,deleted:0};
+    const source={id:"00000000-0000-4000-8000-000000000001",ns:"playground",version:1,hash:"synthetic",title:"Synthetic input",content:input.input,deleted:0};
     const emptyNet:V4MemoryNet={query:{subjects:[],narratives:[],temporal:{kind:"unknown"}},temporal:{kind:"unknown"},seeds:[],subjects:[],events:[],edges:[],subjectKnowledge:[],provenance:[],activationPaths:[],truncated:false,truncationReasons:[],stats:{querySubjectCount:0,matchedSeedCount:0,matchKinds:{exact:0,normalized_exact:0,partial:0},depthCandidates:[],missingVectorEvents:0}};
     try{
       let output:unknown;
@@ -45,13 +45,10 @@ export async function playgroundSnapshot(snapshot:Snapshot,input:z.infer<typeof 
         const loser:Subject={subjectId:"subj_b",canonicalName:"Synthetic Alias",type:"person",wikiPageId:"page_subj_b",sectionKey:"subj_b",identityKey:"v5:subj_b",aliases:[]};
         output=await rewriteMergedWiki(llm,{winner,loser,attributes:[],aliases:[]},bounded);
       }else {
-        const parsed=await parseV5Source(llm,source,bounded);
+        const parsed=await parseSource(llm,source,bounded);
         if(input.mode==="ingest-parser")output=parsed;
         else {
-          const subjectsByRef=new Map<string,Subject>(parsed.wikis.map((w,i)=>[w.ref,{subjectId:`subj_${i}`,canonicalName:w.name,type:w.type,wikiPageId:`page_subj_${i}`,sectionKey:`subj_${i}`,identityKey:`v5:subj_${i}`,...(w.identity?{identity:w.identity}:{}),aliases:w.aliases}]));
-          const assembled=assembleV5Events(parsed,subjectsByRef,source,undefined);
-          const edges=await abstractV5Relations(llm,parsed,subjectsByRef,assembled,source,undefined,bounded);
-          output=input.mode==="ingest-abstractor"?{events:assembled.events,edges}:{parsed,events:assembled.events,edges};
+          output={parsed,...assembleGraph({principal:"playground",projectId:"synthetic",botId:"synthetic",visibility:"bot_private"},{...source,id:"00000000-0000-4000-8000-000000000001"},parsed)};
         }
       }
       if(Buffer.byteLength(JSON.stringify(raw))>65536)throw new ControlError(422,"Playground output budget");

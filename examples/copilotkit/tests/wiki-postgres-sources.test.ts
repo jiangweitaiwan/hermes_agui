@@ -1,3 +1,4 @@
+import {v6Fixture} from "./fixtures/v6-contract";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { createApplication } from "../server/application";
@@ -27,11 +28,11 @@ import { V4Storyteller } from "../server/memory/storyteller";
 const url = process.env.HERMES_AGUI_TEST_RUNTIME_DATABASE_URL;
 const model: CompilerLLM = { async json(stage, value: any) {
   if (stage === "ingest-parser") {
-    const text = String(value.content ?? "");
-    return {events:[],
+    const text = String(value.content ?? value.messages?.[0]?.content ?? "");
+    return v6Fixture({events:[],
       wikis: [{ ref: "db", name: "資料庫", type: "concept", identity: "資料庫", aliases: [], quote: text, attributes: [{ kind: "background", text, quote: text }], states: [] }],
       narratives: [],
-    };
+    },value);
   }
   return { edges: [] };
 } };
@@ -91,10 +92,10 @@ test.skipIf(!url)("DB-clock job takeover fences stale worker and publication/com
     const takeover = (await second.claim(ns, undefined, undefined, id))!;
     expect(takeover.attempt).toBe(2); expect(takeover.token).not.toBe(first.token);
     await expect(queue.heartbeat(first)).rejects.toThrow("lease");
-    await expect(queue.publish(ns, first, { pages: [], compilerVersion: "v5", subjects: [], events: [], edges: [], attributes: [] }, () => {})).rejects.toThrow("lease");
+    await expect(queue.publish(ns, first, { pages: [], compilerVersion: "v6", evidence: [], subjects: [], events: [], edges: [], attributes: [] }, () => {})).rejects.toThrow("lease");
     await queue.fail(first); await queue.cancelClaim(first);
     expect((await queue.status(ns, id)).token).toBe(takeover.token);
-    await second.publish(ns, takeover, { pages: [], compilerVersion: "v5", subjects: [], events: [], edges: [], attributes: [] }, () => {});
+    await second.publish(ns, takeover, { pages: [], compilerVersion: "v6", evidence: [], subjects: [], events: [], edges: [], attributes: [] }, () => {});
     expect((await queue.status(ns, id)).state).toBe("completed");
   } finally { await f.close(); }
 });

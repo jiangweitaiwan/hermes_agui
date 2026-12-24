@@ -21,9 +21,9 @@ export type Observer=(record:ExecutionRecord)=>void;
 export const observe:Observer=record=>console.error(JSON.stringify({severity:"INFO",...record}));
 export function execution(stage:string,started:number,validation:ValidationResult,fields:Partial<Pick<ExecutionRecord,
   "sourceVersion"|"phase"|"jobId"|"attempt"|"provider"|"model"|"configHash"|"embeddingFingerprint"|"outcome"|"promptTokens"|"completionTokens">>={}):ExecutionRecord {
-  const task=taskRegistry[stage],prompt=promptFor(stage);
+  const task=taskRegistry[stage],prompt=task?promptFor(stage):{id:stage,version:"6"};
   return {event:"llm_execution",executionId:randomUUID(),sourceVersion:null,taskFingerprint:taskFingerprint(),phase:"stage_output",stage,taskVersion:"1",promptId:prompt.id,promptVersion:prompt.version,
-    promptHash:createHash("sha256").update(systemPrompt(stage)).digest("hex"),schemaId:stage,schemaVersion:task.schemaVersion,validatorVersion,
+    promptHash:createHash("sha256").update(task?systemPrompt(stage):`deterministic-v6:${stage}`).digest("hex"),schemaId:stage,schemaVersion:task?.schemaVersion??6,validatorVersion,
     provider:null,model:null,configHash:null,embeddingFingerprint:null,startedAt:new Date(started).toISOString(),finishedAt:new Date().toISOString(),
     latencyMs:Date.now()-started,validation,outcome:validation.verdict==="accepted"?"succeeded":"failed",promptTokens:null,completionTokens:null,estimatedCost:null,...context.getStore(),
     ...(executionRelease()?{releaseId:executionRelease()!.release_id,releaseFingerprint:executionRelease()!.release_fingerprint}:{}),...fields};

@@ -15,7 +15,7 @@ export function queryEmbeddingTextV3(description: string, time: { from?: string;
 }
 
 /** Original Ingest Parser narrative of the event. */
-export function eventNarrative(event: MemoryEvent) { return event.narrative ?? event.summary; }
+export function eventNarrative(event: MemoryEvent) { return [event.summary,...event.facts.map(f=>f.text)].filter((s,i,a)=>a.indexOf(s)===i).join("\n"); }
 /** Same template as query narratives so both sides live in one comparable text space. */
 export function eventEmbeddingText(event: MemoryEvent) {
   return queryEmbeddingTextV3(event.summary, { from: event.time.occurredFrom, to: event.time.occurredTo, timezone: event.time.timezone, originalText: event.time.originalTimeText });
@@ -27,7 +27,7 @@ export function cosine(a: number[], b: number[]) {
 }
 export interface EventReadiness { eligible:number; ready:number; missing:number; stale:number; legacyNarrative:number; failed:number }
 // An Event is retrievable while at least one edge-evidence OR V5 membership source is live.
-const LIVE = `(EXISTS (SELECT 1 FROM graph_event_edge_evidence m JOIN document_sources d ON d.ns=m.ns AND d.id=m.source_id AND d.version=m.source_version
+const LIVE = `(EXISTS (SELECT 1 FROM graph_event_fact_evidence m JOIN document_sources d ON d.ns=m.ns AND d.id=m.source_id AND d.version=m.source_version
   WHERE m.ns=ev.ns AND m.event_id=ev.event_id AND NOT d.deleted)
   OR EXISTS (SELECT 1 FROM graph_event_memberships gm JOIN document_sources d ON d.ns=gm.ns AND d.id=gm.source_id AND d.version=gm.source_version
   WHERE gm.ns=ev.ns AND gm.event_id=ev.event_id AND NOT d.deleted))`;
@@ -49,7 +49,7 @@ export class EventVectorIndex {
       const rows = await this.store.connection(db => db.rows(`SELECT ev.event_id,ev.data,v.content_hash,v.dimension FROM graph_events ev
         LEFT JOIN graph_event_embeddings v ON v.ns=ev.ns AND v.event_id=ev.event_id AND v.model=$2
         WHERE ev.ns=$1 AND ${LIVE} AND (CAST($3 AS TEXT) IS NULL
-          OR EXISTS (SELECT 1 FROM graph_event_edge_evidence s
+          OR EXISTS (SELECT 1 FROM graph_event_fact_evidence s
             WHERE s.ns=ev.ns AND s.event_id=ev.event_id AND CAST(s.source_id AS TEXT)=CAST($3 AS TEXT) AND s.source_version=$4)
           OR EXISTS (SELECT 1 FROM graph_event_memberships gm
             WHERE gm.ns=ev.ns AND gm.event_id=ev.event_id AND CAST(gm.source_id AS TEXT)=CAST($5 AS TEXT) AND gm.source_version=$6))
@@ -78,7 +78,7 @@ export class EventVectorIndex {
         signal.throwIfAborted();
         // Recheck liveness after the remote encoder; revoked events never receive an index row.
         await this.store.connection(db => db.rows(`INSERT INTO graph_event_embeddings (ns,event_id,model,dimension,vector,content_hash,indexed_at)
-          SELECT $1,$2,$3,$4,$5,$6,$7 WHERE EXISTS (SELECT 1 FROM graph_event_edge_evidence m JOIN document_sources d
+          SELECT $1,$2,$3,$4,$5,$6,$7 WHERE EXISTS (SELECT 1 FROM graph_event_fact_evidence m JOIN document_sources d
           ON d.ns=m.ns AND d.id=m.source_id AND d.version=m.source_version WHERE m.ns=$8 AND m.event_id=$9 AND NOT d.deleted)
           OR EXISTS (SELECT 1 FROM graph_event_memberships gm JOIN document_sources d
           ON d.ns=gm.ns AND d.id=gm.source_id AND d.version=gm.source_version WHERE gm.ns=$10 AND gm.event_id=$11 AND NOT d.deleted)
@@ -99,7 +99,7 @@ export class EventVectorIndex {
       out.eligible += rows.length;
       for (const row of rows) {
         const event = EventSchema.parse(decode(row.data));
-        if (!event.narrative) out.legacyNarrative++;
+        // A zero-fact V6 observation is fully supported, not historical/unknown data.
         if (row.content_hash == null) out.missing++;
         else if (row.dimension !== this.encoder.dimension || row.content_hash !== digest(eventEmbeddingText(event))) out.stale++;
         else out.ready++;

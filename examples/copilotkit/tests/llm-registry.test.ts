@@ -9,13 +9,13 @@ import {EventVectorIndex} from "../server/graph/event-embedding";
 import {WikiIdentityVectorIndex} from "../server/graph/wiki-identity-embedding";
 import {z} from "zod";
 export function registryConfig(){return {version:1,providers:[{id:"google",driver:"vertex",project:"hermes-test",location:"us-central1",auth:"adc",capabilities:["chat","structured_output","embedding"]}],models:
- ["agent_primary","graph_parser","graph_matcher","graph_relations","graph_query","graph_story","graph_embedding"].map(alias=>({alias,provider:"google",model:alias==="graph_embedding"?"gemini-embedding-001":"gemini-2.5-flash",timeoutMs:2000,retries:1,maxTokens:2048,fallback:[],...(alias==="graph_embedding"?{dimension:3,version:"v1"}:{})}))};}
+ ["agent_primary","graph_parser","graph_matcher","graph_query","graph_story","graph_embedding"].map(alias=>({alias,provider:"google",model:alias==="graph_embedding"?"gemini-embedding-001":"gemini-2.5-flash",timeoutMs:2000,retries:1,maxTokens:2048,fallback:[],...(alias==="graph_embedding"?{dimension:3,version:"v1"}:{})}))};}
 const signal=()=>AbortSignal.timeout(3000);
 const query={subjects:[],narratives:[],temporal:{kind:"unknown"}};
 const answer=(value:unknown)=>Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:JSON.stringify(value)}]}}]});
 test("strict registry rejects duplicates, dangling roles, capability mismatch, bad endpoints and dimensions",()=>{
  expect(new ModelRegistry(registryConfig()).model("graph_parser").model).toBe("gemini-2.5-flash");
- for(const mutate of [(c:any)=>c.models.push(c.models[0]),(c:any)=>c.models[0].provider="missing",(c:any)=>c.providers[0].project="",(c:any)=>c.providers[0].auth="key",(c:any)=>c.providers[0].capabilities=["embedding"],(c:any)=>c.models[6].dimension=4096,(c:any)=>c.models[1].model="unprobed",(c:any)=>c.apiKey="secret"]){const c=registryConfig();mutate(c);expect(()=>new ModelRegistry(c)).toThrow();}
+ for(const mutate of [(c:any)=>c.models.push(c.models[0]),(c:any)=>c.models[0].provider="missing",(c:any)=>c.providers[0].project="",(c:any)=>c.providers[0].auth="key",(c:any)=>c.providers[0].capabilities=["embedding"],(c:any)=>c.models[5].dimension=4096,(c:any)=>c.models[1].model="unprobed",(c:any)=>c.apiKey="secret"]){const c=registryConfig();mutate(c);expect(()=>new ModelRegistry(c)).toThrow();}
  expect(()=>new ModelRegistry(registryConfig()).model("unknown")).toThrow();
 });
 test("all registered tasks expose deterministic schema; refinements remain server-side",()=>{
@@ -56,7 +56,7 @@ test("deadline and caller cancellation bound token mint and transports that igno
  const controller=new AbortController();controller.abort(new Error("caller canceled"));await expect(client.json("retrieve-parser",{},controller.signal)).rejects.toThrow("caller canceled");
 });
 test("explicit fallback allowlist applies only after retryable failures",async()=>{
- const c=registryConfig();c.models.push({...c.models[4],alias:"query_backup",retries:0});c.models[4].fallback=["query_backup"] as never[];
+ const c=registryConfig();c.models.push({...c.models[3],alias:"query_backup",retries:0});c.models[3].fallback=["query_backup"] as never[];
  let calls=0;const client=new RegistryLLM(c,"graph_query",{token:async()=>"secret",transport:async()=>++calls<3?new Response("",{status:503}):answer(query)});
  expect(await client.json("retrieve-parser",{},signal())).toEqual(query);expect(calls).toBe(3);
 });

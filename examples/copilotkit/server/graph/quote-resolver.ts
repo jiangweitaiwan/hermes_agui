@@ -1,7 +1,8 @@
+import { validateSessionMessages } from "./session-messages";
 import { validateSpan } from "../llm/validation/evidence";
 import type { RawSource } from "./ingest-queue";
 
-export type ResolvedQuote = { quote: string; position: number; match: "exact" | "normalized" };
+export type ResolvedQuote = { quote: string; position: number; match: "exact" | "normalized"; messageId?: string };
 type Unit = { text: string; start: number; end: number };
 const punctuation: Record<string, string> = { "，": ",", "。": ".", "：": ":", "；": ";", "！": "!", "？": "?", "（": "(", "）": ")", "「": "\"", "」": "\"", "『": "'", "』": "'" };
 
@@ -10,8 +11,8 @@ function normalize(input: string): Unit[] {
   const units: Unit[] = [];
   for (const part of new Intl.Segmenter("und", { granularity: "grapheme" }).segment(input)) {
     const text = part.segment.normalize("NFC");
-    const adjacentNumber = /[0-9０-９]/u.test(input[part.index - 1] ?? "") || /[0-9０-９]/u.test(input[part.index + part.segment.length] ?? "");
-    units.push({ text: adjacentNumber ? text : punctuation[text] ?? text, start: part.index, end: part.index + part.segment.length });
+    const insideNumber = /[0-9０-９]/u.test(input[part.index - 1] ?? "") && /[0-9０-９]/u.test(input[part.index + part.segment.length] ?? "");
+    units.push({ text: insideNumber ? text : punctuation[text] ?? text, start: part.index, end: part.index + part.segment.length });
   }
   // Only paired emphasis on a single line, with non-whitespace content and no nested delimiters.
   if (!input.includes("`")) {
@@ -40,13 +41,46 @@ function normalize(input: string): Unit[] {
   return out;
 }
 
-export function resolveQuote(source: RawSource, quote: string): ResolvedQuote | undefined {
-  const valid = (value: string, position: number) => value.length <= 1000 && value.trim() === value && validateSpan(source, { quote: value, position }).verdict === "accepted";
-  for (let at = source.content.indexOf(quote); quote && at >= 0; at = source.content.indexOf(quote, at + 1)) {
-    if (valid(quote, at)) return { quote, position: at, match: "exact" };
+/** A session message ID scopes matching before normalization, never afterwards. */
+export function resolveQuote(source: RawSource, quote: string, messageId?: string): ResolvedQuote | undefined {
+  if (source.evidence?.messages) {
+    let messages;
+    try { messages = validateSessionMessages(source.content, source.evidence.messages); } catch { return; }
+    if (messageId !== undefined) {
+      const message = messages.find(m => m.messageId === messageId);
+      if (!message) return;
+      const found = resolveText(message.content, quote, true, true);
+      if (!found) return;
+      return { ...found, position: message.start + found.position, messageId };
+    }
+    // Legacy callers may only use a unique exact span, wholly inside a message.
+    const matches: ResolvedQuote[] = [];
+    for (const message of messages) {
+      for (let at = message.content.indexOf(quote); quote && at >= 0; at = message.content.indexOf(quote, at + 1)) {
+        const found = { quote, position: message.start + at, match: "exact" as const, messageId: message.messageId };
+        if (quote.length <= 1000 && quote.trim() === quote && validateSpan(source, found).verdict === "accepted") matches.push(found);
+        if (matches.length > 1) return;
+      }
+    }
+    return matches.length === 1 ? matches[0] : undefined;
   }
-  // Session rendering is not a provenance boundary map. Only exact matches are safe there.
-  if (source.provenance || !quote.trim() || quote.length > 1000 || /`|^ {4}|^\t|^\s*~~~|<\/?(?:pre|code)\b/im.test(source.content) || quote.includes("`")) return;
+  if (messageId !== undefined) return;
+  return resolveText(source.content, quote, !source.provenance, Boolean(source.provenance));
+}
+
+function resolveText(content: string, quote: string, allowNormalized: boolean, rejectAmbiguous = false): ResolvedQuote | undefined {
+  const source = { content } as RawSource;
+  const valid = (value: string, position: number) => value.length <= 1000 && value.trim() === value && validateSpan(source, { quote: value, position }).verdict === "accepted";
+  const exact: ResolvedQuote[] = [];
+  for (let at = source.content.indexOf(quote); quote && at >= 0; at = source.content.indexOf(quote, at + 1)) {
+    if (valid(quote, at)) {
+      if (!rejectAmbiguous) return { quote, position: at, match: "exact" };
+      exact.push({ quote, position: at, match: "exact" });
+    }
+    if (exact.length > 1) return;
+  }
+  if (exact.length === 1) return exact[0];
+  if (!allowNormalized || !quote.trim() || quote.length > 1000 || /`|^ {4}|^\t|^\s*~~~|<\/?(?:pre|code)\b/im.test(source.content) || quote.includes("`")) return;
   const mapped = normalize(source.content), target = normalize(quote).map(u => u.text).join("");
   if (!target || target.trim() !== target) return;
   const text = mapped.map(u => u.text).join("");
