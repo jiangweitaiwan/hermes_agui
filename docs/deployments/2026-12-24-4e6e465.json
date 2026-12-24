@@ -1,0 +1,156 @@
+{
+  "targetSha": "4e6e4652d176fceb7e2cd13c9147e14eae1e121a",
+  "baseRequestedSha": "4e6e4652d176fceb7e2cd13c9147e14eae1e121a",
+  "timestamp": "2026-12-24T17:08:21Z",
+  "status": "DEPLOYED",
+  "types": [
+    "BACKEND_FULL",
+    "SCHEMA_CHANGE",
+    "CONFIG_CHANGE"
+  ],
+  "project": "copilotkit-ag-ui",
+  "region": "asia-east1",
+  "ci": {
+    "runId": 51595453191,
+    "commit": "4e6e4652d176fceb7e2cd13c9147e14eae1e121a",
+    "status": "PASS"
+  },
+  "build": {
+    "buildId": "57868b12-4cf2-41c2-9ee7-c547687bdaed",
+    "builtCommit": "4e6e4652d176fceb7e2cd13c9147e14eae1e121a",
+    "sourceSha256": "aed3d4cab121c635428ad8c565101d2071a1379fd5d4acf09ac4881003c04d9a",
+    "sourceArchive": "gs://copilotkit-ag-ui-hermes-data/build-source/4e6e4652d176fceb7e2cd13c9147e14eae1e121a-aed3d4cab121c635428ad8c565101d2071a1379fd5d4acf09ac4881003c04d9a.tgz",
+    "hostDigest": "asia-east1-docker.pkg.dev/copilotkit-ag-ui/hermes/hermes-host@sha256:9cc6626f1c351e024ed7dcc403b59762c29a129799fadeca5f88efba87476fba",
+    "runtimeDigest": "asia-east1-docker.pkg.dev/copilotkit-ag-ui/hermes/hermes-runtime@sha256:85f03ff951e2a32cd851b36be2f3ebc6ff5ce850fd204d72d4f8b58ef33ef5fb"
+  },
+  "updatedResources": {
+    "services": {
+      "hermes-runtime": {
+        "revision": "hermes-runtime-00039-miy",
+        "trafficPercent": 100,
+        "imageDigest": "asia-east1-docker.pkg.dev/copilotkit-ag-ui/hermes/hermes-runtime@sha256:85f03ff951e2a32cd851b36be2f3ebc6ff5ce850fd204d72d4f8b58ef33ef5fb",
+        "configSecretVersion": "hermes-runtime-config:14"
+      },
+      "hermes-worker": {
+        "revision": "hermes-worker-00031-kez",
+        "trafficPercent": 100,
+        "imageDigest": "asia-east1-docker.pkg.dev/copilotkit-ag-ui/hermes/hermes-runtime@sha256:85f03ff951e2a32cd851b36be2f3ebc6ff5ce850fd204d72d4f8b58ef33ef5fb",
+        "configSecretVersion": "hermes-runtime-config:14"
+      },
+      "hermes-host": {
+        "revision": "hermes-host-00031-hoc",
+        "trafficPercent": 100,
+        "imageDigest": "asia-east1-docker.pkg.dev/copilotkit-ag-ui/hermes/hermes-host@sha256:9cc6626f1c351e024ed7dcc403b59762c29a129799fadeca5f88efba87476fba",
+        "configSecretVersion": "hermes-host-config:9"
+      }
+    },
+    "jobs": {
+      "hermes-completion": "updated template to hostDigest and hermes-host-config:9 (not executed)",
+      "hermes-reconcile": "updated template to hostDigest and hermes-host-config:9 (not executed)",
+      "hermes-runtime-migrate": "updated template to runtimeDigest and hermes-runtime-config:14"
+    },
+    "secrets": {
+      "hermes-runtime-config": "added version 14 (removed retired graph_relations alias); pinned on runtime, worker, and migrate job",
+      "hermes-host-config": "added version 9 (removed retired graph_relations alias); pinned on host, completion, and reconcile"
+    }
+  },
+  "skipReasons": {
+    "hermes-embedding": "preserve-existing policy confirmed by operator; kept hermes-embedding-00007-cc9 unchanged",
+    "iamAndTopology": "No new infrastructure, IAM bindings, queues, or scheduler topology changes required"
+  },
+  "migrationAndConfigActions": {
+    "maintenanceWindow": {
+      "queuePausedAndResumed": "hermes-memory",
+      "schedulersPausedAndResumed": [
+        "hermes-worker-schedule",
+        "hermes-completion-schedule",
+        "hermes-reconcile-schedule"
+      ],
+      "fenceAndCancelExecution": "hermes-runtime-migrate-gcg5n",
+      "cancelledFailedV5Job": "c864567f-b24d-4b2c-9a13-508ee1781f69 (explicitly authorized; source and job record preserved)",
+      "migrateAndGrantsExecution": "hermes-runtime-migrate-pgxk2",
+      "releaseUpgradeExecution": "hermes-runtime-migrate-tjvxt",
+      "unfenceExecution": "hermes-runtime-migrate-9n7n9"
+    },
+    "runtimeMigrationsApplied": [
+      "027_graph_memory_v6.sql",
+      "028_session_snapshots.sql"
+    ],
+    "hostMigrationsApplied": [
+      "010_session_snapshots.sql"
+    ],
+    "grantsApplied": [
+      "deploy/gcp/graph-v6-grants.sql",
+      "deploy/gcp/session-snapshot-grants.sql"
+    ],
+    "llmReleaseUpgrade": {
+      "previousReleaseId": "release-726c4edc-53c4-4ee9-9c07-02d6bff988ea",
+      "newReleaseId": "release-upgrade-0b35d73ef2d36fe128d06fabb771e8e12096c90d27b55e82d4213bea56739126",
+      "generation": 12,
+      "taskFingerprint": "4c978880b72fa2b39b4f94774a3164c41123252f521489bd1022882e2de88c69",
+      "modelFingerprint": "bb42f566fc4e65ce76387354d572be23013c8485aace200ec4a2d3a00a06907f"
+    }
+  },
+  "preservedControls": {
+    "queue": {
+      "hermes-memory": "RUNNING"
+    },
+    "schedulers": {
+      "hermes-worker-schedule": "ENABLED",
+      "hermes-completion-schedule": "ENABLED",
+      "hermes-reconcile-schedule": "ENABLED"
+    },
+    "fences": {
+      "host": {
+        "closed": false,
+        "deliveries_closed": false
+      },
+      "runtime": {
+        "closed": false,
+        "jobs_closed": false
+      }
+    }
+  },
+  "verification": {
+    "migrationGate": "PASS",
+    "cloudBuild": "57868b12-4cf2-41c2-9ee7-c547687bdaed (SUCCESS)",
+    "runtimeHealth": {
+      "url": "https://hermes-runtime-xsjf2sv6uq-de.a.run.app/health",
+      "status": 200,
+      "body": {
+        "status": "ok"
+      }
+    },
+    "verifyExecution": "hermes-runtime-migrate-xvppz (SUCCEEDED)",
+    "cloudRunErrorsSincePromotion": 0,
+    "database": {
+      "runtimeLedgerHead": "028_session_snapshots.sql",
+      "runtimeLedgerHeadSha256": "bebe1c13eea4e4327481a277847e45bb4f94cd863f7f9740829f49c3e2826bc4",
+      "hostLedgerHead": "010_session_snapshots.sql",
+      "hostLedgerHeadSha256": "22128ac10a2ea99500decc8bcdfe8887e59aef3d467b76abba407bc641c13961",
+      "grantsVerified": {
+        "v6_ev": true,
+        "v6_view": true,
+        "ss_snap": true,
+        "ss_head": true,
+        "ss_rep": true,
+        "host_act": true,
+        "host_tr": true
+      },
+      "preservedCounts": {
+        "bots": 5,
+        "threads": 4,
+        "sources": 12,
+        "releases": 12,
+        "namespaces": 3
+      },
+      "graphJobs": {
+        "cancelled": 5
+      }
+    }
+  },
+  "limitations": [
+    "Vercel frontend automatic deployment status was not directly probed from this VM (no Vercel credentials attached).",
+    "Synthetic end-to-end LLM/Graph ingest write smoke test was not executed against production data."
+  ]
+}
