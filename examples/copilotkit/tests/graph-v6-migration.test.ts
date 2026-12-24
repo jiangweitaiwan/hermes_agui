@@ -37,5 +37,10 @@ test.skipIf(!url)("PostgreSQL V5 data/job guard rolls back; empty graph migratio
   expect((await pool.query("SELECT state FROM hermes_agui_runtime.graph_jobs WHERE id=$1",[job])).rows[0].state).toBe("completed");
   expect((await pool.query("SELECT to_regclass('hermes_agui_runtime.graph_evidence') AS name")).rows[0].name).toBeTruthy();
   expect((await pool.query("SELECT to_regclass('hermes_agui_runtime.graph_edge_evidence') AS name")).rows[0].name).toBeNull();
- }finally{await pool?.end();await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);await admin.end();}
+ }finally{
+  await pool?.end();
+  // Pool.end can resolve before the server has consumed the socket's Terminate message.
+  await expect.poll(async()=>Number((await admin.query("SELECT count(*) AS n FROM pg_stat_activity WHERE datname=$1",[name])).rows[0].n),{timeout:5000}).toBe(0);
+  await admin.query(`DROP DATABASE IF EXISTS ${name}`);await admin.end();
+ }
 },30000);

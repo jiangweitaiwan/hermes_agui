@@ -54,6 +54,11 @@ def main():
     async def dispatch(request: Request):
         if request.headers.get("authorization") != "Bearer fixture-manager-token":
             raise HTTPException(401)
+        from hermes_agui.storage.session_snapshots import SessionAdmission
+        with storage.runs.pool.connection() as conn:
+            sessions=conn.execute('SELECT project,principal,bot,thread_id FROM hermes_agui_host.session_activity').fetchall()
+        for project,principal,bot,thread in sessions:
+            SessionAdmission(storage.runs.pool).admit(BotScope(project,principal,bot),thread,finalize=True)
         outbox = PostgresRunOutbox(storage.runs.pool)
         with httpx.Client(timeout=30, verify=config["caFile"], trust_env=False) as client:
             dispatcher = GraphCompletionDispatcher(storage.profiles, client, config["completionUrl"], "c" * 32)

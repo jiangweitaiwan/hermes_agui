@@ -10,7 +10,7 @@ export function workerHandler(evolution: MemoryEvolution, tasks: CloudTasksDeliv
   if (token.length < 32) throw new Error("Worker credential required");
   const expected = Buffer.from(token);
   return async (request: Request) => {
-    if(request.method==="GET" && new URL(request.url).pathname==="/internal/execution-capabilities") return Response.json({graphFence:1});
+    if(request.method==="GET" && new URL(request.url).pathname==="/internal/execution-capabilities") return Response.json({graphFence:1,sessionSnapshot:2});
     const supplied = Buffer.from(request.headers.get("x-worker-token") ?? "");
     if (request.headers.has("origin") || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return new Response(null, { status: 401 });
     if (request.method !== "POST") return new Response(null, { status: 405 });

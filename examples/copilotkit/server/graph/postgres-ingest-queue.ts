@@ -51,6 +51,7 @@ export class PostgresDocumentIngestor implements IngestStore {
       JOIN ${schema}.graph_fact_edges e ON e.ns=s.ns JOIN ${schema}.graph_subject_attribute_evidence a ON a.ns=s.ns LIMIT 0`);
     await this.store.pool.query(`SELECT j.id,k.key,h.hash FROM ${schema}.graph_jobs j
       JOIN ${schema}.graph_ingest_keys k ON k.job=j.id JOIN ${schema}.graph_session_knowledge h ON h.job=j.id LIMIT 0`);
+    await this.store.pool.query(`SELECT active_version FROM ${schema}.graph_session_heads LIMIT 0`);
   }
   async enqueue(namespace: Namespace, value: unknown, origin?: IngestOrigin, documentOnly = false) {
     this.checkControlDatabase();
@@ -60,7 +61,7 @@ export class PostgresDocumentIngestor implements IngestStore {
     if (origin?.evidence?.messages) validateSessionMessages(input.content, origin.evidence.messages);
     const requestKey = origin ? input.idempotencyKey : `document:${ns.botId}:${input.idempotencyKey}`;
     const hash = digest(input.content);
-    const fingerprint = digest(JSON.stringify([input.sourceId ?? null, hash, input.title, input.mime, origin ? {...origin,referenceTime:undefined} : null]));
+    const fingerprint = digest(JSON.stringify([input.sourceId ?? null, hash, input.title, input.mime, origin ? {...origin,referenceTime:undefined,...(origin.snapshot?{snapshot:undefined}:{})} : null]));
     // Accept redelivery of pre-boundary completions without rewriting their immutable source.
     const legacyFingerprint = origin?.evidence?.messages ? digest(JSON.stringify([
       input.sourceId ?? null, hash, input.title, input.mime,
@@ -73,7 +74,9 @@ export class PostgresDocumentIngestor implements IngestStore {
     const result = await this.store.transaction(ns, async client => {
       if (originalNs) {
         const valid = await client.query(`SELECT 1 FROM ${schema}.graph_session_origins o JOIN ${schema}.graph_sources s
-          ON s.ns=o.ns AND s.id=o.source WHERE o.ns=$1 AND o.provenance=$2::jsonb AND NOT s.deleted`,
+          ON s.ns=o.ns AND s.id=o.source
+          LEFT JOIN ${schema}.graph_session_snapshots ss ON ss.ns=s.ns AND ss.source=s.id
+          WHERE o.ns=$1 AND o.provenance=$2::jsonb AND NOT s.deleted AND (ss.source IS NULL OR ss.state='active')`,
         [namespaceKey(originalNs), JSON.stringify(origin!.provenance)]);
         if (!valid.rowCount) throw new Error("Original session source revoked");
       }
@@ -89,7 +92,17 @@ export class PostgresDocumentIngestor implements IngestStore {
         console.error(JSON.stringify({event:"graph_ingest",outcome:"skipped_duplicate",jobId:prior[0].job}));
         return prior[0].job;
       }
+      const logical=origin?.snapshot ? digest(JSON.stringify([ns.botId,origin.snapshot.threadId,origin.snapshot.logicalSessionId])) : undefined;
+      if(logical){
+        await client.query(`INSERT INTO ${schema}.graph_session_heads(ns,logical_key) VALUES ($1,$2) ON CONFLICT DO NOTHING`,[key,logical]);
+        const {rows:[head]}=await client.query(`SELECT * FROM ${schema}.graph_session_heads WHERE ns=$1 AND logical_key=$2 FOR UPDATE`,[key,logical]);
+        if(head.revoked)throw new Error("Session revoked");
+        const {rows:[prior]}=await client.query(`SELECT s.*,j.id AS job FROM ${schema}.graph_session_snapshots s JOIN ${schema}.graph_jobs j ON j.ns=s.ns AND j.source=s.source WHERE s.ns=$1 AND logical_key=$2 AND (s.version=$3 OR content_hash=$4)`,[key,logical,origin!.snapshot!.snapshotVersion,origin!.snapshot!.contentHash]);
+        if(prior){if(prior.content_hash!==origin!.snapshot!.contentHash)throw new Error("Snapshot version conflict");return prior.job;}
+        if(Number(head.active_version)>=origin!.snapshot!.snapshotVersion)throw new Error("Stale snapshot");
+      }
       const source = await this.sources.publish(client, ns, input, object, origin, documentOnly);
+      if(logical)await client.query(`INSERT INTO ${schema}.graph_session_snapshots(ns,source,logical_key,version,content_hash,metadata) VALUES ($1,$2,$3,$4,$5,$6)`,[key,source.id,logical,origin!.snapshot!.snapshotVersion,origin!.snapshot!.contentHash,JSON.stringify(origin!.snapshot)]);
       if ("affectedKnowledge" in source) affectedKnowledge = source.affectedKnowledge ?? [];
       const { rows } = this.releases
         ? await client.query<{id:string}>(`INSERT INTO ${schema}.graph_jobs (id,ns,source,version,state,llm_scope,llm_release_id)
@@ -199,6 +212,18 @@ export class PostgresDocumentIngestor implements IngestStore {
     const complete = async (client: PoolClient) => {
       check();
       await this.checkPublicationPin(client, job);
+      const {rows:[snapshot]}=await client.query(`SELECT * FROM ${schema}.graph_session_snapshots WHERE ns=$1 AND source=$2`,[job.ns,job.source]);
+      if(snapshot){
+        const {rows:[head]}=await client.query(`SELECT * FROM ${schema}.graph_session_heads WHERE ns=$1 AND logical_key=$2 FOR UPDATE`,[job.ns,snapshot.logical_key]);
+        if(head.revoked || snapshot.state!=="candidate" || Number(head.active_version)>=Number(snapshot.version))throw new Error("Stale or revoked snapshot");
+        if(head.active_source){
+          const ids=await this.sources.withdrawVersionCopies(client,ns,head.active_source);
+          for(const id of ids)await client.query(`INSERT INTO ${schema}.graph_snapshot_repairs(ns,subject_id) VALUES ($1,$2) ON CONFLICT(ns,subject_id) DO UPDATE SET generation=graph_snapshot_repairs.generation+1`,[job.ns,id]);
+          await client.query(`UPDATE ${schema}.graph_session_snapshots SET state='superseded' WHERE ns=$1 AND source=$2`,[job.ns,head.active_source]);
+        }
+        await client.query(`UPDATE ${schema}.graph_session_heads SET active_source=$3,active_version=$4 WHERE ns=$1 AND logical_key=$2`,[job.ns,snapshot.logical_key,job.source,snapshot.version]);
+        await client.query(`UPDATE ${schema}.graph_session_snapshots SET state='active' WHERE ns=$1 AND source=$2`,[job.ns,job.source]);
+      }
       await writeGraph(postgresGraphConnection(client), job.ns, publication, raw);
       const source = await client.query<{ bot: string }>(`SELECT bot FROM ${schema}.graph_sources WHERE ns=$1 AND id=$2 AND version=$3`, [job.ns, job.source, job.version]);
       await this.store.authorizePublication?.(client, ns, source.rows.map(row => row.bot));
@@ -215,8 +240,14 @@ export class PostgresDocumentIngestor implements IngestStore {
         ON CONFLICT(id) DO UPDATE SET status='accepted',data=excluded.data`,[record.id,job.id,record.attempt,record.identity,JSON.stringify(record)]);
 
     };
-    if (inputs.length) await this.store.import(ns, inputs, complete);
-    else await this.store.transaction(ns, complete);
+    if (inputs.length) await this.store.import(ns, inputs, complete,[{...ns,visibility:"project_shared"}],job.source);
+    else await this.store.transaction(ns, complete,[{...ns,visibility:"project_shared"}]);
+    await this.repairSnapshots(ns);
+  }
+  async repairSnapshots(ns:Namespace){
+    const {rows}=await this.store.pool.query(`SELECT subject_id,generation FROM ${schema}.graph_snapshot_repairs WHERE ns=$1 ORDER BY subject_id LIMIT 128`,[namespaceKey(ns)]);
+    const ids=rows.map(r=>String(r.subject_id));if(!ids.length)return;
+    if(await this.sources.repairKnowledge(ns,ids))for(const row of rows)await this.store.pool.query(`DELETE FROM ${schema}.graph_snapshot_repairs WHERE ns=$1 AND subject_id=$2 AND generation=$3`,[namespaceKey(ns),row.subject_id,row.generation]);
   }
   private async checkPublicationPin(client:PoolClient,job:Job){
     const {rows}=await client.query(`SELECT to_jsonb(j)->>'llm_release_id' AS release_id FROM ${schema}.graph_jobs j WHERE ns=$1 AND id=$2`,[job.ns,job.id]);

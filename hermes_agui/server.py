@@ -202,6 +202,24 @@ def create_host(bots, *, default_bot=None, max_active_runs=8,
         return RunResponse(events(), run, media_type=encoder.get_content_type(),
                            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
+    @app.post("/bots/{bot_id}/sessions/{thread_id}/finalize")
+    async def finalize_session(thread_id: str, target=Depends(authenticate)):
+        _bot_id, bot, adapter = target
+        if adapter.durable_runs is None or not storage.graph_completions:
+            raise HTTPException(409, "Durable session ingestion unavailable")
+        if bot.authorize:
+            try:
+                bot.authorize(bot.agent.principal, thread_id)
+            except PermissionError:
+                raise HTTPException(403, "Thread access denied") from None
+        from hermes_agui.storage.session_snapshots import SessionAdmission
+        from functools import partial
+        result = await anyio.to_thread.run_sync(partial(SessionAdmission(storage.runs.pool).admit,
+            adapter.durable_runs.scope, thread_id, finalize=True))
+        if result.get('eventId') and storage.completion_tasks:
+            await anyio.to_thread.run_sync(storage.completion_tasks.notify, result['eventId'])
+        return result
+
     @app.get("/runtime-tools/parent")
     @app.get("/bots/{bot_id}/runtime-tools/parent")
     async def runtime_tools_parent(thread_id: str, run_id: str, target=Depends(authenticate)):

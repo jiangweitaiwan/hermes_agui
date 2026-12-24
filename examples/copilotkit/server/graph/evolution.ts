@@ -72,6 +72,7 @@ export class MemoryEvolution {
   reconcile(): void | Promise<void> {
     if (this.queue instanceof PostgresDocumentIngestor) return this.reconcileDurable(this.queue);
     const queue = this.queue, store = queue.store;
+    for(const row of store.db.prepare("SELECT metadata FROM namespaces").all())queue.repairSnapshots(NamespaceSchema.parse(JSON.parse(String(row.metadata))));
     for (const row of store.db.prepare(`SELECT DISTINCT o.ns,o.source,o.bot,n.metadata FROM source_owners o
       JOIN namespaces n ON n.id=o.ns JOIN document_sources s ON s.ns=o.ns AND s.id=o.source WHERE s.deleted=0`).all()) {
       const ns = NamespaceSchema.parse(JSON.parse(String(row.metadata)));
@@ -84,6 +85,7 @@ export class MemoryEvolution {
   }
   private async reconcileDurable(queue: PostgresDocumentIngestor) {
     await this.refreshAcl();
+    for(const ns of await queue.namespaces())if(this.ownsNamespace(ns))await queue.repairSnapshots(ns);
     for (const row of await queue.ownerships()) {
       const ns = NamespaceSchema.parse(row.metadata);
       if (!this.ownsNamespace(ns) || this.retained(ns, row.bot)) continue;

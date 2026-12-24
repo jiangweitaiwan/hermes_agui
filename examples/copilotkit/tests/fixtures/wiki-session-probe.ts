@@ -1,3 +1,5 @@
+import {SessionIngestor} from "../../server/graph/session-ingestor";
+import {snapshot} from "./session-snapshot";
 import {v6Fixture} from "./v6-contract";
 /** Real Runtime → Hermes completion → durable session queue → compiler → new Hermes thread. */
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -36,7 +38,10 @@ async function run(thread: string, content: string) {
 try {
   await app.ready;
   await run("learning", "Research database recovery");
-  if (store.db.prepare("SELECT count(*) AS n FROM ingest_jobs WHERE state='pending'").get()?.n !== 1) throw new Error("Native completion not enqueued");
+  if (store.db.prepare("SELECT count(*) AS n FROM ingest_jobs").get()?.n !== 0) throw new Error("Retired per-turn writer ran");
+  // Explicit synthetic Host export fixture; a local stream itself cannot authorize admission.
+  app.evolution!.sessions.enqueueSnapshot(snapshot({principal:"local-owner",projectId:"alpha",botId:"hermes",visibility:"bot_private"},[
+    {messageId:"u",role:"user",content:"Research database recovery"},{messageId:"a",role:"assistant",content:finding}],1,"learning"));
   await app.evolution!.tick();
   if (!store.diagnostics().pages) throw new Error("Native source not compiled");
   const net = await provider.v4!.query({ principal: "local-owner", projectId: "alpha", botId: "hermes", threadId: "next", runId: "next" },

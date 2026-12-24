@@ -177,7 +177,7 @@ import { namespaceKey } from "./wiki-store";
 import type { GraphPublication } from "./graph-types";
 export async function compileGraph(queue:IngestStore,llm:CompilerLLM,ns:Namespace,source:RawSource,signal:AbortSignal):Promise<GraphPublication>{
   signal.throwIfAborted();
-  await ingestStage("source_admission",source,sourceAdmissionInput(source),async()=>({id:source.id,version:source.version,hash:source.hash,messageCount:source.evidence?.messages?.length??0,referenceTime:source.referenceTime,decision:"admitted"}));
+  await ingestStage("source_admission",source,sourceAdmissionInput(source),async()=>({id:source.id,version:source.version,hash:source.hash,messageCount:source.evidence?.messages?.length??0,snapshot:source.snapshot,referenceTime:source.referenceTime,decision:"admitted"}));
   const parsed=await ingestStage("parser",source,{compilerVersion:"v6"},()=>domainStage("ingest-parser","REF_INVALID",()=>parseSource(llm,source,signal)));
   const publication=await ingestStage("graph_assembly",source,{compilerVersion:"v6"},async()=>{const p=assembleGraph(ns,source,parsed);await stageCandidate({counts:{subjects:p.subjects.length,events:p.events.length,facts:p.edges.length,edges:p.edges.length,attributes:p.attributes.length,states:p.states?.length??0,memberships:p.memberships?.length??0,evidence:p.evidence.length},graph:p});requireAccepted(validateIntegrity(p,source));return p;});
   const byId=new Map(publication.evidence.map(e=>[e.evidenceId!,e]));

@@ -44,6 +44,7 @@ test("Inspector metadata/detail ACL, pagination/filter and review action fencing
 test("legacy jobs report no stage history; shared graph read never grants another Bot raw session access",async()=>{
  const f=await fixture(),id=await f.add();
  expect((await(await f.call(`a/ingest/jobs/${id}?visibility=project_shared`)).json()).stages).toEqual([]);
+ await f.queue.enqueue({...f.ns,visibility:"bot_private"},{title:"Original",content:"Alice Alice",mime:"text/plain",idempotencyKey:randomUUID()},{provenance:{botId:"a",threadId:"nonexistent",runId:"r"},classification:"user-stated"});
  const session=await f.queue.enqueue(f.ns,{title:"Session",content:"Alice Alice",mime:"text/plain",idempotencyKey:randomUUID()},{provenance:{botId:"a",threadId:"nonexistent",runId:"r"},classification:"user-stated"});
  expect((await f.call(`a/ingest/jobs/${session}/source?visibility=project_shared`)).status).toBe(403);
  expect((await f.call(`b/ingest/jobs/${id}/source?visibility=project_shared`)).status).toBe(404);

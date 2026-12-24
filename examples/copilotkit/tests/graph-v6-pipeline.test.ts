@@ -5,7 +5,7 @@ import {join} from "node:path";
 import {WikiStore,namespaceKey} from "../server/graph/wiki-store";
 import {DocumentIngestor} from "../server/graph/ingest-queue";
 import {WikiCompiler,compileGraph} from "../server/graph/compiler";
-import {SessionIngestor} from "../server/graph/session-ingestor";
+import {SessionIngestor} from "./fixtures/session-snapshot";
 import {V2RetrievalStore} from "../server/graph/graph-retrieval-store";
 import {deployment,deploymentText} from "./fixtures/v6";
 import {validateParserCandidate} from "../server/graph/ingest-parser";

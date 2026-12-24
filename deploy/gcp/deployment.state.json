@@ -1,6 +1,6 @@
 {
   "schemaVersion": 3,
-  "releaseNote": "docs/deployment/releases/2026-12-24-graph-memory-v6-part-1.md",
+  "releaseNote": "docs/deployment/releases/2026-12-24-graph-memory-v6-part-2.md",
   "environment": {
     "project": "copilotkit-ag-ui",
     "region": "asia-east1",
@@ -186,7 +186,8 @@
       "deploy/gcp/runtime.managed.example.json",
       "deploy/gcp/host.env.example",
       "deploy/gcp/runtime.env.example",
-      "deploy/gcp/worker.env.example"
+      "deploy/gcp/worker.env.example",
+      "deploy/gcp/session-snapshot-grants.sql"
     ],
     "configContentPolicy": "source-derived; preserve live content unless an incompatible contract requires authorized update",
     "providerSecretContract": {
@@ -198,7 +199,7 @@
       "host": "preserve --bots-config mounted path; required config parsed by hermes_agui.host",
       "runtime": "AGUI_BOTS_CONFIG must reference existing mounted Runtime config; preserve production/require-existing-control flags",
       "worker": "same Runtime config and worker entrypoint; preserve Tasks audience and token contract",
-      "hostJobs": "preserve completion_delivery/reconcile entrypoints and existing config mounts",
+      "hostJobs": "source-defined completion_delivery/reconcile entrypoints; consistent AGUI_SESSION_IDLE_SECONDS/MIN_TURNS/MIN_BYTES if overridden; durable schedules required",
       "migrationJob": "inspect owner maintenance script and bindings separately; no implicit execution"
     }
   },
@@ -229,7 +230,8 @@
     "embeddingBaseline": {
       "dimension": 1024,
       "policy": "Preserve the previously deployed active space; expected baseline recorded in current release note, not proof of live state. Verify serving identity, config, schema and release; disagreement blocks dependent changes until resolved. No automatic activation, reinitialization or reversal."
-    }
+    },
+    "sessionSnapshots": "Host 010 / Runtime 028; sessionSnapshot 2 Host/worker; drained legacy completion outbox and compatible pinned Graph work; durable completion/reconcile schedules; complete committed history or explicit history_unavailable; atomic head/source liveness replacement and fenced repair outbox"
   },
   "frontend": {
     "provider": "vercel",
@@ -308,6 +310,17 @@
       "dependencies": [],
       "runbook": "docs/deployment/operations/graph-v6-migration.md",
       "completion": "Runtime 027 and V6 grants verified; no unsupported V5 data/work converted implicitly; matching release and consumers pass readiness"
+    },
+    {
+      "id": "session-snapshot-cutover",
+      "appliesWhen": "Target requires session completion contract 2, Host 010 or Runtime 028",
+      "probe": "Ledger/checksums, legacy completion drain, release pins, complete-history availability, snapshot capabilities, scheduler and effective grants",
+      "phase": "fenced-before-schema-and-consumer-promotion",
+      "dependencies": [
+        "graph-v6-migration"
+      ],
+      "runbook": "docs/deployment/operations/session-snapshot-cutover.md",
+      "completion": "Host 010 / Runtime 028 and compatible consumers/grants; durable idle/finalize/retry/atomic replacement and isolated ACL/revoke/canonical repair checks pass without resetting memories"
     }
   ],
   "verification": {

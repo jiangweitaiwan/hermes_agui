@@ -1,3 +1,4 @@
+import {snapshot} from "./fixtures/session-snapshot";
 import {v6Fixture} from "./fixtures/v6-contract";
 import { createServer } from "node:http";
 import { once } from "node:events";
@@ -18,7 +19,7 @@ import { parseQuery } from "../server/graph/browser-query";
 import { WikiGraphProvider } from "../server/graph/provider";
 import { WikiCompiler, type CompilerLLM } from "../server/graph/compiler";
 import { namespaceKey } from "../server/graph/wiki-store";
-import { SessionIngestor } from "../server/graph/session-ingestor";
+import { SessionIngestor } from "./fixtures/session-snapshot";
 import { createCompletionApi } from "../server/graph/completion-api";
 
 import { EventExpander } from "../server/graph/event-expander";
@@ -103,15 +104,14 @@ test.skipIf(!url)("DB-clock job takeover fences stale worker and publication/com
 test.skipIf(!url)("completion ACK waits for durable source/job; ACK loss and new receiver preserve one job", async () => {
   const f = await fixture(); const { queue, second, ns } = f;
   try {
-    const token = "a".repeat(32), value = { namespace: ns, threadId: "t", runId: "r", messageId: "u",
-      user: "研究資料庫備份", assistants: [{ id: "final", text: "資料庫的備份決定需要保存已提交的資料以及原始的證據，才能驗證恢復過程，並且確保重新部署後可以繼續讀取。" }] };
+    const token = "a".repeat(32), value = snapshot(ns,[{messageId:"u",role:"user",content:"研究資料庫備份"},{messageId:"a",role:"assistant",content:"保存已提交的資料以及原始證據。"}],1,"t");
     const request = () => new Request("http://localhost/internal/graph/completions", { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(value) });
     const receive = createCompletionApi(new SessionIngestor(queue), token);
     expect((await receive(request())).status).toBe(204);
     expect((await createCompletionApi(new SessionIngestor(second), token)(request())).status).toBe(204);
     expect(await queue.store.browserJobs(namespaceKey(ns))).toHaveLength(1);
     const job = (await queue.store.browserJobs(namespaceKey(ns)))[0];
-    expect((await second.source(await second.status(ns, job.id))).provenance).toMatchObject({ threadId: "t", runId: "r" });
+    expect((await second.source(await second.status(ns, job.id))).provenance).toMatchObject({ threadId: "t", runId: `snapshot:${value.contentHash}` });
   } finally { await f.close(); }
 });
 
@@ -277,8 +277,8 @@ test.skipIf(!url)("sharing and revocation bind the original private namespace ev
       assistants: [{ id: "a", text: "研究資料庫的復原流程需要核對外部儲存的原始來源以及已提交的版本，並且保留所有授權的知識以及證據以供後續查驗。" }] }))!;
     const source = (await f.queue.status(f.ns, id)).source;
     const shared = { ...f.ns, visibility: "project_shared" as const };
-    const copy = await sessions.share(f.ns, source);
     await new WikiCompiler(f.queue, model).processJob(f.ns, id);
+    const copy = await sessions.share(f.ns, source);
     await new WikiCompiler(f.second, model).processJob(shared, copy);
     const copiedSource = (await f.queue.status(shared, copy)).source;
     await f.queue.revokeCopies({ ...shared, botId: "other-shared-reader" }, copiedSource);

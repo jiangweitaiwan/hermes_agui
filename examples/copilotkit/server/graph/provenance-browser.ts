@@ -53,7 +53,7 @@ export class ProvenanceBrowser {
         FROM document_sources s JOIN (${target.sql}) chosen ON chosen.source_id=s.id AND chosen.source_version=s.version
         ${this.store.local ? "JOIN source_versions v ON v.ns=s.ns AND v.source=s.id AND v.version=s.version":""}
         LEFT JOIN ${this.store.local ? "session_origins":"graph_session_origins"} o ON o.ns=s.ns AND o.source=s.id
-        WHERE s.ns=${bind(namespaceKey(ns))} AND NOT s.deleted AND NOT EXISTS(SELECT 1 FROM document_sources newer WHERE newer.ns=s.ns AND newer.id=s.id AND newer.version>s.version) ${sourceAfter}
+        WHERE s.ns=${bind(namespaceKey(ns))} AND NOT s.deleted AND NOT EXISTS(SELECT 1 FROM graph_session_snapshots snapshot WHERE snapshot.ns=s.ns AND snapshot.source=s.id AND snapshot.state<>'active') AND NOT EXISTS(SELECT 1 FROM document_sources newer WHERE newer.ns=s.ns AND newer.id=s.id AND newer.version>s.version) ${sourceAfter}
         ORDER BY s.id,s.version LIMIT 301`;
       const read=async()=>{
         const rows=await this.store.connection(db=>db.rows(sql,args));

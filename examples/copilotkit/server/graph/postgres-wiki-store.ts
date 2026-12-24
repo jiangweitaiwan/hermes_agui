@@ -60,7 +60,7 @@ export class PostgresWikiStore implements RetrievalStore {
     }
   }
 
-  async import(namespace: Namespace, inputs: PageInput[], publish?: (client: PoolClient) => Promise<void>) {
+  async import(namespace: Namespace, inputs: PageInput[], publish?: (client: PoolClient) => Promise<void>, additional:Namespace[] = [], candidateSource?:string) {
     const ns = NamespaceSchema.parse(namespace);
     const key = namespaceKey(ns);
     const pages = inputs.map(input => {
@@ -92,13 +92,13 @@ export class PostgresWikiStore implements RetrievalStore {
       await this.authorizePublication?.(client, ns, [...new Set(staged.flatMap(input => input.page.sources.map(source => source.botId)))].sort());
       for (const input of staged) {
         for (const source of input.page.sources) {
-          if (!await this.sourceValid(key, source, client)) throw new Error("Revoked provenance");
+          if (!await this.sourceValid(key, source, client, candidateSource)) throw new Error("Revoked provenance");
         }
         await this.publish(client, key, input);
       }
       await publish?.(client);
       return staged.map(input => input.revision);
-    });
+    }, additional);
   }
 
   async transaction<T>(ns: Namespace, action: (client: PoolClient) => Promise<T>, additional: Namespace[] = []): Promise<T> {
@@ -258,17 +258,21 @@ export class PostgresWikiStore implements RetrievalStore {
 
   pageBytes(row: ActiveRevision) { return row.size; }
 
-  async sourceValid(ns: string, source: Page["sources"][number], client: PoolClient | Pool = this.pool) {
+  async sourceValid(ns: string, source: Page["sources"][number], client: PoolClient | Pool = this.pool, candidateSource?:string) {
     if ("kind" in source) {
       const result = await client.query(`SELECT 1 FROM ${schema}.graph_sources
-        WHERE ns=$1 AND id=$2 AND version=$3 AND hash=$4 AND bot=$5 AND NOT deleted`,
-      [ns, source.sourceId, source.version, source.hash, source.botId]);
+        WHERE ns=$1 AND id=$2 AND version=$3 AND hash=$4 AND bot=$5 AND NOT deleted
+        AND NOT EXISTS (SELECT 1 FROM ${schema}.graph_session_snapshots ss LEFT JOIN ${schema}.graph_session_heads h ON h.ns=ss.ns AND h.logical_key=ss.logical_key
+          WHERE ss.ns=$1 AND ss.source=$2 AND NOT (((ss.state='active' AND h.active_source=ss.source AND NOT h.revoked) OR (ss.state='candidate' AND ss.source=$6::uuid)) IS TRUE))`,
+      [ns, source.sourceId, source.version, source.hash, source.botId, candidateSource??null]);
       return !!result.rowCount;
     }
     const { rows } = await client.query<{ valid: boolean }>(`SELECT NOT EXISTS (
       SELECT 1 FROM ${schema}.graph_session_origins o WHERE o.ns=$1 AND o.provenance=$2::jsonb
-        AND NOT EXISTS (SELECT 1 FROM ${schema}.graph_sources s WHERE s.ns=o.ns AND s.id=o.source AND NOT s.deleted)
-      ) AS valid`, [ns, JSON.stringify(source)]);
+        AND NOT EXISTS (SELECT 1 FROM ${schema}.graph_sources s WHERE s.ns=o.ns AND s.id=o.source AND NOT s.deleted
+          AND NOT EXISTS (SELECT 1 FROM ${schema}.graph_session_snapshots ss LEFT JOIN ${schema}.graph_session_heads h ON h.ns=ss.ns AND h.logical_key=ss.logical_key
+            WHERE ss.ns=s.ns AND ss.source=s.id AND NOT (((ss.state='active' AND h.active_source=ss.source AND NOT h.revoked) OR (ss.state='candidate' AND ss.source=$3::uuid)) IS TRUE)))
+      ) AS valid`, [ns, JSON.stringify(source),candidateSource??null]);
     return rows[0].valid;
   }
 

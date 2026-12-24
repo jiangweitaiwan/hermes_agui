@@ -49,7 +49,7 @@ test('real scoped Wiki API renders safe Markdown, filters, dashboard and isolate
   await expect(page.getByRole('article', { name: 'Wiki Viewer' })).toContainText('C secret');
 });
 
-test('native run publishes durable compiled knowledge to the real explorer', async ({ page }) => {
+test('native stream waits for explicit Snapshot admission before Explorer publication', async ({ page }) => {
   test.skip(process.env.GRAPH_MEMORY_TEST !== '1', 'real graph application fixture');
   await page.goto('/'); await page.getByLabel('存取金鑰').fill('owner-secret');
   await page.getByRole('button', { name: '登入', exact: true }).click();
@@ -58,6 +58,11 @@ test('native run publishes durable compiled knowledge to the real explorer', asy
   await expect(chat.getByRole('status')).toHaveText('已連線');
   await chat.locator('textarea').fill('research graph memory'); await chat.locator('textarea').press('Enter');
   await expect(chat).toContainText('PostgreSQL write ahead logging');
+  const threadId=await chat.getAttribute('data-thread-id');
+  const admitted=await page.request.post('/api/testing/session-finalize',{headers:{'x-fixture-token':'synthetic-host-export'},data:{threadId}});
+  expect(admitted.status()).toBe(200);
+  expect(await admitted.json()).toMatchObject({snapshotVersion:1,messageCount:2});
+
   await page.getByRole('button', { name: 'Graph Memory', exact: true }).click();
   await expect(async () => {
     await page.getByRole('button', { name: 'Refresh memory', exact: true }).click();
@@ -234,7 +239,7 @@ test('Explorer V2 (A01-A04, A07, A08, A10): three-layer Wiki/Event focus, contex
   const zoomedL1Transform = await l1Transform.getAttribute('transform');
 
   // A01: Click Wiki A in L1 -> L2 shows Wiki A, L3 shows Wiki Focus (container, internal+orphan subjects, external B1, containment links, real facts)
-  await l1Graph.locator('.memory-graph-node[data-wiki-key="bot_private:wiki_a"] circle').first().click({ force: true });
+  await l1Graph.locator('.memory-graph-node[data-wiki-key="bot_private:wiki_a"]').dispatchEvent('click');
   await expect(detail.getByRole('article', { name: 'Wiki Viewer' })).toContainText('Wiki A');
   await expect(focusGraph).toHaveAttribute('data-focus-kind', 'wiki');
   await expect(focusGraph.locator('[data-node-kind="wiki"]')).toHaveCount(1);
@@ -254,7 +259,7 @@ test('Explorer V2 (A01-A04, A07, A08, A10): three-layer Wiki/Event focus, contex
   const zoomedL3Transform = await l3Transform.getAttribute('transform');
 
   // A02: Clicking Subject and Edge in L3 updates L2 & highlight ONLY; L3 context, viewport, and fetch count do not change
-  await focusGraph.locator('[data-subject-id="a1"] circle').first().click({ force: true });
+  await focusGraph.locator('[data-subject-id="a1"]').dispatchEvent('click');
   await expect(detail.getByRole('article', { name: 'Subject Detail' })).toContainText('Subject A1');
   await expect(focusGraph).toHaveAttribute('data-focus-kind', 'wiki');
   await expect(l3Transform).toHaveAttribute('transform', zoomedL3Transform!);
@@ -403,7 +408,7 @@ test('Explorer V2 (A05, A12): L1 Edge event resolution (0/1/N/partial/error) and
   await expect(focusGraph).toContainText('查詢失敗');
 
   // A12: Local L3/L2 failure on Wiki B does NOT break L1 Knowledge Graph
-  await l1Graph.locator('.memory-graph-node[data-wiki-key="bot_private:wiki_b"] circle').first().click({ force: true });
+  await l1Graph.locator('.memory-graph-node[data-wiki-key="bot_private:wiki_b"]').dispatchEvent('click');
   await expect(focusGraph.getByRole('alert')).toContainText('無法載入記憶');
   await expect(l1Graph.locator('.memory-graph .memory-graph-node')).toHaveCount(2);
 });

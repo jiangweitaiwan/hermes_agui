@@ -1,4 +1,4 @@
-"""Host-owned completion notifications, with at-least-once delivery."""
+"""Host-owned immutable Session Snapshot notifications, with at-least-once delivery."""
 
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -15,11 +15,12 @@ class RunCompletion:
     profile_revision: str
     attempt: int
     evidence_generation: str | None = None
+    snapshot: dict | None = None
 
 
 class RunCompletionDispatcher(Protocol):
     def deliver(self, event: RunCompletion) -> None:
-        """Return after accepting the event durably, deduplicating by scope and run ID."""
+        """Return after accepting the immutable admitted snapshot durably."""
         ...
 
 
@@ -49,12 +50,12 @@ class PostgresRunOutbox:
             SET status='leased', attempts=attempts+1,
                 lease_until=clock_timestamp()+make_interval(secs => %s)
             FROM selected WHERE event.id=selected.id
-            RETURNING event.id,project,principal,bot,run_id,profile_revision,attempts,evidence_generation""",
+            RETURNING event.id,project,principal,bot,run_id,profile_revision,attempts,evidence_generation,snapshot""",
             (event_id, event_id, seconds)).fetchone()
         if row is None:
             return None
-        event_id, project, principal, bot, run_id, revision, attempt, generation = row
-        return RunCompletion(event_id, BotScope(project, principal, bot), run_id, revision, attempt, generation)
+        event_id, project, principal, bot, run_id, revision, attempt, generation, snapshot = row
+        return RunCompletion(event_id, BotScope(project, principal, bot), run_id, revision, attempt, generation, snapshot)
 
     def state(self, event_id):
         with self.pool.connection() as conn:

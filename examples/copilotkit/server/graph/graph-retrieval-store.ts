@@ -126,6 +126,7 @@ export class V2RetrievalStore {
   async source(ns: Namespace, id: string, version: number): Promise<RawSource> {
     if (this.local) {
       const source=this.local.source({ns:namespaceKey(ns),source:id,version} as Job);
+      if(!this.wiki.sourceValid(namespaceKey(ns),{kind:"document",botId:source.botId!,sourceId:id,version,hash:source.hash,title:source.title}))throw new Error("Source pending or superseded");
       if(this.local.latestSource(ns,id).version!==version)throw new Error("Source superseded");
       return source;
     }
@@ -136,6 +137,7 @@ export class V2RetrievalStore {
       return cached;
     }
     const source=await new PostgresSourceStore(this.wiki as PostgresWikiStore).get(ns,id,version);
+    if(!await this.wiki.sourceValid(namespaceKey(ns),{kind:"document",botId:source.botId!,sourceId:id,version,hash:source.hash,title:source.title}))throw new Error("Source pending or superseded");
     // Raw objects are immutable. Recheck source validity and ownership on every reuse, never cache ACL decisions.
     if (this.sourceCache.size>=32)this.sourceCache.delete(this.sourceCache.keys().next().value!);
     this.sourceCache.set(key,source);return source;

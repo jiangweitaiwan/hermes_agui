@@ -33,7 +33,7 @@ async def test_durable_host_run_rehydrates_native_history(tmp_path, native_confi
             return True
 
         def finish(self, lease, *, status, profile=None, expected_revision=None, reason=None,
-                   evidence_generation=None):
+                   evidence_generation=None, native_session_id=None):
             assert evidence_generation is None
             assert reason is None, reason
             assert status == "completed"

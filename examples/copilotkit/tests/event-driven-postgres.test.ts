@@ -14,7 +14,7 @@ import {PostgresWikiStore} from "../server/graph/postgres-wiki-store";
 import {PostgresDocumentIngestor} from "../server/graph/postgres-ingest-queue";
 import {FilesystemGraphObjects} from "../server/graph/objects";
 import {WikiCompiler,type CompilerLLM} from "../server/graph/compiler";
-import {SessionIngestor} from "../server/graph/session-ingestor";
+import {SessionIngestor} from "./fixtures/session-snapshot";
 import {createCompletionApi} from "../server/graph/completion-api";
 import {CloudTasksDelivery,TasksSchema} from "../server/graph/tasks";
 import {workerHandler} from "../server/worker-http";

@@ -1,7 +1,7 @@
 import {v6Fixture} from "./fixtures/v6-contract";
 import { WikiStore } from "../server/graph/wiki-store";
 import { DocumentIngestor } from "../server/graph/ingest-queue";
-import { SessionIngestor } from "../server/graph/session-ingestor";
+import { SessionIngestor } from "./fixtures/session-snapshot";
 import { test, expect } from "vitest";
 import { mkdtempSync, realpathSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -59,6 +59,7 @@ test("trusted CLI ingests, compiles, reports, revokes and rebuilds with mock HTT
     const session = new SessionIngestor(queue).ingest({ namespace: ns, threadId: "t", runId: "r", messageId: "u",
       user: "Research database PostgreSQL", assistants: [{ id: "a", text: "Research finding: database PostgreSQL provides durable transaction recovery." }] })!;
     const sourceId = queue.status(ns, session).source; store.close();
+    await command("work");
     const shared = await command("share", sourceId);
     writeFileSync(config, JSON.stringify({ namespace: { ...ns, visibility: "project_shared" },
       compiler: { baseUrl: `http://127.0.0.1:${address.port}/v1`, model: "mock", keyEnv: "WIKI_CLI_TEST_KEY" } }));

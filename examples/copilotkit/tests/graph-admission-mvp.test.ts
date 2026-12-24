@@ -5,7 +5,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {WikiStore} from "../server/graph/wiki-store";
 import {DocumentIngestor} from "../server/graph/ingest-queue";
-import {SessionIngestor} from "../server/graph/session-ingestor";
+import {SessionIngestor} from "./fixtures/session-snapshot";
 import {WikiCompiler,compileGraph} from "../server/graph/compiler";
 const ns={principal:"p",projectId:"p",botId:"b",visibility:"bot_private" as const};
 const cleanup:(()=>void)[]=[];

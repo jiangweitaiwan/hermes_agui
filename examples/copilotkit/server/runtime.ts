@@ -1,7 +1,5 @@
 import { hostFetch } from "./cloud";
-import type { IngestStore } from "./graph/ingest-store";
-import { RunCompletionObserver, type SessionIngestor } from "./graph/session-ingestor";
-import { defer, map, switchMap, tap } from "rxjs";
+import { defer, map, switchMap } from "rxjs";
 import { prepareRunInput } from "./memory/pipeline";
 import type { RuntimeMemoryMiddleware, MemoryBridgeSettings } from "./memory/middleware";
 import { BotRunner } from "./bot-runner";
@@ -26,7 +24,7 @@ export interface RuntimeThreads {
 }
 
 function createHermesAgent(settings: RuntimeSettings, botId: string, middleware?: RuntimeMemoryMiddleware,
-  ingestion?: SessionIngestor<IngestStore>, threads?: RuntimeThreads, managed?: PrepareManagedRun) {
+  threads?: RuntimeThreads, managed?: PrepareManagedRun) {
   const { agentUrl, token } = settings;
   const agent = new HttpAgent({ url: agentUrl, fetch: hostFetch, headers: { Authorization: `Bearer ${token}` } });
   agent.use((input, next) => defer(async () => {
@@ -39,11 +37,9 @@ function createHermesAgent(settings: RuntimeSettings, botId: string, middleware?
       throw new Error("Runtime thread mapping unavailable");
     }
   }).pipe(switchMap(hostInput => {
-    const observer = ingestion ? new RunCompletionObserver(botId, settings, hostInput, ingestion) : undefined;
     const prepare=(value:typeof hostInput)=>prepareRunInput(botId,settings,value,middleware);
     return defer(() => managed ? managed(botId,settings,hostInput,prepare) : prepare(hostInput)).pipe(
       switchMap(prepared => next.run(prepared)),
-      tap({ next: event => observer?.event(event), complete: () => observer?.complete() }),
       map(event => "threadId" in event && event.threadId === hostInput.threadId
         ? { ...event, threadId: input.threadId } : event),
     );
@@ -52,7 +48,7 @@ function createHermesAgent(settings: RuntimeSettings, botId: string, middleware?
 }
 
 function singleHandler(settings: Record<string, RuntimeSettings>, botId = "info", middleware?: RuntimeMemoryMiddleware,
-  runner = new BotRunner(botId), ingestion?: SessionIngestor<IngestStore>, threads?: RuntimeThreads, managed?: PrepareManagedRun) {
+  runner = new BotRunner(botId), threads?: RuntimeThreads, managed?: PrepareManagedRun) {
   for (const { agentUrl, token, memory } of Object.values(settings)) {
     if (memory && (!memory.key || memory.key === token || !memory.principal || !memory.projectId)) {
       throw new Error("Memory requires a separate Runtime signing key and trusted scope");
@@ -62,7 +58,7 @@ function singleHandler(settings: Record<string, RuntimeSettings>, botId = "info"
     }
   }
   const runtime = new CopilotRuntime({
-    agents: () => Object.fromEntries(Object.entries(settings).map(([id, value]) => [id, createHermesAgent(value, id, middleware, ingestion, threads,managed)])),
+    agents: () => Object.fromEntries(Object.entries(settings).map(([id, value]) => [id, createHermesAgent(value, id, middleware, threads,managed)])),
     runner,
     forwardHeaders: { deny: ["authorization"], denyPrefixes: ["x-"] },
     identifyUser: () => ({ id: Object.values(settings)[0]?.ownerId ?? "local-owner", name: "Bot owner" }),
@@ -75,7 +71,7 @@ export interface RuntimeAccess {
   allowed: (request: Request, botId: string) => boolean;
 }
 export function createRuntimeHandler(settings: RuntimeSettings | Record<string, RuntimeSettings>,
-  middleware?: RuntimeMemoryMiddleware, access?: RuntimeAccess, ingestion?: SessionIngestor<IngestStore>, threads?: RuntimeThreads, managed?: PrepareManagedRun) {
+  middleware?: RuntimeMemoryMiddleware, access?: RuntimeAccess, threads?: RuntimeThreads, managed?: PrepareManagedRun) {
   const bots: Record<string, RuntimeSettings> = "agentUrl" in settings && typeof settings.agentUrl === "string"
     ? { hermes: settings as RuntimeSettings } : settings as Record<string, RuntimeSettings>;
   if (Object.keys(bots).some(id => !/^[a-z][a-z0-9_-]{0,63}$/.test(id))) throw new Error("Invalid Bot registry");
@@ -87,7 +83,7 @@ export function createRuntimeHandler(settings: RuntimeSettings | Record<string, 
     if (!match) {
       if (request.method !== "GET") return Promise.resolve(new Response("Use agent routes", { status: 405 }));
       const visible = Object.fromEntries(Object.entries(bots).filter(([id]) => !access || access.allowed(request, id)));
-      return singleHandler(visible, "info", middleware, undefined, ingestion)(request);
+      return singleHandler(visible, "info", middleware)(request);
     }
     const id = decodeURIComponent(match[1]);
     if (!Object.hasOwn(bots, id) || (access && !access.allowed(request, id))) {
@@ -98,7 +94,7 @@ export function createRuntimeHandler(settings: RuntimeSettings | Record<string, 
     if (!cached || cached.settings !== value) {
       const runner = runners.get(id) ?? new BotRunner(id);
       runners.set(id, runner);
-      cached = { settings: value, handle: singleHandler({ [id]: value }, id, middleware, runner, ingestion, threads,managed) };
+      cached = { settings: value, handle: singleHandler({ [id]: value }, id, middleware, runner, threads,managed) };
       handlers.set(id, cached);
     }
     return cached.handle(request);

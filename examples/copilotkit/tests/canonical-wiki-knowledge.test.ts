@@ -1,3 +1,5 @@
+import {SessionIngestor} from "../server/graph/session-ingestor";
+import {snapshot as sessionSnapshot} from "./fixtures/session-snapshot";
 import {v6Fixture} from "./fixtures/v6-contract";
 import { afterEach, describe, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -32,7 +34,7 @@ const content1 = "FeatureHub manages Feature Flags. Event-driven architecture. 2
 const content2 = "FH means FeatureHub. Manages feature flags. 2026-12-17 v2.0.";
 const parser: CompilerLLM = { async json(stage, data: any) {
   if (stage !== "ingest-parser") throw new Error(`Unexpected task ${stage}`);
-  const second = String(data.content).startsWith("FH");
+  const second = String(data.content??data.messages?.find((m:any)=>m.role==="user")?.content).startsWith("FH");
   return v6Fixture({events:[{ref:"observation",title:"Version observation",summary:second ? "2026-12-17 v2.0" : "2026-12-15 v2.1"}],wikis:[{ref:"w",name:second ? "FH" : "FeatureHub",type:"system",identity:second ? "FeatureHub alias" : "Feature Flag platform",aliases:second ? ["FeatureHub"] : [],quote:second ? "FH means FeatureHub" : "FeatureHub manages Feature Flags",attributes:second ? [{kind:"background",text:"Responsible for feature flags",quote:"Manages feature flags"}] : [{kind:"background",text:"Feature Flag management",quote:"FeatureHub manages Feature Flags"},{kind:"design",text:"Event-driven architecture",quote:"Event-driven architecture"}],states:[{property:"deployed_version",value:second ? "v2.0" : "v2.1",timeText:second ? "2026-12-17" : "2026-12-15",quote:second ? "2026-12-17 v2.0" : "2026-12-15 v2.1",certainty:"reported",narrativeRef:"n"}]}],narratives:[{ref:"n",eventRef:"observation",subjectRefs:["w"],text:second ? "2026-12-17 v2.0" : "2026-12-15 v2.1",quote:second ? "2026-12-17 v2.0" : "2026-12-15 v2.1",timeText:second ? "2026-12-17" : "2026-12-15"}]},data);
 } };
 async function fixture(backend: string) {
@@ -43,8 +45,8 @@ async function fixture(backend: string) {
   const queue = wiki instanceof WikiStore ? new DocumentIngestor(wiki) : new PostgresDocumentIngestor(wiki);
   const store = new V2RetrievalStore(wiki), nsKey = namespaceKey(ns);
   const compiler = new WikiCompiler(queue,parser,30000);
-  const add = async (content: string) => {
-    const job = await queue.enqueue(ns,{title:"fixture",mime:"text/plain",content,idempotencyKey:randomUUID()});
+  const add = async (content: string, session=false) => {
+    const job = session ? await new SessionIngestor(queue).enqueueSnapshot(sessionSnapshot(ns,[{messageId:"u1",role:"user",content},{messageId:"a1",role:"assistant",content:"Recorded."}],1,"replacement")) : await queue.enqueue(ns,{title:"fixture",mime:"text/plain",content,idempotencyKey:randomUUID()});
     await compiler.runNext(ns);
     expect((await queue.status(ns,job)).state).toBe("completed");
     const source = (await queue.status(ns,job)).source;
@@ -107,6 +109,18 @@ for (const backend of ["sqlite","postgres"]) describe.skipIf(backend === "postgr
     expect(after.snapshot.attributes).toHaveLength(2);
     expect(after.snapshot.states.map(s => s.value)).toEqual(["v2.1"]);
     expect(after.knowledge.revision).not.toBe(merged.knowledge.revision);
+  });
+
+  test("Snapshot supersede after cross-source Dreaming merge preserves the other source claims",async()=>{
+    const f=await fixture(backend),a=await f.add(content1,true),b=await f.add(content2),p=await f.prepare(a.subject,b.subject);
+    await p.merger.commitMerge(f.ns,p.decision,a.subject,b.subject,p.rewrite);
+    const v2=await new SessionIngestor(f.queue).enqueueSnapshot(sessionSnapshot(f.ns,[{messageId:"u2",role:"user",content:"No new retained knowledge."},{messageId:"a2",role:"assistant",content:"Recorded."}],2,"replacement"));
+    await new WikiCompiler(f.queue,{json:async()=>({evidence:[],events:[],wikis:[]})}).processJob(f.ns,v2);
+    expect((await f.queue.status(f.ns,v2)).state).toBe("completed");
+    const surviving=await readCanonicalKnowledge(f.store,f.ns,b.subject.subjectId);
+    expect(surviving?.snapshot.attributes).toHaveLength(1);
+    expect(surviving?.snapshot.states.map(s=>s.value)).toEqual(["v2.0"]);
+    expect(surviving?.knowledge.summary).toBeUndefined();
   });
 
   test("Undo restores independent projections; backfill is bounded/idempotent; missing projection fails closed",async () => {

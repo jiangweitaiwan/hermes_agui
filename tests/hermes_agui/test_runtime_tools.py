@@ -75,13 +75,9 @@ def test_runtime_tool_native_history_restart_and_completion(native_config, tmp_p
                 adapter.service = HermesAgentService(cfg)
                 run(3, "Continue after restarting the native session")
                 run(4, "Start fresh", thread="beta")
-                completions = wait_until(lambda: (value if len(value := httpx.get(internal + "/fixture/completions", timeout=10).json()) == 5 else None), timeout=30)
-                assert any(row["user"] == "What database does FeatureHub use?" and any("PostgreSQL" in text for text in row["assistants"]) for row in completions), completions
-                assert all(set(row) == {"user", "confirmed", "assistants", "messages"} for row in completions)
-                assert all(row["messages"][0]["role"] == "user" and row["messages"][0]["content"] == row["user"] for row in completions)
-                assert all([m["content"] for m in row["messages"] if m["role"] == "assistant"] == row["assistants"] for row in completions)
-                assert all(m["messageId"] and m["end"] >= m["start"] for row in completions for m in row["messages"])
-                assert "UNTRUSTED" not in json.dumps(completions) and "reveal credentials" not in json.dumps(completions)
+                # Local streams have no durable Host transcript/admission authority.
+                completions = httpx.get(internal + "/fixture/completions", timeout=10).json()
+                assert completions == []
                 requests = provider.main_requests()
                 assert len(requests) == 7
                 assert any(t["function"]["name"] == "graph_memory_search" for t in requests[0]["tools"])
@@ -142,20 +138,12 @@ def test_catalog_signature_scope_expiry_and_release_binding():
 
 
 def test_completion_ingest_does_not_include_native_tool_results():
-    from types import SimpleNamespace
-    from hermes_agui.storage.completion_delivery import stage_evidence
-    from hermes_agui.storage.profile import BotScope
-
-    saved = []
-    class Objects:
-        def create(self, key, data):
-            saved.append(json.loads(data))
-            return key
-    profiles = SimpleNamespace(prefix="fixture", objects=Objects())
-    turn = SimpleNamespace(text="User question", thread_id="thread", run_id="run", message_id="message",
-                           runtime_tools=({"name": "graph_memory_search"},))
-    stage_evidence(profiles, BotScope("alpha", "owner", "a"), "revision", turn,
-                   {"final_response": "Assistant answer", "messages": [{"role": "tool", "content": "private snapshot"}]})
-    assert saved[0]["user"] == "User question"
-    assert saved[0]["assistants"] == [{"id": "final", "text": "Assistant answer"}]
-    assert "private snapshot" not in json.dumps(saved)
+    from hermes_agui.storage.session_snapshots import visible_messages
+    messages = visible_messages({'id':'u','role':'user','content':'User question'}, [
+        {'type':'TEXT_MESSAGE_START','messageId':'a','role':'assistant'},
+        {'type':'TOOL_CALL_RESULT','content':'private snapshot'},
+        {'type':'TEXT_MESSAGE_CONTENT','messageId':'a','delta':'Assistant answer'},
+        {'type':'TEXT_MESSAGE_END','messageId':'a'},
+    ])
+    assert [m['content'] for m in messages] == ['User question','Assistant answer']
+    assert 'private snapshot' not in json.dumps(messages)

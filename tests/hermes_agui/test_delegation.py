@@ -300,6 +300,15 @@ def test_durable_host_delegates_and_redelivers_graph_completion(tmp_path, native
                 assert conn.execute("SELECT bot,status FROM hermes_agui_host.runs WHERE project=%s ORDER BY bot",
                                     (project,)).fetchall() == [("researcher", "completed"), ("reviewer", "completed")]
             assert not list(scratch.iterdir())
+            from hermes_agui.storage.session_snapshots import SessionAdmission
+            from hermes_agui.storage.profile import BotScope
+            with pool.connection() as conn:
+                sessions=conn.execute('SELECT bot,thread_id FROM hermes_agui_host.session_activity WHERE project=%s ORDER BY last_activity',(project,)).fetchall()
+                assert conn.execute('SELECT count(*) FROM hermes_agui_host.run_outbox WHERE project=%s',(project,)).fetchone()[0]==0
+            for bot_id,thread in sessions:
+                admitted=httpx.post(f'{url}/bots/{bot_id}/sessions/{thread}/finalize',headers={'Authorization':f'Bearer {bot_id}'},timeout=10)
+                assert admitted.status_code==200,admitted.text
+                assert admitted.json()['state']=='admitted'
             outbox = PostgresRunOutbox(pool)
             with httpx.Client(timeout=10) as client:
                 dispatcher = GraphCompletionDispatcher(profiles, client, completion_url, graph_token)
@@ -312,8 +321,7 @@ def test_durable_host_delegates_and_redelivers_graph_completion(tmp_path, native
                 lost_ack = outbox.claim()
                 assert first is not None and lost_ack is not None
                 assert lost_ack.scope.bot == "researcher"
-                body = next((tmp_path / "objects").glob(f"profiles/*/{lost_ack.profile_revision}/completion.json"))
-                foreign = json.loads(body.read_text())
+                foreign = json.loads(json.dumps(lost_ack.snapshot))
                 foreign["namespace"]["principal"] = "unrelated-owner"
                 authorization = {"Authorization": f"Bearer {graph_token}"}
                 assert client.post(completion_url, json=foreign, headers=authorization).status_code == 403

@@ -8,7 +8,8 @@ from uuid import uuid4
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from psycopg_pool import ConnectionPool
-from hermes_agui.storage.completion_delivery import stage_evidence
+from hermes_agui.storage.session_snapshots import SessionAdmission
+from tests.hermes_agui.snapshot_fixtures import commit_turn
 from hermes_agui.storage.completion_http import mount_completion
 from hermes_agui.storage.objects import FilesystemObjects
 from hermes_agui.storage.profile import BotScope, ProfileObjects, ProfileRevision
@@ -37,7 +38,7 @@ def main():
             notifications.append({'schema':2,'epoch':current,'eventId':str(identifier)} if current else {'schema':1,'eventId':str(identifier)})
             assert client.post('/internal/completions/process',json=notifications[-1],
                 headers={'x-completion-token':'completion-fixture-'+'b'*32}).status_code == 204
-        runs = PostgresRunStore(pool, publish_completions=True, completion_tasks=SimpleNamespace(notify=notify))
+        runs = PostgresRunStore(pool)
         storage = SimpleNamespace(runs=runs, profiles=profiles,
                                   completion_tasks=SimpleNamespace(token='completion-fixture-'+'b'*32))
         app = FastAPI()
@@ -45,10 +46,10 @@ def main():
         client = TestClient(app)
         turn = SimpleNamespace(thread_id='thread',run_id='run',message_id='message',text='研究資料庫備份')
         result = {'final_response':'資料庫的備份決定需要保存已提交的資料以及原始的證據，才能驗證恢復過程，並且確保重新部署後可以繼續讀取。'}
-        lease = runs.begin(scope, turn.thread_id, turn.run_id, uuid4(), 90)
-        profile = ProfileRevision(uuid4().hex, ())
-        generation = stage_evidence(profiles,scope,profile.revision,turn,result)
-        assert runs.finish(lease,status='completed',profile=profile,evidence_generation=generation)
+        commit_turn(runs,scope,text=turn.text,answer=result['final_response'])
+        assert not notifications
+        admitted=SessionAdmission(pool).admit(scope,'thread',finalize=True)
+        notify(admitted['eventId'])
         assert len(notifications) == 1
         assert outbox.state(int(notifications[0]['eventId'])) == 'delivered'
         assert client.post('/internal/completions/process',json=notifications[0],

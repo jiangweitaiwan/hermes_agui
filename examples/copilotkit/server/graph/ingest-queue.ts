@@ -1,3 +1,4 @@
+import { snapshotSchema } from "./session-snapshot";
 import { validateSessionMessages } from "./session-messages";
 import { invalidateSourceKnowledge, repairCanonicalKnowledgeSqlite } from "./canonical-wiki-repair";
 import { runKnowledgeStepsSqlite } from "./canonical-wiki-knowledge";
@@ -24,7 +25,7 @@ export interface Job {
   id: string; ns: string; source: string; version: number; state: string; attempt: number;
   token: string | null; lease: number; available: number; error: string | null;
 }
-export interface RawSource { id: string; ns: string; version: number; hash: string; title: string; content: string; deleted: number; botId?: string; provenance?: Provenance; classification?: string; referenceTime?: import("./temporal-resolver").ReferenceTime; evidence?: { user: string; confirmed: boolean; assistants: string[]; messages?: import("./session-messages").SessionMessage[] } }
+export interface RawSource { snapshotState?: string; snapshot?: import("./session-snapshot").SnapshotOrigin; id: string; ns: string; version: number; hash: string; title: string; content: string; deleted: number; botId?: string; provenance?: Provenance; classification?: string; referenceTime?: import("./temporal-resolver").ReferenceTime; evidence?: { user: string; confirmed: boolean; assistants: string[]; messages?: import("./session-messages").SessionMessage[] } }
 
 /** Only server-resolved namespaces enter this service. No browser/LLM scope is accepted. */
 export class DocumentIngestor implements IngestStore {
@@ -49,6 +50,7 @@ export class DocumentIngestor implements IngestStore {
       provenance TEXT NOT NULL, classification TEXT NOT NULL, PRIMARY KEY(ns,source));
       CREATE TABLE IF NOT EXISTS ingest_keys (ns TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL,
       job TEXT NOT NULL REFERENCES ingest_jobs(id), PRIMARY KEY(ns,key));`);
+    store.db.exec(snapshotSchema(true));
     store.transaction(()=>{
       const old=store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_edge_evidence'").get();
       if(old){
@@ -63,7 +65,7 @@ export class DocumentIngestor implements IngestStore {
   }
   graphSubjects(ns: Namespace) { return readSubjects(sqliteGraphConnection(this.store.db),namespaceKey(ns)); }
   graphAttributes(ns: Namespace, page: string) { return readAttributes(sqliteGraphConnection(this.store.db),namespaceKey(ns),page); }
-  enqueue(namespace: Namespace, value: unknown, origin?: { provenance: Provenance; classification: string; knowledgeHash?: string; referenceTime?: RawSource["referenceTime"]; evidence?: RawSource["evidence"] }, documentOnly = false): string {
+  enqueue(namespace: Namespace, value: unknown, origin?: IngestOrigin, documentOnly = false): string {
     if (origin) SessionSourceSchema.parse(origin.provenance);
     const ns = namespaceKey(NamespaceSchema.parse(namespace));
     const input = UploadSchema.parse(value);
@@ -71,7 +73,7 @@ export class DocumentIngestor implements IngestStore {
     const requestKey = origin ? input.idempotencyKey : `document:${namespace.botId}:${input.idempotencyKey}`;
     if (Buffer.byteLength(input.content) > 1048576 || input.content.includes("\0")) throw new Error("Invalid document size/text");
     const hash = digest(input.content);
-    const fingerprint = digest(JSON.stringify([input.sourceId ?? null, hash, input.title, input.mime, origin ? {...origin,referenceTime:undefined} : null]));
+    const fingerprint = digest(JSON.stringify([input.sourceId ?? null, hash, input.title, input.mime, origin ? {...origin,referenceTime:undefined,...(origin.snapshot?{snapshot:undefined}:{})} : null]));
     // Accept redelivery of pre-boundary completions without rewriting their immutable source.
     const legacyFingerprint = origin?.evidence?.messages ? digest(JSON.stringify([
       input.sourceId ?? null, hash, input.title, input.mime,
@@ -80,6 +82,11 @@ export class DocumentIngestor implements IngestStore {
     let affectedKnowledge: string[] = [];
     const result = this.store.transaction(() => {
       this.store.db.prepare("INSERT OR IGNORE INTO namespaces VALUES (?,?)").run(ns,JSON.stringify(namespace));
+      if(origin && namespace.visibility==="project_shared"){
+        const original=namespaceKey({...namespace,botId:origin.provenance.botId,visibility:"bot_private"});
+        const source=this.store.db.prepare("SELECT source FROM session_origins WHERE ns=? AND provenance=?").get(original,JSON.stringify(origin.provenance));
+        if(!source || !this.store.sourceValid(original,origin.provenance))throw new Error("Original session source revoked or pending");
+      }
       const prior = this.store.db.prepare("SELECT * FROM ingest_keys WHERE ns=? AND key=?").get(ns, requestKey);
       if (prior) {
         if (prior.fingerprint !== fingerprint && prior.fingerprint !== legacyFingerprint) throw new Error("Idempotency conflict");
@@ -88,6 +95,18 @@ export class DocumentIngestor implements IngestStore {
         if (!origin) this.source(job);
         console.error(JSON.stringify({event:"graph_ingest",outcome:"skipped_duplicate",jobId:String(prior.job)}));
         return String(prior.job);
+      }
+      const logical = origin?.snapshot ? digest(JSON.stringify([namespace.botId,origin.snapshot.threadId,origin.snapshot.logicalSessionId])) : undefined;
+      if(logical){
+        this.store.db.prepare("INSERT OR IGNORE INTO graph_session_heads(ns,logical_key) VALUES (?,?)").run(ns,logical);
+        const head=this.store.db.prepare("SELECT * FROM graph_session_heads WHERE ns=? AND logical_key=?").get(ns,logical)!;
+        if(head.revoked)throw new Error("Session revoked");
+        const prior=this.store.db.prepare("SELECT * FROM graph_session_snapshots WHERE ns=? AND logical_key=? AND (version=? OR content_hash=?)").get(ns,logical,origin!.snapshot!.snapshotVersion,origin!.snapshot!.contentHash);
+        if(prior){
+          if(prior.content_hash!==origin!.snapshot!.contentHash)throw new Error("Snapshot version conflict");
+          return String(this.store.db.prepare("SELECT id FROM ingest_jobs WHERE ns=? AND source=?").get(ns,prior.source)!.id);
+        }
+        if(Number(head.active_version)>=origin!.snapshot!.snapshotVersion)throw new Error("Stale snapshot");
       }
       const duplicate = !input.sourceId && !origin ? this.store.db.prepare("SELECT id FROM document_sources s WHERE ns=? AND hash=? AND title=? AND deleted=0 AND EXISTS (SELECT 1 FROM source_versions v WHERE v.ns=s.ns AND v.source=s.id AND v.version=s.version AND v.bot=?) AND NOT EXISTS (SELECT 1 FROM session_origins o WHERE o.ns=s.ns AND o.source=s.id) LIMIT 1").get(ns, hash, input.title, namespace.botId) : undefined;
       const id = input.sourceId ?? (duplicate ? String(duplicate.id) : randomUUID());
@@ -107,6 +126,8 @@ export class DocumentIngestor implements IngestStore {
         this.store.db.prepare("INSERT INTO source_versions VALUES (?,?,?,?)").run(ns, id, version, namespace.botId);
         if (version > 1) affectedKnowledge = runKnowledgeStepsSqlite(this.store.db,invalidateSourceKnowledge(ns,id,true));
         this.recordOrigin(ns,id,version,origin);
+        if(logical)this.store.db.prepare("INSERT INTO graph_session_snapshots(ns,source,logical_key,version,content_hash,metadata) VALUES (?,?,?,?,?,?)")
+          .run(ns,id,logical,origin!.snapshot!.snapshotVersion,origin!.snapshot!.contentHash,JSON.stringify(origin!.snapshot));
         this.store.db.prepare("INSERT INTO ingest_jobs(id,ns,source,version,state) VALUES (?,?,?,?, 'pending')").run(job, ns, id, version);
       }
       this.store.db.prepare("INSERT OR IGNORE INTO namespaces VALUES (?,?)").run(ns, JSON.stringify(namespace));
@@ -139,8 +160,22 @@ export class DocumentIngestor implements IngestStore {
   publish(ns: Namespace, job: Job, publication: GraphPublication, check: () => void) {
     if (job.ns !== namespaceKey(ns)) throw new Error("Job scope mismatch");
     const inputs = publication.pages;
+    const repairs=new Set<string>();
     const complete = () => {
       check();
+      const snapshot=this.store.db.prepare("SELECT * FROM graph_session_snapshots WHERE ns=? AND source=?").get(job.ns,job.source);
+      if(snapshot){
+        const head=this.store.db.prepare("SELECT * FROM graph_session_heads WHERE ns=? AND logical_key=?").get(job.ns,snapshot.logical_key)!;
+        if(head.revoked || snapshot.state!=="candidate" || Number(head.active_version)>=Number(snapshot.version))throw new Error("Stale or revoked snapshot");
+        if(head.active_source){
+          for(const id of this.withdrawVersionCopies(ns,String(head.active_source)))repairs.add(id);
+          this.store.db.prepare("UPDATE graph_session_snapshots SET state='superseded' WHERE ns=? AND source=?").run(job.ns,head.active_source);
+        }
+        this.store.db.prepare("UPDATE graph_session_heads SET active_source=?,active_version=? WHERE ns=? AND logical_key=?")
+          .run(job.source,snapshot.version,job.ns,snapshot.logical_key);
+        this.store.db.prepare("UPDATE graph_session_snapshots SET state='active' WHERE ns=? AND source=?").run(job.ns,job.source);
+        for(const id of repairs)this.store.db.prepare("INSERT INTO graph_snapshot_repairs(ns,subject_id) VALUES (?,?) ON CONFLICT(ns,subject_id) DO UPDATE SET generation=generation+1").run(job.ns,id);
+      }
       writeGraphSqlite(this.store.db, job.ns, publication, this.source(job));
       for (const input of inputs) for (const source of parsePage(input.markdown).sources) {
         if (!this.store.sourceValid(namespaceKey(ns), source)) throw new Error("Revoked provenance");
@@ -154,6 +189,13 @@ export class DocumentIngestor implements IngestStore {
     };
     if (inputs.length) this.store.import(ns, inputs, complete);
     else this.store.transaction(complete);
+    this.repairSnapshots(ns);
+  }
+  repairSnapshots(ns:Namespace){
+    const rows=this.store.db.prepare("SELECT subject_id,generation FROM graph_snapshot_repairs WHERE ns=?").all(namespaceKey(ns)),ids=rows.map(r=>String(r.subject_id));
+    if(!ids.length)return;
+    const report=repairCanonicalKnowledgeSqlite(this.store,this,ns,ids);
+    if(!report.failed)this.store.transaction(()=>{for(const row of rows)this.store.db.prepare("DELETE FROM graph_snapshot_repairs WHERE ns=? AND subject_id=? AND generation=?").run(namespaceKey(ns),row.subject_id,row.generation);});
   }
   latestSource(ns: Namespace, id: string) {
     const row = this.store.db.prepare("SELECT * FROM document_sources WHERE ns=? AND id=? AND deleted=0 ORDER BY version DESC LIMIT 1")
@@ -205,7 +247,8 @@ export class DocumentIngestor implements IngestStore {
     const owner = versionOwner ?? owners[0];
     const time = this.store.db.prepare("SELECT instant,timezone FROM graph_source_times WHERE ns=? AND source_id=? AND source_version=?").get(job.ns,job.source,job.version);
     const evidence = this.store.db.prepare("SELECT content FROM session_evidence WHERE ns=? AND source=?").get(job.ns, job.source);
-    return { ...source, ...(time ? { referenceTime: {instant:String(time.instant),timezone:String(time.timezone)} } : {}), ...(evidence ? { evidence: JSON.parse(String(evidence.content)) } : {}), ...(owner ? { botId: String(owner.bot) } : {}), ...(origin ? { provenance: SessionSourceSchema.parse(JSON.parse(String(origin.provenance))), classification: String(origin.classification) } : {}) } as unknown as RawSource;
+    const snapshot=this.store.db.prepare("SELECT metadata,state FROM graph_session_snapshots WHERE ns=? AND source=?").get(job.ns,job.source);
+    return { ...source, ...(snapshot ? {snapshot:JSON.parse(String(snapshot.metadata)),snapshotState:String(snapshot.state)}:{}), ...(time ? { referenceTime: {instant:String(time.instant),timezone:String(time.timezone)} } : {}), ...(evidence ? { evidence: JSON.parse(String(evidence.content)) } : {}), ...(owner ? { botId: String(owner.bot) } : {}), ...(origin ? { provenance: SessionSourceSchema.parse(JSON.parse(String(origin.provenance))), classification: String(origin.classification) } : {}) } as unknown as RawSource;
   }
   complete(job: Job) {
     this.source(job);
@@ -290,10 +333,18 @@ export class DocumentIngestor implements IngestStore {
     const rows = this.store.db.prepare("SELECT bot FROM source_versions WHERE ns=? AND source=?").all(key, sourceId);
     if (!rows.length || rows.some(row => row.bot !== ns.botId)) throw new Error("Source outside owning scope");
   }
-  revoke(ns: Namespace, sourceId: string, documentOnly = false) {
-    const key = namespaceKey(ns);
-    let affectedKnowledge: string[] = [];
-    this.store.transaction(() => {
+  private withdrawVersionCopies(ns:Namespace,source:string):string[]{
+    const key=namespaceKey(ns),origin=this.store.db.prepare("SELECT provenance FROM session_origins WHERE ns=? AND source=?").get(key,source);
+    const repairs=this.withdrawInTransaction(ns,source,false);
+    if(origin)for(const row of this.store.db.prepare("SELECT o.source,n.metadata FROM session_origins o JOIN namespaces n ON n.id=o.ns WHERE o.provenance=?").all(origin.provenance)){
+      const target=NamespaceSchema.parse(JSON.parse(String(row.metadata)));
+      if(target.principal!==ns.principal || target.projectId!==ns.projectId || (namespaceKey(target)===key && row.source===source))continue;
+      for(const id of this.withdrawInTransaction(target,String(row.source),false))this.store.db.prepare("INSERT INTO graph_snapshot_repairs(ns,subject_id) VALUES (?,?) ON CONFLICT(ns,subject_id) DO UPDATE SET generation=generation+1").run(namespaceKey(target),id);
+    }
+    return repairs;
+  }
+  private withdrawInTransaction(ns:Namespace,sourceId:string,documentOnly:boolean):string[]{
+    const key=namespaceKey(ns);let affectedKnowledge:string[]=[];
       if (documentOnly) this.assertDocumentOwner(ns, sourceId);
       if (!this.store.db.prepare("SELECT 1 FROM document_sources WHERE ns=? AND id=?").get(key, sourceId)) throw new Error("Unknown source in namespace");
       this.store.db.prepare("UPDATE document_sources SET deleted=1 WHERE ns=? AND id=?").run(key, sourceId);
@@ -340,6 +391,19 @@ export class DocumentIngestor implements IngestStore {
         // Conservatively withdraw the whole derived page, including mixed-source claims.
         this.withdraw(key, page.id);
       }
+    return affectedKnowledge;
+  }
+  revoke(ns: Namespace, sourceId: string, documentOnly = false) {
+    const key = namespaceKey(ns);
+    let affectedKnowledge: string[] = [];
+    this.store.transaction(() => {
+      const candidate=this.store.db.prepare("SELECT logical_key FROM graph_session_snapshots WHERE ns=? AND source=?").get(key,sourceId);
+      if(candidate){
+        this.store.db.prepare("UPDATE graph_session_heads SET revoked=1 WHERE ns=? AND logical_key=?").run(key,candidate.logical_key);
+        const all=this.store.db.prepare("SELECT source FROM graph_session_snapshots WHERE ns=? AND logical_key=?").all(key,candidate.logical_key);
+        for(const row of all)affectedKnowledge.push(...this.withdrawVersionCopies(ns,String(row.source)));
+        this.store.db.prepare("UPDATE graph_session_snapshots SET state='revoked' WHERE ns=? AND logical_key=?").run(key,candidate.logical_key);
+      }else affectedKnowledge=this.withdrawInTransaction(ns,sourceId,documentOnly);
     });
     repairCanonicalKnowledgeSqlite(this.store,this,ns,affectedKnowledge);
   }

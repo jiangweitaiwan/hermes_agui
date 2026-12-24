@@ -75,7 +75,6 @@ export function createApplication(initialBots: Record<string, RuntimeSettings>, 
       const store=evolution!.options.provider.store;
       return store instanceof PostgresWikiStore ? deploymentEpoch(store.pool) : null;
     }) : undefined;
-  const streamIngestion = receiveCompletion ? undefined : evolution?.sessions;
   if (management && evolution) management.manager.options.onChange = () => { void Promise.resolve(evolution.reconcile()).catch(() => { evolution.metrics.errors++; }); };
   const memory = new RuntimeMemoryMiddleware(
     new RuntimeMemoryManager(
@@ -128,7 +127,7 @@ export function createApplication(initialBots: Record<string, RuntimeSettings>, 
     const identity = management.auth.authenticate(request);
     if (!identity) return false;
     try { return management.manager.owned(id, identity).record.status === "active"; } catch { return false; }
-  } } : undefined, streamIngestion, threads,managedRun);
+  } } : undefined, threads,managedRun);
   const refresh = (handler: (request: Request) => Promise<Response>) => async (request: Request) => {
     try { await management?.manager.sync(); }
     catch { return new Response("Bot registry unavailable", { status: 503 }); }
@@ -136,7 +135,7 @@ export function createApplication(initialBots: Record<string, RuntimeSettings>, 
   };
   const delegation = options.delegation ? new DelegationCoordinator(bots, { ...options.delegation, allow },
     (id, input) => managedRun ? managedRun(id,bots[id],input,value=>prepareRunInput(id,bots[id],value,memory))
-      : prepareRunInput(id, bots[id], input, memory), streamIngestion, threads) : undefined;
+      : prepareRunInput(id, bots[id], input, memory), threads) : undefined;
   const dispatchRuntime = refresh(runtime);
   return {
     runtime: async (request: Request) => {

@@ -43,7 +43,7 @@ def mount_completion(app, storage):
 
     @app.get('/internal/execution-capabilities')
     async def capabilities():
-        return {"completionFence": 1}
+        return {"completionFence": 1, "sessionSnapshot": 2}
 
     @app.post('/internal/completions/process')
     async def completion(request: Request):

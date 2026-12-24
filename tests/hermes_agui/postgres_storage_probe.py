@@ -25,7 +25,7 @@ def main():
             for scope in (alpha, beta):
                 conn.execute("INSERT INTO hermes_agui_host.bot_state (project,principal,bot) VALUES (%s,%s,%s)",
                              (scope.project, scope.principal, scope.bot))
-        store = PostgresRunStore(pool, publish_completions=True)
+        store = PostgresRunStore(pool)
         with ThreadPoolExecutor(max_workers=2) as executor:
             contenders = list(executor.map(
                 lambda n: store.begin(alpha, "thread", f"run{n}", uuid4(), 120), range(2),
@@ -53,7 +53,11 @@ def main():
         completed = store.get(alpha, current.run_id)
         assert completed is not None and completed.status == "completed" and completed.lease == current
         assert store.get(beta, current.run_id) is None
-        check_outbox(pool, current, store.profile(alpha).revision)
+        from tests.hermes_agui.snapshot_fixtures import commit_turn
+        from hermes_agui.storage.session_snapshots import SessionAdmission
+        snapshot_lease,_=commit_turn(store,alpha,thread='outbox-thread',run='outbox-run')
+        SessionAdmission(pool).admit(alpha,'outbox-thread',finalize=True)
+        check_outbox(pool, snapshot_lease, store.profile(alpha).revision)
     print("PostgreSQL run admission, fencing, profile CAS, outbox and scope isolation passed")
 
 
@@ -77,20 +81,6 @@ def check_profile_publication(store, old, current, root):
         assert active is not None and active.status == "running"
     else:
         raise AssertionError("Injected terminal write failure did not occur")
-    with store.pool.connection() as conn:
-        conn.execute("""ALTER TABLE hermes_agui_host.run_outbox
-            ADD CONSTRAINT fixture_reject_completion CHECK (false)""")
-    try:
-        store.finish(current, status="completed", profile=manifest)
-    except CheckViolation:
-        assert store.profile(scope) is None
-        assert store.get(scope, current.run_id).status == "running"
-        assert PostgresRunOutbox(store.pool).claim() is None
-    else:
-        raise AssertionError("Injected outbox write failure did not occur")
-    finally:
-        with store.pool.connection() as conn:
-            conn.execute("ALTER TABLE hermes_agui_host.run_outbox DROP CONSTRAINT fixture_reject_completion")
     assert store.finish(current, status="completed", profile=manifest)
     assert not store.finish(current, status="failed")
     published = store.profile(scope)

@@ -9,6 +9,12 @@ def main():
     try:
         open_host_pool(pool)
         print(f"Interrupted expired runs: {RunEvents(pool).reconcile()}")
+        from hermes_agui.storage.session_snapshots import SessionAdmission
+        from hermes_agui.storage.completion_tasks import load_completion_tasks
+        tasks = load_completion_tasks()
+        for result in SessionAdmission(pool).due():
+            if tasks and result.get('eventId'):
+                tasks.notify(result['eventId'])
     finally:
         pool.close()
 

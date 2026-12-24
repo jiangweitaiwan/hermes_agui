@@ -1,3 +1,4 @@
+import {snapshot} from "./session-snapshot";
 /** Real application/API/WikiStore with a fixture compiler and native fixture Host. No UI route mocks. */
 import { createServer } from "node:http";
 import { mkdtempSync, realpathSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
@@ -57,12 +58,23 @@ assets.get('*', serveStatic({ path: './dist/index.html' }));
 const staticListener = getRequestListener(assets.fetch);
 const handler = createCopilotNodeHandler(async req => {
   const path = new URL(req.url).pathname;
+  if(path==="/api/testing/session-finalize"){
+    if(req.headers.get("x-fixture-token")!=="synthetic-host-export")return new Response(null,{status:403});
+    const {threadId}=await req.json();
+    const ns={principal:"owner",projectId:"project",botId:"a",visibility:"bot_private" as const};
+    // Explicit synthetic Host export for UI fixtures. Production never trusts frontend history.
+    const id=await app.evolution!.sessions.enqueueSnapshot(snapshot(ns,[
+      {messageId:"fixture-user",role:"user",content:"Research graph memory"},
+      {messageId:"fixture-assistant",role:"assistant",content:finding}],1,threadId));
+    await app.evolution!.worker.processJob(ns,id);
+    return Response.json({snapshotVersion:1,messageCount:2});
+  }
   if (path.startsWith('/api/graph/')) return app.graphApi(req);
   if (path.startsWith('/api/copilotkit')) return app.runtime(req);
   return app.management!.api(req);
 });
 const server = createServer((req, res) => {
-  if (/^\/api\/(graph\/|bots(?:[/?]|$)|bot-session(?:[/?]|$)|copilotkit(?:[/?]|$))/.test(req.url ?? '')) void handler(req, res);
+  if (/^\/api\/(graph\/|testing\/|bots(?:[/?]|$)|bot-session(?:[/?]|$)|copilotkit(?:[/?]|$))/.test(req.url ?? '')) void handler(req, res);
   else if (vite) vite.middlewares(req, res);
   else void staticListener(req, res);
 });

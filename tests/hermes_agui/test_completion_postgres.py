@@ -10,6 +10,8 @@ from hermes_agui.storage.profile import BotScope, ProfileRevision
 from hermes_agui.storage.run_outbox import PostgresRunOutbox
 from hermes_agui.storage.runs import PostgresRunStore
 from hermes_agui.storage.completion_http import process
+from hermes_agui.storage.session_snapshots import SessionAdmission
+from tests.hermes_agui.snapshot_fixtures import commit_turn
 
 
 @pytest.fixture
@@ -50,27 +52,27 @@ def test_postcommit_notification_and_rollback(storage):
         # A different connection can observe it: notification cannot precede commit.
         assert outbox.state(identifier) == 'pending'
         seen.append(identifier)
-    runs = PostgresRunStore(pool, publish_completions=True, completion_tasks=SimpleNamespace(notify=notify))
-    lease = runs.begin(scope, 'thread', 'run', uuid4(), 90)
-    profile = ProfileRevision('a'*32, ())
+    runs = PostgresRunStore(pool)
+    lease,profile=commit_turn(runs,scope)
+    assert not seen
     with pool.connection() as conn:
         conn.execute('ALTER TABLE hermes_agui_host.run_outbox ADD CONSTRAINT injected CHECK(false)')
     with pytest.raises(CheckViolation):
-        runs.finish(lease, status='completed', profile=profile)
-    assert not seen and runs.get(scope, 'run').status == 'running'
+        SessionAdmission(pool).admit(scope,'thread',finalize=True)
+    assert not seen and runs.get(scope,'run').status=='completed'
     with pool.connection() as conn:
         conn.execute('ALTER TABLE hermes_agui_host.run_outbox DROP CONSTRAINT injected')
-    assert runs.finish(lease, status='completed', profile=profile)
-    assert len(seen) == 1
-    assert not runs.finish(lease, status='completed', profile=profile)
-    assert len(seen) == 1
+    admitted=SessionAdmission(pool).admit(scope,'thread',finalize=True)
+    notify(admitted['eventId'])
+    assert len(seen)==1
+    assert SessionAdmission(pool).admit(scope,'thread',finalize=True)['state']=='unchanged'
 
 
 def test_concurrent_targeted_claim_and_expired_fences(storage):
     pool, scope = storage
-    runs = PostgresRunStore(pool, publish_completions=True)
-    lease = runs.begin(scope, 'thread', 'run', uuid4(), 90)
-    assert runs.finish(lease, status='completed', profile=ProfileRevision('a'*32, ()))
+    runs = PostgresRunStore(pool)
+    commit_turn(runs,scope)
+    SessionAdmission(pool).admit(scope,'thread',finalize=True)
     outbox = PostgresRunOutbox(pool)
     with pool.connection() as conn:
         identifier = conn.execute('SELECT id FROM hermes_agui_host.run_outbox').fetchone()[0]
@@ -137,9 +139,10 @@ def test_enqueue_timeout_retains_completed_run_for_manual_fallback(storage):
     producer=CompletionTasks('project','region','queue','https://host.run.app',
                              'dispatch@project.iam.gserviceaccount.com','x'*32,None)
     producer.enqueue=Mock(side_effect=TimeoutError)
-    runs=PostgresRunStore(pool,publish_completions=True,completion_tasks=producer)
-    lease=runs.begin(scope,'thread','run',uuid4(),90)
-    assert runs.finish(lease,status='completed',profile=ProfileRevision('a'*32,()))
+    runs=PostgresRunStore(pool)
+    commit_turn(runs,scope)
+    identifier=SessionAdmission(pool).admit(scope,'thread',finalize=True)['eventId']
+    producer.notify(identifier)
     assert runs.get(scope,'run').status=='completed'
     result=drain(PostgresRunOutbox(pool),SimpleNamespace(deliver=lambda event:None))
     assert result['delivered']==1 and result['retry']==0
@@ -153,9 +156,9 @@ def test_reset_epoch_stale_id_collision_never_claims_new_event(storage, monkeypa
     current = str(uuid4())
     with pool.connection() as conn:
         conn.execute('UPDATE hermes_agui_host.deployment_epoch SET epoch=%s WHERE singleton', (current,))
-    runs = PostgresRunStore(pool, publish_completions=True)
-    lease = runs.begin(scope, 'new-thread', 'new-run', uuid4(), 90)
-    assert runs.finish(lease, status='completed', profile=ProfileRevision('a'*32, ()))
+    runs = PostgresRunStore(pool)
+    commit_turn(runs,scope,thread='new-thread',run='new-run')
+    SessionAdmission(pool).admit(scope,'new-thread',finalize=True)
     outbox = PostgresRunOutbox(pool)
     with pool.connection() as conn:
         identifier = conn.execute('SELECT id FROM hermes_agui_host.run_outbox').fetchone()[0]

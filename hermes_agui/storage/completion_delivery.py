@@ -1,4 +1,4 @@
-"""Send committed Host turn evidence to the Runtime Graph ingestion contract."""
+"""Deliver immutable admitted Host Session Snapshots to Runtime Graph ingestion."""
 
 import argparse
 import json
@@ -9,45 +9,13 @@ from urllib.parse import urlsplit
 
 from hermes_agui.storage.run_outbox import PostgresRunOutbox
 
-_MAX_EVIDENCE = 512 * 1024
+_MAX_SNAPSHOT_BODY = 512 * 1024
 # Match the Runtime's credential patterns before writing an additional evidence object.
 _SENSITIVE = re.compile(
     r"(?:\b(?:sk-[a-z0-9_-]{8,}|AKIA[A-Z0-9]{16})\b|-----BEGIN .*PRIVATE KEY|"
     r"(?:password|api[_ -]?key|authorization|密碼|金鑰)\s*[:=]\s*\S+|Bearer\s+\S+)",
     re.IGNORECASE,
 )
-
-
-def _key(profiles, scope, revision):
-    return f"{profiles.prefix}/{scope.object_namespace()}/{revision}/completion.json"
-
-
-def stage_evidence(profiles, scope, revision, turn, result, *, reference_time=None):
-    answer = result.get("final_response")
-    if not isinstance(answer, str) or not answer.strip():
-        return None
-    if any(len(value.encode("utf-8")) > limit or "\0" in value for value, limit in (
-        (turn.text, 16384), (answer, 65536), (turn.thread_id, 512), (turn.run_id, 512),
-    )):
-        return None
-    if _SENSITIVE.search(f"{turn.text}\n{answer}"):
-        return None
-    payload = {
-        "namespace": {"projectId": scope.project, "principal": scope.principal,
-                      "botId": scope.bot, "visibility": "bot_private"},
-        "runId": turn.run_id, "threadId": turn.thread_id, "messageId": turn.message_id,
-        "user": turn.text, "assistants": [{"id": "final", "text": answer}],
-    }
-    if reference_time is not None:
-        if reference_time.utcoffset() is None:
-            raise ValueError("Source reference time must include timezone")
-        from datetime import UTC
-
-        payload["referenceTime"] = {
-            "instant": reference_time.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
-            "timezone": "UTC",
-        }
-    return profiles.objects.create(_key(profiles, scope, revision), json.dumps(payload).encode())
 
 
 class GraphCompletionDispatcher:
@@ -70,10 +38,11 @@ class GraphCompletionDispatcher:
         self.audience = audience
 
     def deliver(self, event):
-        if event.evidence_generation is None:
-            return
-        body = self.profiles.objects.read(_key(self.profiles, event.scope, event.profile_revision),
-                                          event.evidence_generation, limit=_MAX_EVIDENCE)
+        if event.snapshot is None:
+            raise RuntimeError("Legacy completion must be drained before snapshot cutover")
+        body = json.dumps(event.snapshot, ensure_ascii=False, separators=(",", ":")).encode()
+        if len(body)>_MAX_SNAPSHOT_BODY:
+            raise RuntimeError("Snapshot delivery exceeds body budget")
         headers = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
         if getattr(self.profiles, "epoch", None):
             headers["X-Deployment-Epoch"] = self.profiles.epoch
@@ -121,7 +90,7 @@ def main():
 
     from hermes_agui.storage.host_settings import load_adapters, open_host_pool
 
-    parser = argparse.ArgumentParser(description="Dispatch committed Host completions to Graph ingestion")
+    parser = argparse.ArgumentParser(description="Dispatch admitted Host Session Snapshots to Graph ingestion")
     parser.add_argument("--prefix", default="profiles")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--once", action="store_true")
@@ -141,6 +110,8 @@ def main():
         )
         try:
             open_host_pool(pool)
+            from hermes_agui.storage.session_snapshots import SessionAdmission
+            SessionAdmission(pool).due()
             if args.drain:
                 print(json.dumps(drain(outbox, dispatcher, max_events=args.max_events, max_seconds=args.max_seconds)))
                 return
@@ -153,6 +124,7 @@ def main():
                         continue
                 except Exception:  # health: allow BLE001 -- database/HTTP errors can include credentials
                     logging.warning("Graph completion dispatch failed")
+                SessionAdmission(pool).due()
                 sleep(1)
         finally:
             pool.close()

@@ -1,4 +1,4 @@
-import {SessionIngestor} from "../../server/graph/session-ingestor";
+import {SessionIngestor} from "./session-snapshot";
 import {v6Fixture} from "./v6-contract";
 /** Real Application/API/SQLite, with the explicitly mocked Part 1 fixture models; no Python Host needed for read-only browsing. */
 import {createServer} from "node:http";

@@ -186,13 +186,20 @@ export class WikiStore {
   pageBytes(row: RevisionRow) { return statSync(safePath(join(this.root, row.path))).size; }
   sourceValid(ns: string, source: Page["sources"][number]): boolean {
     const exists = (table: string) => !!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table);
-    if ("kind" in source) return exists("document_sources") && !!this.db.prepare(
+    const live=(id:string)=>{
+      if(!exists("document_sources") || !this.db.prepare("SELECT 1 FROM document_sources WHERE ns=? AND id=? AND deleted=0").get(ns,id))return false;
+      if(!exists("graph_session_snapshots"))return true;
+      const snapshot=this.db.prepare("SELECT s.state,h.active_source,h.revoked FROM graph_session_snapshots s LEFT JOIN graph_session_heads h ON h.ns=s.ns AND h.logical_key=s.logical_key WHERE s.ns=? AND s.source=?").get(ns,id);
+      return !snapshot || snapshot.state==="active" && snapshot.active_source===id && !snapshot.revoked;
+    };
+    if ("kind" in source) return live(source.sourceId) && !!this.db.prepare(
       "SELECT 1 FROM document_sources WHERE ns=? AND id=? AND version=? AND hash=? AND deleted=0")
       .get(ns, source.sourceId, source.version, source.hash);
     if (!exists("session_origins")) return true;
     const origin = this.db.prepare("SELECT source FROM session_origins WHERE ns=? AND provenance=?").get(ns, JSON.stringify(source));
-    return !origin || !!this.db.prepare("SELECT 1 FROM document_sources WHERE ns=? AND id=? AND deleted=0").get(ns, origin.source);
+    return !origin || live(String(origin.source));
   }
+
   matchesTokens(ns: string, page: string, tokens: string[]) {
     if (!tokens.length) return false;
     const match = tokens.map(t => `"${t.replaceAll('"', '""')}"`).join(" OR ");

@@ -5,7 +5,7 @@ import { resolveQuote } from "../server/graph/quote-resolver";
 import { evidence } from "../server/graph/ingest-parser";
 import { validateSpan } from "../server/llm/validation/evidence";
 import { DocumentIngestor, type RawSource } from "../server/graph/ingest-queue";
-import { SessionIngestor } from "../server/graph/session-ingestor";
+import { SessionIngestor } from "./fixtures/session-snapshot";
 import { WikiStore, digest } from "../server/graph/wiki-store";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -93,30 +93,10 @@ test("turn adapter persists boundaries across reopening and sharing without alte
     expect(src.evidence?.messages?.map(m => [m.messageId, m.role])).toEqual([["host-user-id", "user"], ["host-assistant-id", "assistant"]]);
     const user = resolveQuote(src, "Alice deployed v2.1", "host-user-id")!;
     expect(evidence(src, user).attribution).toBe("user_stated");
+    queue.publish(ns,queue.claim(ns,undefined,undefined,jobId)!,{compilerVersion:"v6",pages:[],subjects:[],events:[],edges:[],attributes:[],evidence:[]},()=>{});
     const sharedJob = new SessionIngestor(queue).share(ns, src.id);
     const shared = queue.source(queue.status({ ...ns, visibility: "project_shared" }, sharedJob));
     expect(shared.evidence?.messages).toEqual(src.evidence?.messages);
     expect(new SessionIngestor(queue).enqueue(completion)).toBe(jobId);
-  } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
-});
-
-test("old completion redelivery returns its original job without inventing a historical message map", () => {
-  const root = mkdtempSync(join(tmpdir(), "graph-v6-redelivery-"));
-  const store = new WikiStore(root);
-  try {
-    const queue = new DocumentIngestor(store);
-    const user = "我確認採用 FeatureHub";
-    const answer = "已記錄您的決定";
-    const provenance = { botId: ns.botId, threadId: "thread", runId: "run" };
-    const key = `session:${digest(JSON.stringify(provenance))}`;
-    const content = `User-confirmed decision (not independently verified), message u1:\n${user}\n\nAssistant-unverified finding, message a1:\n${answer}`;
-    const original = queue.enqueue(ns, { title: `Session ${digest(key).slice(0, 24)}`, content, mime: "text/plain", idempotencyKey: key }, {
-      provenance, classification: "user-stated / assistant-unverified",
-      knowledgeHash: digest(JSON.stringify([user.trim(), answer.trim()])),
-      evidence: { user, confirmed: true, assistants: [answer] },
-    });
-    const replay = new SessionIngestor(queue).enqueue({ namespace: ns, threadId: "thread", runId: "run", messageId: "u1", user, assistants: [{ id: "a1", text: answer }] });
-    expect(replay).toBe(original);
-    expect(queue.source(queue.status(ns, original)).evidence?.messages).toBeUndefined();
   } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });

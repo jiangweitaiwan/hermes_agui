@@ -33,10 +33,8 @@ class RunRecord:
 class PostgresRunStore:
     """Use a bounded psycopg pool supplied by the Host application."""
 
-    def __init__(self, pool, *, publish_completions=False, completion_tasks=None):
+    def __init__(self, pool):
         self.pool = pool
-        self.publish_completions = publish_completions
-        self.completion_tasks = completion_tasks
 
     def begin(self, scope: BotScope, thread_id: str, run_id: str, attempt: UUID, seconds: int,
               *, managed_revision: UUID | None = None) -> RunLease | None:
@@ -105,11 +103,10 @@ class PostgresRunStore:
 
     def finish(self, lease: RunLease, *, status: TerminalStatus, reason: str | None = None,
                expected_revision: str | None = None, profile: ProfileRevision | None = None,
-               evidence_generation: str | None = None) -> bool:
+               native_session_id: str | None = None) -> bool:
         """Finish atomically with the optional publication of a staged profile."""
         if status not in {"completed", "failed", "interrupted"}:
             raise ValueError("Invalid terminal status")
-        event_id = None
         scope = self._scope_args(lease)
         with self.pool.connection() as conn, conn.transaction():
             if not self._lock_lease(conn, lease):
@@ -125,18 +122,11 @@ class PostgresRunStore:
                     (json.dumps(asdict(profile)), *scope, expected_revision))
                 if saved.rowcount != 1:
                     return False
-            conn.execute("""UPDATE hermes_agui_host.runs SET status=%s, reason=%s, finished_at=clock_timestamp()
+            conn.execute("""UPDATE hermes_agui_host.runs SET status=%s, reason=%s, native_session_id=%s, committed_profile_revision=%s, finished_at=clock_timestamp()
                 WHERE (project,principal,bot,run_id)=(%s,%s,%s,%s)""",
-                (status, reason, *scope, lease.run_id))
-            if self.publish_completions and status == "completed" and profile is not None:
-                event_id = conn.execute("""INSERT INTO hermes_agui_host.run_outbox
-                    (project,principal,bot,run_id,profile_revision,profile,evidence_generation)
-                    VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s) RETURNING id""",
-                    (*scope, lease.run_id, profile.revision, json.dumps(asdict(profile)), evidence_generation)).fetchone()[0]
+                (status, reason, native_session_id, profile.revision if profile else None, *scope, lease.run_id))
             conn.execute("""UPDATE hermes_agui_host.bot_state SET active_run=NULL, expires_at=NULL
                 WHERE (project,principal,bot)=(%s,%s,%s)""", scope)
-        if event_id is not None and self.completion_tasks is not None:
-            self.completion_tasks.notify(event_id)
         return True
 
     @staticmethod

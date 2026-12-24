@@ -94,10 +94,11 @@ export class PostgresSourceStore implements SourceStore {
     const content = (await this.wiki.objects.read(row)).toString("utf8");
     // A revocation may commit while the immutable object is downloading.
     const valid = await this.wiki.sourceValid(row.ns, { kind: "document", botId: row.bot, sourceId: row.id,
-      version: row.version, hash: row.hash, title: row.title });
+      version: row.version, hash: row.hash, title: row.title },this.wiki.pool,row.id);
     if (!valid || digest(content) !== row.hash) throw new Error("Source revoked or corrupt");
     const time = await this.wiki.pool.query<{instant:string;timezone:string}>(`SELECT instant,timezone FROM ${schema}.graph_source_times WHERE ns=$1 AND source_id=$2 AND source_version=$3`,[row.ns,row.id,row.version]);
-    return { ...(time.rows[0] ? {referenceTime:time.rows[0]} : {}), id: row.id, ns: row.ns, version: row.version, hash: row.hash, title: row.title, content, deleted: 0, botId: row.bot,
+    const snapshot=await this.wiki.pool.query(`SELECT metadata,state FROM ${schema}.graph_session_snapshots WHERE ns=$1 AND source=$2`,[row.ns,row.id]);
+    return { ...(snapshot.rows[0]?{snapshot:snapshot.rows[0].metadata,snapshotState:snapshot.rows[0].state}:{}), ...(time.rows[0] ? {referenceTime:time.rows[0]} : {}), id: row.id, ns: row.ns, version: row.version, hash: row.hash, title: row.title, content, deleted: 0, botId: row.bot,
       ...(row.provenance ? { provenance: SessionSourceSchema.parse(row.provenance), classification: row.classification! } : {}),
       ...(row.evidence ? { evidence: row.evidence } : {}) };
   }
@@ -111,45 +112,51 @@ export class PostgresSourceStore implements SourceStore {
     await this.wiki.authorizePublication?.(client, namespace, [namespace.botId]);
   }
 
+  async withdrawVersionCopies(client:PoolClient,ns:Namespace,source:string){
+    const key=namespaceKey(ns),repairs=await this.withdraw(client,ns,source);
+    const {rows}=await client.query(`SELECT o.ns,o.source,n.metadata FROM ${schema}.graph_session_origins o
+      JOIN ${schema}.graph_namespaces n ON n.id=o.ns WHERE o.provenance=(SELECT provenance FROM ${schema}.graph_session_origins WHERE ns=$1 AND source=$2)
+      AND n.metadata->>'principal'=$3 AND n.metadata->>'projectId'=$4`,[key,source,ns.principal,ns.projectId]);
+    for(const row of rows){
+      if(row.ns===key && row.source===source)continue;
+      const target=NamespaceSchema.parse(row.metadata);
+      for(const id of await this.withdraw(client,target,row.source))await client.query(`INSERT INTO ${schema}.graph_snapshot_repairs(ns,subject_id) VALUES ($1,$2) ON CONFLICT(ns,subject_id) DO UPDATE SET generation=graph_snapshot_repairs.generation+1`,[row.ns,id]);
+    }
+    return repairs;
+  }
   async revoke(namespace: Namespace, id: string, documentOnly = false) {
     z.string().uuid().parse(id);
     let affectedKnowledge: string[] = [];
     await this.wiki.transaction(namespace, async client => {
       if (documentOnly) await this.assertDocumentOwner(client, namespace, id);
-      affectedKnowledge = await this.withdraw(client, namespace, id);
-    });
+      const {rows:[snapshot]}=await client.query(`SELECT logical_key FROM ${schema}.graph_session_snapshots WHERE ns=$1 AND source=$2`,[namespaceKey(namespace),id]);
+      if(snapshot){
+        await client.query(`UPDATE ${schema}.graph_session_heads SET revoked=true WHERE ns=$1 AND logical_key=$2`,[namespaceKey(namespace),snapshot.logical_key]);
+        const {rows}=await client.query(`UPDATE ${schema}.graph_session_snapshots SET state='revoked' WHERE ns=$1 AND logical_key=$2 RETURNING source`,[namespaceKey(namespace),snapshot.logical_key]);
+        for(const row of rows)affectedKnowledge.push(...await this.withdrawVersionCopies(client,namespace,row.source));
+      }else affectedKnowledge=await this.withdrawVersionCopies(client,namespace,id);
+    },[{...namespace,visibility:"project_shared"}]);
     await this.repairKnowledge(namespace,affectedKnowledge);
   }
 
-  async revokeCopies(namespace: Namespace, id: string) {
-    const origin = await this.wiki.pool.query<{ provenance: SourceOrigin["provenance"] }>(
-      `SELECT provenance FROM ${schema}.graph_session_origins WHERE ns=$1 AND source=$2`, [namespaceKey(namespace), id]);
-    if (!origin.rows[0]) return this.revoke(namespace, id);
-    const privateNs = { ...namespace, botId: SessionSourceSchema.parse(origin.rows[0].provenance).botId, visibility: "bot_private" as const };
-    const sharedNs = { ...namespace, visibility: "project_shared" as const };
-    const repairs: Array<{ns:Namespace;ids:string[]}> = [];
-    await this.wiki.transaction(privateNs, async client => {
-      const { rows } = await client.query<{ ns: string; source: string; metadata: Namespace }>(`SELECT o.ns,o.source,n.metadata
-        FROM ${schema}.graph_session_origins o JOIN ${schema}.graph_namespaces n ON n.id=o.ns
-        WHERE n.metadata->>'principal'=$1 AND n.metadata->>'projectId'=$2
-        AND o.provenance=(SELECT provenance FROM ${schema}.graph_session_origins WHERE ns=$3 AND source=$4)`,
-      [namespace.principal, namespace.projectId, namespaceKey(namespace), id]);
-      repairs.push({ns:namespace,ids:await this.withdraw(client, namespace, id)});
-      for (const row of rows) if (row.ns !== namespaceKey(namespace) || row.source !== id) {
-        const ns = NamespaceSchema.parse(row.metadata);
-        repairs.push({ns,ids:await this.withdraw(client, ns, row.source)});
-      }
-    }, [sharedNs]);
-    for (const repair of repairs) await this.repairKnowledge(repair.ns,repair.ids);
+  async revokeCopies(namespace:Namespace,id:string){
+    const {rows:[copy]}=await this.wiki.pool.query(`SELECT provenance FROM ${schema}.graph_session_origins WHERE ns=$1 AND source=$2`,[namespaceKey(namespace),id]);
+    if(copy){
+      const provenance=SessionSourceSchema.parse(copy.provenance),original={...namespace,botId:provenance.botId,visibility:"bot_private" as const};
+      const {rows:[source]}=await this.wiki.pool.query(`SELECT source FROM ${schema}.graph_session_origins WHERE ns=$1 AND provenance=$2::jsonb`,[namespaceKey(original),JSON.stringify(provenance)]);
+      if(source)return this.revoke(original,source.source);
+    }
+    return this.revoke(namespace,id);
   }
 
   async repairKnowledge(ns: Namespace, ids: string[]) {
-    if (!ids.length) return;
+    if (!ids.length) return true;
     const report = await repairCanonicalKnowledge(new V2RetrievalStore(this.wiki),ns,{apply:true,subjectIds:ids});
     if (report.failed) console.error(JSON.stringify({event:"canonical_knowledge_repair",failed:report.failed,reason:"retry_maintenance_command"}));
+    return !report.failed;
   }
 
-  private async withdraw(client: PoolClient, namespace: Namespace, id: string) {
+  async withdraw(client: PoolClient, namespace: Namespace, id: string) {
       const ns = namespaceKey(namespace);
       const { rows } = await client.query<{ bot: string }>(`SELECT bot FROM ${schema}.graph_sources WHERE ns=$1 AND id=$2`, [ns, id]);
       if (!rows.length) throw new Error("Unknown source in namespace");

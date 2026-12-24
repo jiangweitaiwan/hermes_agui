@@ -267,6 +267,9 @@ test("provenance endpoints apply ownership, input validation, source validity an
 test("ownership loss never exposes private session metadata",async()=>{
  const f=await fixture();const {WikiCompiler}=await import("../server/graph/compiler"),{meeting,fixtureModel}=await import("./fixtures/graph-v2/model");
  const shared={...ns,botId:"b",visibility:"project_shared" as const};
+ // Historical shared sources still require their original private source.
+ f.queue.enqueue({...ns,botId:"b",visibility:"bot_private"},{title:"original",content:meeting,mime:"text/plain",idempotencyKey:"original-owner"},
+  {provenance:{botId:"b",threadId:"OWNER-B-PRIVATE-THREAD",runId:"OWNER-B-RUN"},classification:"user-stated"});
  const job=f.queue.enqueue(shared,{title:"meeting",content:meeting,mime:"text/plain",idempotencyKey:"other-owner"},
   {provenance:{botId:"b",threadId:"OWNER-B-PRIVATE-THREAD",runId:"OWNER-B-RUN"},classification:"user-stated",referenceTime:{instant:"2026-11-03T08:00:00.000Z",timezone:"Asia/Taipei"},evidence:{user:meeting,confirmed:false,assistants:[]}});
  await new WikiCompiler(f.queue,fixtureModel(),120000).processJob(shared,job);

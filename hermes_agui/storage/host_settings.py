@@ -24,8 +24,7 @@ class HostStorage:
             GraphCompletionDispatcher(profiles, None, os.environ["AGUI_GRAPH_COMPLETION_URL"],
                                       os.environ["AGUI_GRAPH_COMPLETION_TOKEN"],
                                       audience=os.environ["AGUI_GRAPH_COMPLETION_AUDIENCE"])
-        self.runs = PostgresRunStore(pool, publish_completions=graph_completions,
-                                     completion_tasks=self.completion_tasks)
+        self.runs = PostgresRunStore(pool)
         self.profiles, self.project, self.scratch = profiles, project, scratch
         self.approved = approved
         self.graph_completions = graph_completions
@@ -35,6 +34,7 @@ class HostStorage:
         with self.runs.pool.connection() as connection:
             connection.execute("SELECT cancel_requested,input FROM hermes_agui_host.runs LIMIT 0")
             connection.execute("SELECT seq FROM hermes_agui_host.run_events LIMIT 0")
+            connection.execute("SELECT sequence FROM hermes_agui_host.session_activity LIMIT 0")
 
     def close(self):
         self.runs.pool.close()
@@ -60,7 +60,7 @@ def open_host_pool(pool):
     pool.open(wait=True, timeout=10)
     with pool.connection() as connection:
         row = connection.execute("SELECT max(version) FROM hermes_agui_host.schema_version").fetchone()
-        if row not in {(3,), (4,), (5,), (6,), (7,), (8,), (9,)}:
+        if row != (10,):
             raise RuntimeError("Apply the Host storage migrations before starting")
 
 

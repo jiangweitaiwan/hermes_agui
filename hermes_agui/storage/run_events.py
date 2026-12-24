@@ -20,9 +20,10 @@ class RunEvents:
         with self.pool.connection() as conn, conn.transaction():
             owner = conn.execute("""SELECT fence,expires_at>clock_timestamp() FROM hermes_agui_host.bot_state
                 WHERE (project,principal,bot)=(%s,%s,%s) FOR UPDATE""", self.scope(lease.scope)).fetchone()
-            row = conn.execute("""SELECT attempt,status FROM hermes_agui_host.runs
+            row = conn.execute("""SELECT attempt,status,fence FROM hermes_agui_host.runs
                 WHERE (project,principal,bot,run_id)=(%s,%s,%s,%s) FOR UPDATE""", key).fetchone()
-            if (row is None or row[0] != lease.attempt or owner is None or owner[0] != lease.fence
+            if (row is None or row[0] != lease.attempt or row[2] != lease.fence or owner is None
+                    or (owner[0] != lease.fence and row[1] != "completed")
                     or (row[1] == "running" and not owner[1])):
                 raise RuntimeError("Run ownership lost")
             terminal = conn.execute("""SELECT 1 FROM hermes_agui_host.run_events
@@ -39,6 +40,9 @@ class RunEvents:
             conn.execute("""INSERT INTO hermes_agui_host.run_events
                 (project,principal,bot,run_id,attempt,seq,event_type,payload)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb)""", (*key, lease.attempt, seq, value["type"], encoded))
+            if value["type"] == 'RUN_FINISHED' and value.get('outcome', {}).get('type', 'success') == 'success':
+                from hermes_agui.storage.session_snapshots import commit_visible
+                commit_visible(conn, lease)
         return seq
 
     def replay(self, scope, thread, run_id, after):

@@ -7,7 +7,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from hermes_agui.storage.completion_delivery import stage_evidence
 from hermes_agui.storage.isolated_service import IsolatedAgentService
 
 
@@ -78,7 +77,6 @@ class DurableHostRuns:
         stop.set()
 
     async def _run(self, lease, run, execute_native, lost):
-        source_run = await asyncio.to_thread(self.runs.get, self.scope, run.turn.run_id)
         manifest = await asyncio.to_thread(self.runs.profile, self.scope)
         with TemporaryDirectory(prefix="agui-run-", dir=self.scratch) as directory:
             home = Path(directory).resolve()
@@ -106,20 +104,14 @@ class DurableHostRuns:
             else:
                 status = "completed"
             profile = None
-            generation = None
             if status == "completed":
                 profile = await asyncio.to_thread(self.profiles.stage, self.scope, home, approved=self.approved)
-                if self.graph_completions and self.bot.server.runtime_memory_key:
-                    generation = await asyncio.to_thread(
-                        stage_evidence, self.profiles, self.scope, profile.revision, run.turn, result,
-                        reference_time=source_run.created_at if source_run is not None else None,
-                    )
                 if run.stop.is_set():
                     status, profile = "interrupted", None
             committed = await asyncio.to_thread(
                 self.runs.finish, lease, status=status, profile=profile,
-                evidence_generation=generation if profile is not None else None,
                 expected_revision=manifest.revision if manifest is not None else None,
+                native_session_id=result.get("native_session_id") if self.graph_completions and self.bot.server.runtime_memory_key else None,
             )
             if not committed:
                 return {"interrupted": True}

@@ -8,7 +8,7 @@ import {ModelRegistry} from "../server/llm/config";
 import {RegistryLLM,embeddingClient} from "../server/llm/client";
 import {WikiStore} from "../server/graph/wiki-store";
 import {DocumentIngestor} from "../server/graph/ingest-queue";
-import {SessionIngestor} from "../server/graph/session-ingestor";
+import {SessionIngestor} from "./fixtures/session-snapshot";
 import {WikiCompiler} from "../server/graph/compiler";
 import {QueryParser} from "../server/graph/query-parser";
 import {WikiGraphProvider} from "../server/graph/provider";
