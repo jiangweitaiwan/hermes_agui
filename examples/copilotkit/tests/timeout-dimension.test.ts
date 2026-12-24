@@ -8,7 +8,7 @@ import { embeddingClient } from "../server/llm/client";
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 const encoder = (embed: Encoder["embed"]): Encoder => ({model:"test",dimension:2048,version:"v1",embed});
 test("legacy runtime budgets default and custom budgets are validated", () => {
-  expect(pipelineBudgets()).toEqual({compilerTimeoutMs:480000,ingestEmbeddingDeadlineMs:30000,retrieveEmbeddingDeadlineMs:750});
+  expect(pipelineBudgets()).toEqual({compilerTimeoutMs:720000,ingestEmbeddingDeadlineMs:30000,retrieveEmbeddingDeadlineMs:750});
   expect(pipelineBudgets({evolution:{timeoutMs:600000},embeddingBudget:{ingestDeadlineMs:40000,retrieveDeadlineMs:900}}))
     .toEqual({compilerTimeoutMs:600000,ingestEmbeddingDeadlineMs:40000,retrieveEmbeddingDeadlineMs:900});
   for(const value of [0,-1,1.5,NaN]) {

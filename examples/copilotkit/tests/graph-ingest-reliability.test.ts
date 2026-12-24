@@ -129,8 +129,9 @@ test("candidate size is measured in UTF-8 bytes and oversized output cannot beco
  await expect(withStageArtifacts(f.queue.artifacts,job,"fixed",()=>ingestStage("parser",source,{},()=>captureGeneration("漢".repeat(CANDIDATE_BYTES),{provider:"mock",model:"mock",durationMs:1})))).rejects.toThrow("OUTPUT_SIZE_LIMIT_EXCEEDED");
  const a=(await f.queue.artifacts.list(id)).at(-1)!;expect(Buffer.byteLength(a.rawOutput!)).toBeLessThanOrEqual(CANDIDATE_BYTES+2);expect(a.status).toBe("failed");expect(a.checkpoint).toBeUndefined();
 });
-test("token/reasoning contract accepts 32768/65536, rejects unsupported mappings and shared budget overflow",()=>{
- for(const tokens of [32768,65536]){const config=registry(0,{effort:"low"});config.models[0].maxTokens=tokens;expect(new ModelRegistry(config).model("graph_parser").maxTokens).toBe(tokens);}
+test("token/reasoning contract accepts 32768/65536, 600000ms timeout, rejects unsupported mappings and shared budget overflow",()=>{
+ for(const tokens of [32768,65536]){const config=registry(0,{effort:"low"});config.models[0].maxTokens=tokens;config.models[0].timeoutMs=600000;expect(new ModelRegistry(config).model("graph_parser")).toMatchObject({maxTokens:tokens,timeoutMs:600000});}
+ const overTimeout=registry(0);overTimeout.models[0].timeoutMs=600001;expect(()=>new ModelRegistry(overTimeout)).toThrow();
  expect(()=>new ModelRegistry(registry(0,{maxTokens:32768}))).toThrow("budget");expect(()=>RegistryConfig.parse(registry(0,{effort:"low",maxTokens:100}))).toThrow();
  const config=registry(0,{effort:"low"});config.providers[0].id="custom";config.models.forEach(m=>m.provider="custom");expect(()=>new ModelRegistry(config)).toThrow("unsupported");
  const vertex={...registry(0,{maxTokens:0}),providers:[{id:"google",driver:"vertex",project:"hermes-test",location:"us-central1",auth:"adc",capabilities:["structured_output"]}]};

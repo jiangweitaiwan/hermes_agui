@@ -1,5 +1,6 @@
 import { OPENROUTER_URL } from "./provider-endpoints";
 import { MAX_OUTPUT_TOKENS } from "./generation";
+import { MAX_MODEL_TIMEOUT_MS } from "./generation-limits";
 import { ReasoningConfig, reasoningParameters } from "./reasoning";
 import { promptContext } from "./prompts/context";
 import { baselinePromptFor as promptFor, baselineSystemPrompt as systemPrompt } from "./prompts/registry";
@@ -13,7 +14,7 @@ const Provider=z.discriminatedUnion("driver",[
   z.object({id:name,driver:z.literal("self-hosted"),baseUrl:z.string().url(),audience:z.string().url(),modelRevision:z.string().regex(/^[a-f0-9]{40}$/),inferenceRevision:z.string().regex(/^sha256:[a-f0-9]{64}$/),capabilities:z.array(capability).length(1).refine(v=>v[0]==="embedding")}).strict(),
   z.object({id:name,driver:z.literal("vertex"),project:z.string().regex(/^[a-z][a-z0-9-]{4,62}$/),location:z.string().regex(/^(global|[a-z]+-[a-z]+[0-9])$/),auth:z.literal("adc"),capabilities:z.array(capability).min(1)}).strict(),
 ]);
-const Model=z.object({alias:name,provider:name,model:z.string().min(1).max(200),timeoutMs:z.number().int().min(1).max(120000),
+const Model=z.object({alias:name,provider:name,model:z.string().min(1).max(200),timeoutMs:z.number().int().min(1).max(MAX_MODEL_TIMEOUT_MS),
   retries:z.number().int().min(0).max(2),maxTokens:z.number().int().min(1).max(MAX_OUTPUT_TOKENS),fallback:z.array(name).max(3),
   reasoning:ReasoningConfig.optional(),
   dimension:z.number().int().min(1).max(4096).optional(),version:z.string().min(1).max(100).optional(),

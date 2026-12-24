@@ -27,9 +27,11 @@ test("provider key form, manual model and existing Vertex selectors",async({page
   await page.getByRole("button",{name:"Tasks",exact:true}).click();
   await parser.getByRole("combobox",{name:"Provider",exact:true}).selectOption("openrouter");
   await parser.getByLabel("Model Name",{exact:true}).fill("vendor/new-model");
+  await parser.getByLabel("timeoutMs",{exact:true}).fill("600000");
+  await parser.getByRole("combobox",{name:"Reasoning Effort",exact:true}).selectOption("low");
   const embedding=page.getByRole("group",{name:"graph_embedding",exact:true});await expect(embedding.getByRole("combobox",{name:"Provider",exact:true})).toBeDisabled();
   await page.getByRole("button",{name:"儲存草稿",exact:true}).click();
-  await expect(page.getByText("草稿已儲存，尚未發布。",{exact:true})).toBeVisible();expect(saved.models.find((m:any)=>m.alias==="graph_parser")).toMatchObject({provider:"openrouter",model:"vendor/new-model"});
+  await expect(page.getByText("草稿已儲存，尚未發布。",{exact:true})).toBeVisible();expect(saved.models.find((m:any)=>m.alias==="graph_parser")).toMatchObject({provider:"openrouter",model:"vendor/new-model",timeoutMs:600000,reasoning:{effort:"low"}});
   await page.getByRole("button",{name:"驗證已儲存草稿",exact:true}).click();await expect(page.getByRole("button",{name:"發布",exact:true})).toBeVisible();
   await parser.getByLabel("Model Name",{exact:true}).fill("vendor/changed-model");await expect(page.getByRole("button",{name:"發布",exact:true})).toHaveCount(0);
 });

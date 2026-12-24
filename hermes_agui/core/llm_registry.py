@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 MAX_OUTPUT_TOKENS = 65536
+MAX_MODEL_TIMEOUT_MS = 600000
 
 
 class _Strict(BaseModel):
@@ -53,7 +54,7 @@ class ModelRole(_Strict):
     alias: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,99}$")
     provider: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,99}$")
     model: str = Field(min_length=1, max_length=200)
-    timeoutMs: int = Field(ge=1, le=120000)
+    timeoutMs: int = Field(ge=1, le=MAX_MODEL_TIMEOUT_MS)
     retries: int = Field(ge=0, le=2)
     maxTokens: int = Field(ge=1, le=MAX_OUTPUT_TOKENS)
     reasoning: ReasoningConfig | None = None

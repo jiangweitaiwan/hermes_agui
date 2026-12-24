@@ -71,7 +71,7 @@
     "enabled": true,
     "evolution": {
       "enabled": true,
-      "timeoutMs": 480000
+      "timeoutMs": 720000
     },
     "embeddingBudget": {
       "ingestDeadlineMs": 30000,

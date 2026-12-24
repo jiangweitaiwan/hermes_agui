@@ -1,6 +1,7 @@
 import { SelfHostedEmbeddingClient } from "./providers/self-hosted";
 import { stageCandidate } from "../graph/stage-runtime";
 import { MAX_OUTPUT_TOKENS, reserveGeneration,failGeneration } from "./generation";
+import { MAX_MODEL_TIMEOUT_MS } from "./generation-limits";
 import type { CredentialResolver } from "./credentials";
 import { execution, observe, type Observer } from "./observability";
 import { executionRelease } from "./execution-release";
@@ -17,7 +18,7 @@ import { OpenAIEncoder, EmbeddingConfig, type Encoder } from "../graph/embedding
 import { VertexEmbeddingClient, VertexStructuredLLMClient, type TokenSource } from "./providers/vertex";
 import { bounded, ProviderError, pause } from "./providers/http";
 export const LegacyChatConfig=z.object({baseUrl:z.string().url(),model:z.string().min(1),keyEnv:z.string().min(1),
-  timeoutMs:z.number().int().positive().max(120000).optional(),maxTokens:z.number().int().positive().max(MAX_OUTPUT_TOKENS).optional()}).strict();
+  timeoutMs:z.number().int().positive().max(MAX_MODEL_TIMEOUT_MS).optional(),maxTokens:z.number().int().positive().max(MAX_OUTPUT_TOKENS).optional()}).strict();
 export const RoleConfig=z.object({registry:RegistryConfig,role:z.string().min(1),managed:z.boolean().optional()}).strict();
 export const ChatConfig=z.union([LegacyChatConfig,RoleConfig]);
 export const EncoderConfig=z.union([EmbeddingConfig,RoleConfig]);

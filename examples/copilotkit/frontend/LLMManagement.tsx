@@ -1,9 +1,12 @@
-import { MAX_OUTPUT_TOKENS } from "../server/llm/generation-limits";
+import { MAX_MODEL_TIMEOUT_MS, MAX_OUTPUT_TOKENS } from "../server/llm/generation-limits";
 import { PipelineBudgets } from "./PipelineBudgets";
 import { LLMPrompts } from "./LLMPrompts";
 import { LLMEmbedding } from "./LLMEmbedding";
 import { formatTimestamp } from "./memory/ingest-format";
 import { useCallback, useEffect, useState } from "react";
+
+type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high";
+const OPENROUTER_REASONING_EFFORTS: ReasoningEffort[] = ["none", "minimal", "low", "medium", "high"];
 
 interface Model {
   alias: string;
@@ -12,7 +15,7 @@ interface Model {
   timeoutMs: number;
   retries: number;
   maxTokens: number;
-  reasoning?: { effort?: "none" | "minimal" | "low" | "medium" | "high"; maxTokens?: number };
+  reasoning?: { effort?: ReasoningEffort; maxTokens?: number };
   fallback: string[];
   dimension?: number;
   version?: string;
@@ -259,7 +262,17 @@ export function LLMManagement() {
               <div className="llm-model-grid">
                 {draft.config.models
                   .filter(model => active?.roles.includes(model.alias) && group(model.alias) === name)
-                  .map(model => (
+                  .map(model => {
+                    const currentProvider = providers.find(p => p.id === model.provider);
+                    const effortOptions: ReasoningEffort[] =
+                      model.alias === "agent_primary" || model.alias === "graph_embedding"
+                        ? []
+                        : model.provider === "openrouter"
+                          ? OPENROUTER_REASONING_EFFORTS
+                          : currentProvider?.driver === "vertex" && /gemini-2\.5-flash/.test(model.model)
+                            ? ["none"]
+                            : [];
+                    return (
                     <fieldset key={model.alias} className="llm-model-card">
                       <legend>
                         {model.alias}
@@ -275,6 +288,7 @@ export function LLMManagement() {
                             change(model.alias, {
                               provider: provider.id,
                               model: provider.modelInputMode === "manual" ? "" : provider.modelsByRole[model.alias][0],
+                              reasoning: undefined,
                             });
                           }}
                         >
@@ -290,7 +304,7 @@ export function LLMManagement() {
                         </select>
                       </label>
 
-                      {providers.find(p => p.id === model.provider)?.modelInputMode === "manual" ? (
+                      {currentProvider?.modelInputMode === "manual" ? (
                         <>
                           <label>
                             Model Name
@@ -302,7 +316,7 @@ export function LLMManagement() {
                               onChange={e => change(model.alias, { model: e.target.value })}
                             />
                           </label>
-                          {!providers.find(p => p.id === model.provider)?.credentialAvailable && (
+                          {!currentProvider?.credentialAvailable && (
                             <p className="semantic-cue">請先至 Providers 設定 OpenRouter API Key。</p>
                           )}
                         </>
@@ -312,9 +326,21 @@ export function LLMManagement() {
                           <select
                             disabled={name === "Embedding" && !active?.embedding?.editable}
                             value={model.model}
-                            onChange={e => change(model.alias, { model: e.target.value })}
+                            onChange={e => {
+                              const nextModel = e.target.value;
+                              const nextOptions: ReasoningEffort[] =
+                                model.alias === "agent_primary" || model.alias === "graph_embedding"
+                                  ? []
+                                  : model.provider === "openrouter"
+                                    ? OPENROUTER_REASONING_EFFORTS
+                                    : currentProvider?.driver === "vertex" && /gemini-2\.5-flash/.test(nextModel)
+                                      ? ["none"]
+                                      : [];
+                              const keepReasoning = model.reasoning?.effort ? nextOptions.includes(model.reasoning.effort) : true;
+                              change(model.alias, keepReasoning ? { model: nextModel } : { model: nextModel, reasoning: undefined });
+                            }}
                           >
-                            {(providers.find(p => p.id === model.provider)?.modelsByRole[model.alias] ?? []).map(m => (
+                            {(currentProvider?.modelsByRole[model.alias] ?? []).map(m => (
                               <option key={m}>{m}</option>
                             ))}
                           </select>
@@ -328,13 +354,47 @@ export function LLMManagement() {
                             <input
                               type="number"
                               min={key === "retries" ? 0 : 1}
-                              max={key === "maxTokens" ? MAX_OUTPUT_TOKENS : undefined}
+                              max={
+                                key === "maxTokens"
+                                  ? MAX_OUTPUT_TOKENS
+                                  : key === "timeoutMs"
+                                    ? MAX_MODEL_TIMEOUT_MS
+                                    : 2
+                              }
                               value={model[key]}
                               onChange={e => change(model.alias, { [key]: Number(e.target.value) })}
                             />
                           </label>
                         ))}
                       </div>
+
+                      {effortOptions.length > 0 && (
+                        <label>
+                          Reasoning Effort
+                          <select
+                            value={
+                              model.reasoning?.effort ??
+                              (model.reasoning?.maxTokens !== undefined ? "__custom_budget__" : "")
+                            }
+                            onChange={e => {
+                              const val = e.target.value;
+                              if (!val) change(model.alias, { reasoning: undefined });
+                              else if (val !== "__custom_budget__")
+                                change(model.alias, { reasoning: { effort: val as ReasoningEffort } });
+                            }}
+                          >
+                            <option value="">Provider Default</option>
+                            {model.reasoning?.maxTokens !== undefined && (
+                              <option value="__custom_budget__">{`Custom token budget (${model.reasoning.maxTokens})`}</option>
+                            )}
+                            {effortOptions.map(effort => (
+                              <option key={effort} value={effort}>
+                                {effort}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
 
                       <label>
                         Fallback（逗號分隔 alias）
@@ -364,7 +424,8 @@ export function LLMManagement() {
                         </div>
                       )}
                     </fieldset>
-                  ))}
+                    );
+                  })}
               </div>
             </fieldset>
           ))}

@@ -1,6 +1,7 @@
 import { buildCanonicalKnowledge, type KnowledgeSnapshot } from "./canonical-wiki-knowledge";
 import { publishWithArtifact } from "./publication-artifact";
 import { MAX_OUTPUT_TOKENS, decodeGeneration, reserveGeneration, knownToken } from "../llm/generation";
+import { MAX_MODEL_TIMEOUT_MS } from "../llm/generation-limits";
 import { withStageArtifacts } from "./stage-runtime";
 import { taskFingerprint, ModelRegistry } from "../llm/config";
 import { executionRelease, withGraphRelease } from "../llm/execution-release";
@@ -27,7 +28,7 @@ export class OpenAICompilerLLM implements CompilerLLM {
     const url = new URL(options.baseUrl);
     if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error("Invalid compiler URL");
     if (!options.model || !options.keyEnv || !process.env[options.keyEnv]) throw new Error("Compiler model/key required");
-    validateBudget(options.timeoutMs ?? 30000, 120000);
+    validateBudget(options.timeoutMs ?? 30000, MAX_MODEL_TIMEOUT_MS);
     validateBudget(options.maxTokens ?? 4096, MAX_OUTPUT_TOKENS);
   }
   async json(stage: string, data: unknown, signal: AbortSignal) {
@@ -70,7 +71,7 @@ function validateBudget(value: number, maximum: number) {
 }
 
 export class WikiCompiler {
-  constructor(readonly queue: IngestStore, readonly llm: CompilerLLM, readonly timeoutMs = 480000) {
+  constructor(readonly queue: IngestStore, readonly llm: CompilerLLM, readonly timeoutMs = 720000) {
     CompilerTimeout.parse(timeoutMs);
   }
   async runNext(namespace: Namespace, signal = new AbortController().signal): Promise<string | undefined> {
